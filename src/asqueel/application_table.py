@@ -17,6 +17,7 @@ from genro_bag import Bag
 from genro_toolbox.uid import get_uuid
 
 from . import cached_fetch
+from .bag_column import read_bag_column
 from .contracts import UnsupportedFeatureError, UnusedQueryParameterWarning, not_available, refused_property
 from .table_behaviors import TableBehaviors
 from .table_crud import _INTEGER_DTYPES, CrudMixin
@@ -201,7 +202,7 @@ class SqlQuery:
         """Legacy handleBagColumns: a #BAG value becomes a Bag, #BAGCOLS spreads its leaves into columns."""
         for row in rows:
             for field, separateCols in compiled.evaluateBagColumns:
-                value = Bag() if row[field] is None else Bag.from_xml(row[field])
+                value = read_bag_column(row[field])
                 if separateCols:
                     for path, leaf in value.get_leaves():
                         row[f'{field}_{path.replace(".", "_")}'] = leaf

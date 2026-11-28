@@ -1,6 +1,8 @@
 """Single-record writes as legacy: serialized composite keys, insertOrUpdate, Bag in X columns,
 sql_insert assigning keys, delete reread, table lock and for_update modes (Macro 6, Phase 3)."""
 from datetime import date
+from decimal import Decimal
+from xml.etree import ElementTree
 
 import pytest
 from genro_bag import Bag
@@ -101,6 +103,41 @@ def test_a_bag_in_an_x_column_is_written_as_xml_and_an_empty_bag_as_null(db):
     rows = table.query(columns='$id,$data', bagFields=True, order_by='$id').fetch()
     assert Bag.from_xml(rows[0]['data'])['colour'] == 'red'
     assert rows[1]['data'] is None
+
+
+def test_x_column_round_trips_typed_price_breaks(db):
+    table = db.table('app.note')
+    data = Bag()
+    data.set_item('r_00.quantita', 1, _attributes={'active': True})
+    data['r_00.prezzo'] = Decimal('12.50')
+    table.insert({'id': 'n1', 'data': data})
+    db.commit()
+    assert type(table.query(columns='#BAG($data)').fetch()[0]['data']['r_00.quantita']) is int
+
+    data['r_01.quantita'] = 10
+    data['r_01.prezzo'] = Decimal('9.75')
+    table.update({'data': data}, pkey='n1')
+    db.commit()
+    xml = table.query(columns='$data', bagFields=True).fetch()[0]['data']
+    root = ElementTree.fromstring(xml)
+    assert root.tag == 'GenRoBag'
+    assert [node.tag for node in root] == ['r_00', 'r_01']
+    assert root.find('r_00/quantita').get('_T') == 'L'
+    assert root.find('r_01/prezzo').get('_T') == 'N'
+    for result in (Bag.from_xml(xml), table.query(columns='#BAG($data)').fetch()[0]['data']):
+        for label in ('r_00', 'r_01'):
+            for field in ('quantita', 'prezzo'):
+                path = f'{label}.{field}'
+                assert result[path] == data[path]
+                assert type(result[path]) is type(data[path])
+        assert result.get_node('r_00.quantita').attr['active'] is True
+
+
+def test_bagcols_reads_previously_stored_untyped_fragments(db):
+    table = db.table('app.note')
+    table.insert({'id': 'n1', 'data': '<a>10</a><b>9.75</b>'})
+    row = table.query(columns='#BAGCOLS($data)').fetch()[0]
+    assert (row['data_a'], row['data_b']) == ('10', '9.75')
 
 
 def test_sql_insert_assigns_the_missing_primary_keys(db):

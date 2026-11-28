@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from genro_bag import Bag
 
+from .bag_column import bag_column_xml
 from .common import split_names, sql_attribute_declared
 from .contracts import UnsupportedFeatureError
 
@@ -123,7 +124,11 @@ class WriteCompiler:
             if key.startswith('@') or key == 'pkey' or key in virtual:
                 continue
             if isinstance(value, Bag):
-                value = value.to_xml() if len(value) else None
+                column = table.columns.get(key)
+                if value and column is not None and column.dtype == 'X':
+                    value = bag_column_xml(value)
+                else:
+                    value = value.to_xml() if value else None
             data[str(key)] = value
         for name, column in table.columns.items():
             if 'sql_value' in column.attributes and name not in data:
