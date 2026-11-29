@@ -62,7 +62,44 @@ parameter mapping. Do not format or interpolate that SQL yourself.
 
 The query can be reused; compilation does not overwrite its original arguments.
 Collection parameters and subquery scopes use the existing name allocator to
-avoid collisions. This does not yet add chained `.query(...)` or set operators.
+avoid collisions.
+
+## Compose PostgreSQL reads
+
+Each call to `query()` on an existing query selects from its exposed columns.
+For example, this reads the largest customer totals and follows the foreign
+key projected by the grouped query.
+
+```python
+invoices = db.table("sales.invoice")
+totals = invoices.query(
+    "$customer_id, SUM($total) AS total",
+    group_by="$customer_id",
+)
+page = totals.query(
+    "@customer_id.name AS customer_name, $total",
+    where="$total >= :minimum",
+    minimum=100,
+    order_by="$total DESC, $customer_id",
+    limit=20,
+)
+rows = page.fetch()
+```
+
+For two queries on the same table and session, `a + b` gives SQL `UNION`,
+`a | b` gives `UNION ALL`, `a & b` gives `INTERSECT`, and `a - b` gives
+`EXCEPT`. Use parentheses to choose the grouping and
+`(a | b).query(order_by="$id")` to order the combined rows.
+Each branch keeps its own parameters, ordering, and limits. Branches expose
+the same number of type-compatible columns, matched by position. The left
+branch supplies the names. Duplicate elimination compares whole rows.
+
+A projected foreign key keeps its navigation when its original name and
+source are unambiguous in every branch. Each output column needs a unique
+name. Set base-table visibility policies in the individual branches.
+Composed queries support reads, including `fetch()`, `count()` and server
+cursors. Locks, row-index cached fetch and selection writes require a base
+table query.
 
 ## Select, filter and order
 

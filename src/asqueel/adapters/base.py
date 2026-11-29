@@ -6,6 +6,7 @@ Backend modules override what differs.
 """
 from __future__ import annotations
 
+from ..compiler import QueryCompiler
 from ..contracts import CompiledQuery, UnsupportedFeatureError
 from ..environment import environment_arguments
 from .._sql_parameters import parameter_matches, substitute_parameters
@@ -52,6 +53,9 @@ class SqlDbAdapter:
     dialect = ''
     binding = ''
     capabilities: frozenset[str] = frozenset()
+
+    def read_compiler(self, model, db):
+        return QueryCompiler(model, self, _db=db)
 
     def __init__(self, dbroot, **options):
         self.dbroot = dbroot

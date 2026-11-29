@@ -812,7 +812,7 @@ class AsqueelDb(WriteMixin):
     def compiler(self):
         adapter = self.adapter
         if adapter not in self._compilers:
-            self._compilers[adapter] = QueryCompiler(self.model, adapter, _db=self)
+            self._compilers[adapter] = adapter.read_compiler(self.model, self)
         return self._compilers[adapter]
 
     @property
