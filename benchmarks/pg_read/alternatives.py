@@ -70,19 +70,6 @@ def observe(conn, cases, oracle, runs):
 
 def alternatives(db, family, cutoff, strategies):
     bound = dict(cut=cutoff)
-    if family == "parent_page":
-        q = db.table("app.people").query(
-            "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
-            where="$id<=:cut",
-            cut=cutoff,
-            order_by="$id",
-            limit=20,
-        )
-        return {
-            "api": (q.sqltext, dict(q.compiled.params)),
-            "group_all": (PARENT_PAGE, bound),
-            "early_page": (EARLY_PAGE, bound),
-        }
     if family == "composition":
         compiled = query(db, family, cutoff).compiled
         return {
@@ -97,7 +84,15 @@ def alternatives(db, family, cutoff, strategies):
     try:
         for strategy in strategies:
             context.aggregate_strategy = strategy
-            if family == "unfiltered":
+            if family == "parent_page":
+                q = db.table("app.people").query(
+                    "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
+                    where="$id<=:cut",
+                    cut=cutoff,
+                    order_by="$id",
+                    limit=20,
+                )
+            elif family == "unfiltered":
                 q = db.table("app.people").query(
                     "$id,@facts.aggr(count() AS n,sum($amount) AS total)", order_by="$id"
                 )
@@ -107,6 +102,8 @@ def alternatives(db, family, cutoff, strategies):
             result[strategy] = (compiled.sql, dict(compiled.params))
     finally:
         context.aggregate_strategy = "auto"
+    if family == "parent_page":
+        result.update(group_all=(PARENT_PAGE, bound), early_page=(EARLY_PAGE, bound))
     return result
 
 

@@ -145,9 +145,12 @@ def test_pushdown_keeps_outer_predicate_and_requires_a_provable_conjunction(
 
 
 def test_parent_page_and_unique_parent_use_indexable_correlation(people):
-    for condition, limit in [("$id=:bound", None), ("$id<=:bound", 2)]:
-        q = people.query("$id,$n_id,$s_id", where=condition, bound=3, order_by="$id", limit=limit)
+    for condition, order, limit in [("$id=:bound", "$id", None), ("$id<=:bound", "$alt", 2)]:
+        q = people.query("$id,$n_id,$s_id", where=condition, bound=3, order_by=order, limit=limit)
         assert "LATERAL" in q.sqltext
+    page = people.query("$id,$n_id,$s_id", where="$id<=:bound", bound=3, order_by="$id", limit=2)
+    assert 'WHERE "t0_t0"."cid"<=%(bound)s' in page.sqltext
+    assert [tuple(r) for r in page.fetch()] == [(1, 2, 9), (2, 1, None)]
 
 
 def test_derived_wildcard_preserves_quoted_name_and_rejects_duplicate_names(people):

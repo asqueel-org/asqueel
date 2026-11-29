@@ -86,8 +86,13 @@ class _PostgresContext(_TreeContext):
 
     def _choose_aggregate_strategy(self, plan, measure, key_filter):
         if plan.limit is not None and not any(token in plan.order_by for token in self.measures):
-            # The executor can stop early when the page is ordered by parent fields.
-            return "lateral"
+            # A page sorted by the ranged correlation key can use ordered
+            # grouping and stop early. Keep other parent orders conservative.
+            if not key_filter or plan.order_by not in (
+                measure.parent_key,
+                measure.parent_key + " ASC",
+            ):
+                return "lateral"
         if key_filter:
             pkey = self.table.pkey
             if (
