@@ -1,6 +1,6 @@
 """Composed reads on every backend: each case compares Asqueel with hand-written SQL.
 
-The same model and rows run on SQLite, PostgreSQL, MySQL and SQL Server. The
+The same model and rows run on SQLite, PostgreSQL, MySQL, SQL Server and DuckDB. The
 reference SQL uses the portable form ``SELECT * FROM (...) UNION SELECT * FROM
 (...)``; a limited part writes LIMIT or, on SQL Server, OFFSET ... FETCH. Rows
 without ORDER BY are compared as multisets. MySQL and SQL Server read the
@@ -80,6 +80,9 @@ def model(dialect, server=None):
         root.connection(name=server["dbname"], host=server["host"], port=server["port"],
                         user=server["user"], password=server["password"])
         pkg = root.packages().package("app", sqlschema="dbo", sqlprefix=False)
+    elif dialect == "duckdb":
+        root.connection(name=server["filename"], implementation="duckdb")
+        pkg = root.packages().package("app", sqlschema="main", sqlprefix=False)
     else:
         root.connection("main", database=":memory:")
         pkg = root.packages().package("app", sqlprefix=False)
@@ -114,10 +117,15 @@ def model(dialect, server=None):
     pytest.param("postgres", marks=pytest.mark.postgresql),
     pytest.param("mysql", marks=pytest.mark.mysql),
     pytest.param("mssql", marks=pytest.mark.mssql),
+    "duckdb",
 ])
 def db(request):
     dialect = request.param
     server = None
+    if dialect == "duckdb":
+        pytest.importorskip("duckdb")
+        folder = request.getfixturevalue("tmp_path_factory").mktemp("duckdb")
+        server = {"filename": str(folder / "composed.duckdb")}
     if dialect in ("mysql", "mssql"):
         driver, params = server_params(dialect)
         dbname = "asqueel_composed_" + uuid4().hex[:12]
@@ -138,7 +146,7 @@ def db(request):
     finally:
         session.rollback()
         owner.close()
-        if server:
+        if dialect in ("mysql", "mssql"):
             with driver.connect(autocommit=True, **params) as admin:
                 if dialect == "mssql":
                     admin.cursor().execute(f"ALTER DATABASE {dbname} SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
