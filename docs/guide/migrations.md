@@ -45,23 +45,27 @@ the connection settings; a missing PostgreSQL database is created. A SQLite
 `:memory:` database is migrated through the application's existing connection,
 including introspection and the comparison after applying the migration.
 
-`allow_removals=True` enables the supported removals, currently columns only.
+`allow_removals=True` enables removals of columns, indexes, foreign keys and
+tables in the managed schemas. SQLite and DuckDB cannot drop a foreign key: such
+a removal is skipped.
 
 Three more options take the same keywords on both methods:
 
 - `foreignKeys=False` creates no foreign key constraint. The indexes of the
-  relation columns stay. Foreign keys already in the database are kept: the
-  migration does not remove relations.
-- `force=True` converts a filled column to a new type. Values that do not
-  convert become NULL. Without it, such a conversion raises `MigrationError`.
-- `backup=True` implies `force` and first copies the column into
-  `<column>__<old dtype>`. After applying, a backup column without lost values
-  is dropped; a kept one adds a warning to the returned result.
+  relation columns stay. Foreign keys already in the database are kept.
+- A type change on a filled column converts each value. A value is lost when the
+  inverse conversion does not give it back, for example `'0042'` to an integer.
+  A conversion that loses values is skipped, and `migrate()` raises
+  `MigrationError`. A value is never rounded.
+- `force=True` applies such a conversion and writes NULL for each lost value.
+- `backup=True` implies `force` and keeps the original values in
+  `<column>_bck`. The column exists only when a value is lost, and the result
+  has a warning for it.
 
 ```python
 result = db.migrate(backup=True)
 for warning in result['warnings']:
-    print(warning)   # app.event.happened: 1 value(s) not converted, kept in backup column happened__T
+    print(warning)   # app.event.happened: 1 value(s) not converted, kept in backup column happened_bck
 ```
 
 ### Indexes the model implies

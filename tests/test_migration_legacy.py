@@ -234,7 +234,7 @@ def test_cli_no_foreign_keys_option(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# force / backup (PostgreSQL: SQLite cannot alter a column type)
+# force / backup (conversion loss rule of asqueel-migration 0.4)
 # ---------------------------------------------------------------------------
 
 def _pg_recipe(dsn, schema, dtype):
@@ -282,7 +282,7 @@ def test_a_conversion_on_a_filled_column_without_force_is_refused(pg_schema):
     _filled(dsn, schema, ['2026-01-02', 'not a date'])
     runtime = AsqueelDb(_pg_recipe(dsn, schema, 'DH'))
     try:
-        with pytest.raises(MigrationError, match='force'):
+        with pytest.raises(MigrationError, match='conversion would lose values'):
             runtime.migrate()
     finally:
         runtime.closeConnection()
@@ -291,7 +291,8 @@ def test_a_conversion_on_a_filled_column_without_force_is_refused(pg_schema):
 @pytest.mark.postgresql
 def test_force_converts_and_non_matching_values_become_null(pg_schema):
     dsn, schema, connection = pg_schema
-    _filled(dsn, schema, ['2026-01-02', 'not a date'])
+    # A value is kept only when the inverse conversion gives it back: the canonical timestamp text.
+    _filled(dsn, schema, ['2026-01-02 00:00:00', 'not a date'])
     runtime = AsqueelDb(_pg_recipe(dsn, schema, 'DH'))
     try:
         runtime.migrate(force=True)
@@ -313,21 +314,21 @@ def test_backup_keeps_the_backup_column_and_warns_when_values_are_lost(pg_schema
         plan = runtime.migrate(backup=True)
     finally:
         runtime.closeConnection()
-    assert _columns(connection, schema) == ['happened', 'happened__T', 'id']
-    assert any('happened__T' in warning for warning in plan['warnings'])
+    assert _columns(connection, schema) == ['happened', 'happened_bck', 'id']
+    assert any('happened_bck' in warning for warning in plan['warnings'])
 
 
 @pytest.mark.postgresql
-def test_backup_drops_the_backup_column_when_nothing_is_lost(pg_schema):
+def test_backup_creates_no_backup_column_when_nothing_is_lost(pg_schema):
     dsn, schema, connection = pg_schema
-    _filled(dsn, schema, ['2026-01-02', '2026-03-04'])
+    _filled(dsn, schema, ['2026-01-02 00:00:00', '2026-03-04 00:00:00'])
     runtime = AsqueelDb(_pg_recipe(dsn, schema, 'DH'))
     try:
         plan = runtime.migrate(backup=True)
     finally:
         runtime.closeConnection()
     assert _columns(connection, schema) == ['happened', 'id']
-    assert not any('happened__T' in warning for warning in plan['warnings'])
+    assert not any('happened_bck' in warning for warning in plan['warnings'])
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +353,8 @@ def test_migrate_still_refuses_skipped_changes_before_any_ddl(tmp_path):
         first.migrate()
     finally:
         first.closeConnection()
-    changed = AsqueelDb(recipe('L'))
+    # SQLite converts among T/A/C/I/L/R/N only: a date has no conversion.
+    changed = AsqueelDb(recipe('D'))
     try:
         with pytest.raises(MigrationError, match='cannot apply'):
             changed.migrate(force=True)

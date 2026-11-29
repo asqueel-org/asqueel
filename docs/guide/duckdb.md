@@ -31,9 +31,10 @@ finally:
 ```
 
 This example inserts a new key into a fresh table. The model can also point to an
-existing DuckDB schema. Manage its physical tables with DuckDB DDL.
-`migration_plan()` and `migrate()` require support in the separate migration
-engine, which currently has no DuckDB dialect.
+existing DuckDB schema. `migration_plan()` and `migrate()` work on a database
+file, not on `:memory:`, with the `migration` extra. On DuckDB a relation without
+`onUpdate_sql` has no ON UPDATE action, and `serial` is a `BIGINT` with a
+sequence. DuckDB refuses explicit foreign key actions, CHECK and generated columns.
 
 ## Queries and transactions
 

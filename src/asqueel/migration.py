@@ -373,10 +373,10 @@ def migration_plan(db, *, allow_removals=False, foreignKeys=True, force=False, b
     The plan is the dict of :func:`asqueel_migration.plan_migration`:
     ``sql``, ``warnings``, ``skipped`` (the changes the backend cannot apply,
     also in ``warnings``) and ``empty``. ``foreignKeys=False`` projects no
-    foreign key, the relation indexes stay; ``force`` converts a filled column
-    whose values may not convert (they become NULL) and ``backup`` keeps the
-    old values in ``<column>__<old dtype>`` (it implies ``force``), as the
-    legacy migration options.
+    foreign key, the relation indexes stay. A type change that loses values is
+    skipped; ``force`` applies it and writes NULL for each lost value, and
+    ``backup`` also keeps the original values in ``<column>_bck`` (it implies
+    ``force``).
     """
     database, desired = _migration_target(db, foreignKeys)
     try:

@@ -54,7 +54,8 @@ postgresql = [
     "psycopg[binary]>=3.3.6",
 ]
 duckdb = [
-    "duckdb>=1.5.3",
+    # asqueel-migration needs DuckDB 2.0 for its DuckDB dialect.
+    "duckdb>=2.0",
 ]
 mysql = [
     "pymysql>=1.1",
@@ -63,11 +64,11 @@ mssql = [
     "pymssql>=2.4.4",
 ]
 migration = [
-    "asqueel-migration>=0.3.5",
+    "asqueel-migration>=0.4.0",
 ]
 dev = [
-    "duckdb>=1.5.3",
-    "asqueel-migration[postgresql,validation]>=0.3.5",
+    "duckdb>=2.0",
+    "asqueel-migration[postgresql,validation]>=0.4.0",
     "psycopg[binary]>=3.3.6",
     "pytest>=8.4",
     "pytest-cov>=4.0",

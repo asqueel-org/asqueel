@@ -70,13 +70,14 @@ def test_cli_creates_database_and_reuses_registered_configuration(tmp_path, monk
                 assert main(['db', 'plan', 'gestionale', '--allow-removals']) == 0
                 removal_plan = capsys.readouterr().out
                 assert 'DROP COLUMN "obsolete_note"' in removal_plan and 'keep_me' not in removal_plan
+                assert 'DROP TABLE' in removal_plan
                 assert target.execute("SELECT to_regclass('sales.obsolete')").fetchone()[0]
                 assert main(['db', 'apply', 'gestionale', '--allow-removals']) == 0
                 assert not target.execute("SELECT 1 FROM information_schema.columns WHERE "
                                           "table_schema='sales' AND table_name='customer' "
                                           "AND column_name='obsolete_note'").fetchone()
-                # The existing migrator deliberately never drops whole tables.
-                assert target.execute("SELECT to_regclass('sales.obsolete')").fetchone()[0]
+                # With allow_removals a table of a managed schema is dropped; other schemas stay.
+                assert target.execute("SELECT to_regclass('sales.obsolete')").fetchone()[0] is None
                 assert target.execute("SELECT to_regclass('unrelated.keep_me')").fetchone()[0]
         finally:
             admin.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(name)))
