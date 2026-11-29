@@ -123,7 +123,8 @@ class AsqueelDb(WriteMixin):
         self._session_class = SessionDb if type(self) is AsqueelDb else type(
             type(self).__name__, (SessionDb, type(self)), {})
         self._memory_connection = None
-        self._in_memory = implementation == 'sqlite' and ((kwargs or {}).get('dbname') or conninfo) == ':memory:'
+        self._in_memory = (implementation.partition(':')[0] in ('sqlite', 'duckdb')
+                           and ((kwargs or {}).get('dbname') or conninfo) == ':memory:')
         # Legacy adapter loading: 'name' or 'name:module'; the module exposes SqlDbAdapter.
         if ':' in implementation:
             implementation, module = implementation.split(':')
@@ -658,8 +659,9 @@ class AsqueelDb(WriteMixin):
         adapter = self.adapter
         adapter.validate(query)
         if query.environment_keys:
-            query = replace(query, params={**query.params, **environment_arguments(
-                query.environment_keys, self.environment_snapshot())})
+            values = environment_arguments(query.environment_keys, self.environment_snapshot())
+            query = replace(query, params={**query.params, **{adapter.parameter_name(key): value
+                                                              for key, value in values.items()}})
         # Check and claim at once: a second thread of the call is refused, never interleaved.
         with state['lock']:
             self._check_connection_usable(state)
@@ -940,7 +942,7 @@ class SessionDb(AsqueelDb):
 
     def _lend_memory_connection(self):
         """Give the migration of a :memory: database the connection the shared database lends."""
-        if self.shared._in_memory:
+        if self.shared._in_memory and self.implementation == 'sqlite':
             state = self._connection_state
             if state['connection'] is None:
                 state['connection'] = state['session']._open_connection(self.adapter)

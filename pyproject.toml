@@ -53,6 +53,9 @@ docs = [
 postgresql = [
     "psycopg[binary]>=3.3.6",
 ]
+duckdb = [
+    "duckdb>=1.5.3",
+]
 mysql = [
     "pymysql>=1.1",
 ]
@@ -63,6 +66,7 @@ migration = [
     "asqueel-migration>=0.3.5",
 ]
 dev = [
+    "duckdb>=1.5.3",
     "asqueel-migration[postgresql,validation]>=0.3.5",
     "psycopg[binary]>=3.3.6",
     "pytest>=8.4",
