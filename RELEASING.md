@@ -90,12 +90,17 @@ foreign keys, refused unsupported changes and DDL rollback.
 
 ## Publish and confirm
 
-Check both Git tags and PyPI before selecting a version: a successful tag-triggered
-publication does not create a GitHub Release automatically. Never reuse a version
-already uploaded to PyPI. After the release commit passes CI and is merged, tag
-that commit, push the tag, and wait for `publish.yml` to succeed. Create the GitHub
-Release from the same tag and changelog. Finally install the published package
-with its `migration` extra in a fresh environment and repeat the migration checks.
+Check both Git tags and PyPI before selecting a version. Never reuse a version
+already uploaded to PyPI. In the release commit, rename `## [Unreleased]` in
+`CHANGELOG.md` to `## [x.y.z] — YYYY-MM-DD` and add a new empty
+`## [Unreleased]` above it. After the release commit passes CI and is merged, tag
+that commit, push the tag, and wait for `publish.yml` to succeed.
+
+`publish.yml` extracts the `CHANGELOG.md` section of the tag before the build.
+A tag without its section stops the workflow before PyPI. After the upload, the
+workflow creates the GitHub Release with that section as its notes and the
+distributions as its files. Finally install the published package with its
+`migration` extra in a fresh environment and repeat the migration checks.
 
 ## CI events
 

@@ -72,7 +72,10 @@ avoid collisions.
 Query composition is available on every backend. The base `QueryCompiler`
 holds the algorithm. A backend compiler, such as `PostgresQueryCompiler`,
 changes only the SQL where its database differs. The examples below run on
-PostgreSQL and SQLite.
+PostgreSQL and SQLite. The test suite verifies composition on these two
+backends only. On the experimental [MySQL](mysql.md) and
+[SQL Server](mssql.md) adapters, composition is not verified; their pages
+give the known limits.
 The {download}`read compiler plan <../design/56-read-compiler-plan.md>` and
 the deferred feature R-09 in
 {download}`deferred features <../design/41-deferred-features.md>` record

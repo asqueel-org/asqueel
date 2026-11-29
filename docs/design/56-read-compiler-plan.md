@@ -8,6 +8,8 @@ cronologia dell'incremento già consegnato.
 La [checklist 58](58-compiler-checklist.md) dettaglia la copertura corrente
 per funzionalità e separa lavoro acquisito, decisioni aperte e rinvii.
 
+**Status, 29 November 2026:** query composition is delivered in 0.10.0 (PR #83). The [query guide](../guide/queries.md#compose-reads) describes the current behaviour.
+
 **Rinvio concordato il 14 ottobre 2026:** i passi 3 (SELECT FROM SELECT) e 4
 (operatori fra query) aspettano. Manteniamo le firme e il piano di verifica
 per la ripresa, senza implementarli ora. Prosegue il completamento delle
