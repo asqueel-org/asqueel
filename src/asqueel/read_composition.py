@@ -228,15 +228,20 @@ class _Scopes:
         self.inputs = set()
         self.serial = 0
 
-    def render(self, query, overrides=None):
+    def render(self, query, overrides=None, *, part=False):
+        """Render one scope. A part is a set operand or the inner query of a query on a query."""
         query.table.db  # validate handles invalidated by a reload
         source = query._source
         options = dict(query._options if overrides is None else overrides)
+        if part and not options.get("limit") and not options.get("offset"):
+            # The order of a part does not reach the result: render it without
+            # ORDER BY, also without the table order. Limit and offset keep it.
+            options["order_by"] = ""
         if options.get("for_update"):
             raise UnsupportedFeatureError("FOR UPDATE is not supported in composed reads")
         if isinstance(source, tuple):
             op, first, second = source
-            left, right = self.render(first), self.render(second)
+            left, right = self.render(first, part=True), self.render(second, part=True)
             fields = _set_fields(left.fields, right.fields)
             if left.bags != right.bags:
                 raise UnsupportedFeatureError(
@@ -270,7 +275,7 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Set row policies and pkey options on the base-table query"
                 )
-            inner = self.render(source)
+            inner = self.render(source, part=True)
             ctx = _DerivedContext(
                 self.compiler.model,
                 table,

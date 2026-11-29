@@ -114,10 +114,10 @@ foreign key `customer_id` directly.
 
 Each exposed column has a unique name. On PostgreSQL a name has at most
 63 bytes. An expression without `AS` gets a generated name, so give it a name
-when an outer query reads it. PostgreSQL folds unquoted names to lowercase,
-and the compiler does the same. After `$customer_id AS Contact`, the outer
-query reads `$contact` on PostgreSQL and `$Contact` on SQLite. A quoted name,
-such as `AS "Contact"`, keeps its case on every backend.
+when an outer query reads it. A written name keeps its case on every
+backend: the compiler quotes an `AS` name that contains capitals, so after
+`$customer_id AS Contact` the rows and the outer query use `Contact`, also on
+PostgreSQL.
 
 An outer query cannot aggregate a to-many relation with `@relation.aggr(...)`.
 It raises `UnsupportedFeatureError`. Aggregate the relation in the base-table
@@ -162,8 +162,12 @@ These rules apply:
   `SELECT * FROM (SELECT ...) AS branch`, because SQLite refuses a branch in
   parentheses. Write parentheses to make the grouping
   clear, for example `(((a | b) + c) & d) - e`.
-- Each branch keeps its own parameters, row policies, order and limit. For
+- Each branch keeps its own parameters, row policies and limit. For
   example, each branch can return its own top rows.
+- The order of a part does not reach the result. A set operation branch, or
+  the inner query of a query on a query, runs without `ORDER BY`, also
+  without the table order, unless it has `limit` or `offset`. The same query
+  used alone keeps its order.
 - Set `excludeDraft`, `excludeLogicalDeleted`, `ignorePartition` and
   `addPkeyColumn` on the base-table queries. On an outer query they raise
   `UnsupportedFeatureError`.
@@ -226,9 +230,9 @@ key, and for `INTERSECT` and `EXCEPT`. These rules also apply:
   execution reads the `:env_*` values again from the current environment.
 - Each SELECT level has its own parameter scope. `sqlparams` and `test()`
   show the scoped names, for example `read2_minimum` for `minimum`.
-- `fetchPkeys()` and the default key of `fetchAsDict()` read the primary key
-  of the left base table. When the composed rows do not expose it, they raise
-  `KeyError`. Pass `key=` to `fetchAsDict()` in that case.
+- `fetchPkeys()` and the default key of `fetchAsDict()`, `fetchAsBag()` and
+  `fetchGrouped()` use the primary key of the left base table, as on any
+  query (see [fetch terminals](#fetch-terminals)).
 - Composed queries are read-only. `for_update`, cached fetch
   (`destinationName=`) and selection writes raise `UnsupportedFeatureError`.
 
@@ -788,7 +792,9 @@ except Exception:
 The legacy fetch terminals are available on every query. Each `fetch*`
 terminal executes the query again and works on the rows of `fetch()`;
 `cursor`, `servercursor`, `iterfetch` and `serverfetch` read from a driver
-cursor. `key=None` means the table pkey.
+cursor. `key=None` means the table pkey. These terminals read the column
+`pkey` (added by `addPkeyColumn=True`), else the pkey column itself; when the
+rows have neither, they raise `ValueError`.
 
 - `fetchPkeys()`: the primary-key values, in query order.
 - `fetchAsDict(key=None, ordered=False, pkeyOnly=False)`: the rows keyed by

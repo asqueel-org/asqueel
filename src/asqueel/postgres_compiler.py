@@ -98,6 +98,18 @@ class _PostgresContext(_TreeContext):
 
 
 class PostgresQueryCompiler(QueryCompiler):
+    """The query compiler of a PostgreSQL database; its adapter selects it.
+
+    It keeps the algorithm of :class:`~asqueel.compiler.QueryCompiler` and
+    changes only the SQL that PostgreSQL writes in another form:
+
+    - ``set_operand()`` encloses a set operation branch in parentheses;
+    - ``output_name()`` folds an unquoted output name to lowercase;
+    - ``max_name_length`` is 63 bytes;
+    - correlated aggregates that the outer query uses two or more times on the
+      same correlation share one ``LEFT JOIN LATERAL``.
+    """
+
     context_class = _PostgresContext
     # PostgreSQL truncates longer identifiers.
     max_name_length = 63

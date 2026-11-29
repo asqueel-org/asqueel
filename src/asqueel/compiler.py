@@ -1123,6 +1123,7 @@ class QueryCompiler:
 
     context_class = _TreeContext
     # Composed reads: backend compilers override these where their SQL differs.
+    #: The longest output name in bytes that the backend keeps; None means no limit.
     max_name_length: int | None = None
 
     def __init__(self, model, adapter, *, environment=None, _db=None):
