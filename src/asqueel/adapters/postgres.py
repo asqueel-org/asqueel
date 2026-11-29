@@ -24,6 +24,10 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         'default_values', 'for_update', 'cached_fetch',
     })
 
+    def read_compiler(self, model, db):
+        from ..postgres_compiler import PostgresQueryCompiler
+        return PostgresQueryCompiler(model, self, _db=db)
+
     def connect(self, conninfo: str, **kwargs: Any) -> Any:
         if 'foreignKeys' in kwargs:
             raise ValueError('foreignKeys is a SQLite connection option, not available on PostgreSQL')

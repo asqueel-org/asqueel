@@ -172,6 +172,8 @@ l'espansione legacy, senza presumere approvata un'API sostitutiva.
 
 ## R-09 — Query concatenate e operatori fra query
 
+**Status, 29 November 2026:** query composition is delivered in 0.10.0 (PR #83). The [query guide](../guide/queries.md#compose-reads) describes the current behaviour.
+
 **Decisione del 14 ottobre 2026:** rinviare per ora entrambi i fronti:
 
 - concatenazione `q.query(...).query(...)` come SELECT FROM SELECT, compresi

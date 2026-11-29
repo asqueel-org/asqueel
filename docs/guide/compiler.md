@@ -1,6 +1,9 @@
 # Compile queries without executing them
 
-Asqueel has one live model and one SELECT compiler. `AsqueelDb(source)` renders
+Asqueel has one live model and one SELECT compiler, `QueryCompiler`. On
+PostgreSQL the database uses its subclass `PostgresQueryCompiler`, which
+changes only the SQL forms where PostgreSQL differs; see
+[queries](queries.md#compose-reads). `AsqueelDb(source)` renders
 the composed recipe into itself and constructs the hierarchical `DbModel`. Its tables own the operational `SqlTable` objects; relations are
 resolved from the model's `relations` branch.
 
@@ -37,8 +40,12 @@ parameter manglers or table aliases between compilations.
 4. `db.execute(compiled)` executes on the owning connection and transaction.
 
 `QueryCompiler.select()` combines steps 1–3. `plan_count()` and `count()` use the
-legacy count algorithm. `QueryCompiler(model, SqlDbAdapter(None))` with the
-adapter from `asqueel.adapters.postgres` compiles for PostgreSQL and psycopg
+legacy count algorithm. `QueryCompiler.compose_select()` compiles a query on a
+query and the set operators with the same algorithm on every backend.
+`db.compiler` returns the compiler of the database adapter:
+`adapter.read_compiler(model, db)`. With the adapter from
+`asqueel.adapters.postgres`, `SqlDbAdapter(None).read_compiler(model, None)`
+returns a `PostgresQueryCompiler` that compiles for PostgreSQL and psycopg
 without a database.
 
 There is no `QueryPlan`, SQL `Fragment`, scanner-based SELECT compiler or
@@ -53,10 +60,12 @@ syntax and advanced wildcards are not supported. `*` expands physical columns,
 followed by declared static virtual columns. It omits X fields unless
 `bagFields=True` or `for_update=True`. An explicit projection stays explicit.
 
-Relations toward one use the legacy join resolution and aliases. Operations
-on many relations are recognized as `@relation.operation(...)`; dispatch looks
-for `many_operation`, and raises unsupported when absent. No handlers are
-implemented and no exploding-row join is generated.
+Relations toward one use the legacy join resolution and aliases. A to-many
+relation operation is written `@relation.operation(...)`. Dispatch looks for
+`many_operation` and raises `UnsupportedFeatureError` when it is absent. The
+only handler is `many_aggr`, for `@relation.aggr(...)`; see
+[queries](queries.md#aggregate-related-rows-with-aggr). No exploding-row join
+is generated.
 
 Native SQL formulas, aliases, dependencies, formula parameters, supported macros,
 subqueries and bagItemColumn retain the tested legacy behavior. SQLite does not

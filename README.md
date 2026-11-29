@@ -27,16 +27,17 @@ paths and binds query parameters.
 
 Asqueel is a standalone
 library. The current checkout supports PostgreSQL and SQLite, with explicit writes and transaction
-completion. Start with [What is Asqueel?](docs/guide/overview.md)
+completion. MySQL and SQL Server adapters are experimental. Start with [What is Asqueel?](docs/guide/overview.md)
 for the approach and an example. The manual also covers planned capabilities;
 [Current status](docs/guide/limitations.md) identifies what works today and what
 remains to be implemented.
 
-The alternative hierarchical model supports SELECT compilation and fetch/count
-execution, including supported to-one relations, formulas, subqueries and filters.
-It returns mutable Toolbox NamedList rows on PostgreSQL and SQLite; see the
-[scope and legacy comparison](docs/design/92-hierarchical-fetch-count.md).
-The default renderer is unchanged; to-many operations still have no handlers.
+The hierarchical model supports SELECT compilation and fetch/count execution,
+including to-one relations, formulas, subqueries, filters and aggregates over
+to-many relations. A query can select from another query, and the operators
+`+`, `|`, `&`, `-` combine queries as `UNION`, `UNION ALL`, `INTERSECT` and
+`EXCEPT`; see [queries](docs/guide/queries.md#compose-reads). Rows are mutable
+Toolbox NamedList rows on PostgreSQL and SQLite.
 
 ## Install
 
@@ -138,7 +139,7 @@ transaction examples and disposable-schema cleanup.
 | Run the two-schema example, migrate it and open a console | [Complete example](docs/guide/two-schemas.md) and [CLI](docs/guide/cli.md) |
 | Configure an application and render live objects | [Configuration](docs/guide/configuration.md) |
 | Declare names, relations, aliases and UI metadata | [Models](docs/guide/models.md) |
-| Read data or load exactly one record | [Queries](docs/guide/queries.md) |
+| Read data, compose queries or load exactly one record | [Queries](docs/guide/queries.md) |
 | Materialize a query in the database and read it by pages | [Cached fetch](docs/guide/cached-fetch.md) |
 | Insert, update or delete | [Writes](docs/guide/writes.md) and [transactions](docs/guide/transactions.md) |
 | Add business behavior | [Table hooks](docs/guide/hooks.md) |

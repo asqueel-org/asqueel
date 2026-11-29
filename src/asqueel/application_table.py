@@ -119,8 +119,36 @@ class SqlQuery:
         self._options = _copy(dict(options))
         self._params = _copy(dict(params))
         self._keyword_bindings = tuple(keyword_bindings)
+        self._source = None
         self._compiled = None
         self._compiled_first_row = None
+
+    def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
+        """Select from the exposed rows of this query."""
+        result = self.table.query(columns, where, sqlparams, **options_or_bindings)
+        result._source = self
+        return result
+
+    def _combine(self, other, operation):
+        if not isinstance(other, SqlQuery):
+            return NotImplemented
+        if self.db is not other.db:
+            raise ValueError('Set operations require queries on the same session')
+        result = SqlQuery(self.table, {}, {})
+        result._source = (operation, self, other)
+        return result
+
+    def __add__(self, other):
+        return self._combine(other, 'UNION')
+
+    def __or__(self, other):
+        return self._combine(other, 'UNION ALL')
+
+    def __and__(self, other):
+        return self._combine(other, 'INTERSECT')
+
+    def __sub__(self, other):
+        return self._combine(other, 'EXCEPT')
 
     @property
     def compiled(self):
@@ -133,9 +161,18 @@ class SqlQuery:
     def _compile(self, terminal, options=None):
         self.table.db
         self.db._check_open()
-        query = terminal(self.table.fullname, sqlparams=_copy(self._params),
-                         **_copy(self._options if options is None else options))
-        unused = sorted(set(self._keyword_bindings) - set(query.input_parameters))
+        options = _copy(self._options if options is None else options)
+        if self._source is None:
+            query = terminal(self.table.fullname, sqlparams=_copy(self._params), **options)
+            self._warn_unused(query.input_parameters)
+        else:
+            if options.get('rowidx'):
+                raise UnsupportedFeatureError('Cached fetch requires a base-table query')
+            query = self.db.compiler.compose_select(self, options, count=terminal == self.db.compiler.count)
+        return query
+
+    def _warn_unused(self, input_parameters):
+        unused = sorted(set(self._keyword_bindings) - set(input_parameters))
         if unused:
             # Point the warning at the caller's line, outside the asqueel package.
             frame, stacklevel = sys._getframe(1), 2
@@ -144,8 +181,7 @@ class SqlQuery:
             for name in unused:
                 warnings.warn(UnusedQueryParameterWarning(
                     f"query keyword {name!r} is not used by the query; "
-                    f"its parameters are: {', '.join(query.input_parameters)}"), stacklevel=stacklevel)
-        return query
+                    f"its parameters are: {', '.join(input_parameters)}"), stacklevel=stacklevel)
 
     @property
     def sqltext(self):
@@ -350,6 +386,8 @@ class SqlQuery:
 
     def _rows_to_write(self, terminal):
         """The selected rows with every physical column, locked, as dicts."""
+        if self._source is not None:
+            raise UnsupportedFeatureError('Composed queries are read-only')
         options = _copy(self._options)
         grouping = [name for name in ('group_by', 'having') if options.get(name)]
         if grouping:
@@ -362,6 +400,8 @@ class SqlQuery:
 
     def _key_plan(self, table):
         """The query's SELECT with the same filters, order and limit, reduced to the key."""
+        if self._source is not None:
+            raise UnsupportedFeatureError('Composed queries are read-only')
         options = _copy(self._options)
         grouping = [name for name in ('group_by', 'having') if options.get(name)]
         if grouping:

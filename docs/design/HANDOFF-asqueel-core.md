@@ -205,6 +205,8 @@ raccordati al nuovo albero. La proiezione JSON è ora completata nel rapporto 75
 [rapporto 71](71-hierarchical-object-renderer.md) distinguono verifiche e limiti.
 I risultati SQL precedenti non certificano fedeltà architetturale del compilatore.
 
+**Status, 29 November 2026:** query composition is delivered in 0.10.0 (PR #83). The [query guide](../guide/queries.md#compose-reads) describes the current behaviour.
+
 **Priorità aggiornata, 14 ottobre 2026:** SELECT FROM SELECT e operatori fra
 query sono rinviati per decisione dell’utente ([R-09](41-deferred-features.md#r-09--query-concatenate-e-operatori-fra-query)).
 Il lavoro corrente riguarda il modello gerarchico alternativo; il compilatore resta separato.
@@ -332,7 +334,7 @@ con SQLGlot per fonti non fidate; check a richiesta ipotizzato senza firma/defau
 Nessuna integrazione nel core. Non anticipare scritture o variant.
 
 **Release 0.6.0, 13 ottobre 2026:** bump del core e documentazione aggiornata;
-[release notes](../guide/release-notes.md#060). Il perimetro consegnato è
+[release notes](../../CHANGELOG.md#060--2026-10-20). Il perimetro consegnato è
 source nativa → oggetti completi → JSON migrations. Compilazione delle nuove
 dichiarazioni ed esecuzione dei comportamenti restano la fase successiva.
 
