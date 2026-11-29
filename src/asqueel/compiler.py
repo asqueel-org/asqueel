@@ -7,7 +7,7 @@ rows or implicit DISTINCT. Many aggregates use correlated scalar SELECTs.
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 import re
 from typing import Any
@@ -187,11 +187,36 @@ def expand_templates(text, adapter):
     return text
 
 
+def between_join_condition(specification):
+    """Legacy half-open interval used by base-table and projected joins."""
+    value, low, high = specification.split(';')
+    return f"""
+                ({low} IS NULL AND {high} IS NOT NULL AND {value}<{high}) OR
+                ({low} IS NOT NULL AND {high} IS NULL AND {value}>={low}) OR
+                ({low} IS NOT NULL AND {high} IS NOT NULL AND
+                    {value} >= {low} AND {value} < {high}) OR
+                ({low} IS NULL AND {high} IS NULL)
+            """
+
+
+@dataclass(frozen=True)
+class CorrelatedMeasure:
+    """A scalar aggregate proven to depend on exactly one parent-key equality."""
+    plan: SqlCompiledQuery
+    expression: str
+    child_key: str
+    parent_key: str
+
+
 class _TreeContext:
+    model_source = True
+    projection_paths = None
+
     def __init__(self, model, table, params, adapter, snapshot, *, parent=None,
-                 alias_prefix='t', bindings=None, db=None):
+                 alias_prefix='t', bindings=None, db=None, compiler=None):
         self.model, self.table = model, table
         self.db = parent.db if parent is not None else db
+        self.compiler = parent.compiler if parent is not None else compiler
         self.adapter, self.snapshot = adapter, snapshot
         self.bindings = bindings if bindings is not None else SqlBindings(params, dialect=adapter.dialect)
         self.params = self.bindings.params
@@ -377,7 +402,8 @@ class _TreeContext:
     def subquery(self, definition, owner, alias, bindings, *, exists=False,
                  aggregate=None, row_alias=None):
         """getFieldAlias select_* branch: correlated child, same SELECT compiler."""
-        if isinstance(definition, str):
+        from_method = isinstance(definition, str)
+        if from_method:
             name = 'subquery_' + definition
             method = getattr(self.dbtable(self.table), name, None)
             if not callable(method):
@@ -408,11 +434,11 @@ class _TreeContext:
         if exists and 'cast' in options:
             raise UnsupportedFeatureError('Cast applies to scalar subqueries, not EXISTS')
         table = self._known_table(options.pop('table'))
-        where = options.pop('where')
-        where = _THIS.sub(lambda m: self.get_field_alias(m[1], owner, alias), where)
+        correlation = options.pop('where')
+        where = _THIS.sub(lambda m: self.get_field_alias(m[1], owner, alias), correlation)
         cast = options.pop('cast', None)
         child_bindings = bindings.child(options.pop('sqlparams', None), 's')
-        child = type(self)(self.model, table, None, self.adapter, self.snapshot,
+        child = self.child_context_type()(self.model, table, None, self.adapter, self.snapshot,
                            parent=self, alias_prefix=alias + '_t', bindings=child_bindings)
         columns = options.pop('columns', '1' if exists else '*')
         columns = columns if isinstance(columns, str) else ','.join(columns)
@@ -420,6 +446,54 @@ class _TreeContext:
         options.setdefault('exclude_logical_deleted', False)
         options.setdefault('ignore_partition', True)
         plan = child.select_plan(columns, where=where, **options)
+        if aggregate not in ('json', 'xml', 'to_json', 'to_xml', 'join') and not exists:
+            if len(projection_columns(child.expanded_columns, self.adapter.asTranslator)) != 1:
+                raise ValueError('A scalar subquery requires exactly one result column')
+        return self.child_expression(plan, child, owner, alias, None if from_method else correlation, columns,
+                                     aggregate, exists, row_alias, cast)
+
+    def shareable_measure(self, plan, child, owner, alias, correlation, columns):
+        """Prove an ordinary equality and plain numeric measure; opaque SQL stays scalar."""
+        if (not correlation or plan.joins or plan.group_by or plan.having or plan.distinct or plan.order_by
+                or plan.limit is not None or plan.offset is not None or plan.for_update):
+            return None
+        keys = re.fullmatch(r'\s*\$(\w+)\s*=\s*#THIS\.(\w+)\s*', correlation)
+        if keys is None:
+            return None
+        foreign, outer = keys.groups()
+        owner_table = self.model.table(owner.tbl_name, pkg=owner.pkg_name)
+        if foreign not in child.table.columns or outer not in owner_table.columns:
+            return None
+        child_type = child.table.columns[foreign].dtype
+        parent_type = owner_table.columns[outer].dtype
+        if child_type != parent_type or child_type not in ('I', 'L', 'A', 'C', 'T'):
+            return None
+        child_key = self.field(child.table, child.basealias, foreign)
+        parent_key = self.field(owner_table, alias, outer)
+        # Refuse any implicit child predicates or virtual overrides.
+        if re.sub(r'\s+', '', plan.where) != f'({child_key}={parent_key})':
+            return None
+        count = re.fullmatch(r'count\(\*\)', columns, re.I)
+        summed = re.fullmatch(r'sum\(\$(\w+)\)', columns, re.I)
+        zero = re.fullmatch(r'coalesce\(sum\(\$(\w+)\),\s*0(?:::numeric)?\)', columns, re.I)
+        if not count:
+            match = summed or zero
+            if not match:
+                return None
+            field = child.table.columns.get(match[1])
+            if field is None or field.name in child.table.virtual_columns or field.dtype not in ('I', 'L', 'N'):
+                return None
+        expression = split_sql(plan.columns, ' AS ')[0].strip()
+        return CorrelatedMeasure(plan, expression, child_key, parent_key)
+
+    def child_context_type(self):
+        return type(self)
+
+    def embed_where_parameters(self, where):
+        return embed_field_parameters(where, self.bindings.embed_values, self.table)
+
+    def child_expression(self, plan, child, owner, alias, correlation, columns,
+                         aggregate, exists, row_alias, cast):
         sql = plan.get_sqltext(self.adapter)
         if aggregate == 'join':
             return self.adapter.join_sql_subquery(sql, child.basealias + '_rows')
@@ -432,8 +506,6 @@ class _TreeContext:
                 raise UnsupportedFeatureError('Cast of a row source is not supported for JSON/XML subQueryColumn')
             return self.adapter.aggregate_sql_subquery(sql, aggregate, row_alias,
                                                        [c.name for c in plan.result_columns])
-        if not exists and len(projection_columns(child.expanded_columns, self.adapter.asTranslator)) != 1:
-            raise ValueError('A scalar subquery requires exactly one result column')
         return f' CAST( ( {sql} ) AS {cast}) ' if cast else f' ( {sql} ) '
 
     def _find_relation_alias(self, pathlist, curr, basealias, newpath, parent=None):
@@ -460,6 +532,9 @@ class _TreeContext:
             raise KeyError(name)
         return self.adapter.adaptSqlName(column.sqlname)
 
+    def _join_source_column(self, table, name, alias):
+        return self._sql_column(table, name)
+
     def _get_relation_alias(self, node, path, basealias, parent=None):
         """_getRelationAlias, retaining allocation order and physical path keys."""
         joiner = node.attr['joiner']
@@ -479,7 +554,7 @@ class _TreeContext:
         target_column, from_column = target.split('.')[-1], origin.split('.')[-1]
         pairs = []
         target_sqlcolumn = None
-        from_sqlcolumn = (self._sql_column(from_table, from_column)
+        from_sqlcolumn = (self._join_source_column(from_table, from_column, basealias)
                           if not joiner.get('virtual') else None)
         if from_sqlcolumn:
             pairs.append((from_sqlcolumn, self._sql_column(target_table, target_column)))
@@ -489,7 +564,7 @@ class _TreeContext:
             if not target_columns:
                 raise ValueError('Relation with multikey works only with compositeColumns')
             pairs = list(zip(
-                (self._sql_column(from_table, c) for c in from_columns.split(',')),
+                (self._join_source_column(from_table, c, basealias) for c in from_columns.split(',')),
                 (self._sql_column(target_table, c) for c in target_columns.split(','))))
         else:
             target_sqlcolumn = self._sql_column(target_table, target_column)
@@ -500,14 +575,7 @@ class _TreeContext:
         if condition:
             pass
         elif joiner.get('between'):
-            value, low, high = joiner['between'].split(';')
-            condition = f"""
-                ({low} IS NULL AND {high} IS NOT NULL AND {value}<{high}) OR
-                ({low} IS NOT NULL AND {high} IS NULL AND {value}>={low}) OR
-                ({low} IS NOT NULL AND {high} IS NOT NULL AND
-                    {value} >= {low} AND {value} < {high}) OR
-                ({low} IS NULL AND {high} IS NULL)
-            """
+            condition = between_join_condition(joiner['between'])
         elif joiner.get('case_insensitive') == 'Y':
             condition = f'lower({adapted_alias}.{target_sqlcolumn}) = lower({adapted_base}.{from_sqlcolumn})'
         elif pairs:
@@ -760,18 +828,24 @@ class _TreeContext:
                 value, name = parts[0].strip(), parts[-1].strip()
                 if re.fullmatch(r'"(?:[^"]|"")*"', name):
                     name = name[1:-1].replace('""', '"')
+                elif self.projection_paths is not None and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+                    # The outer SELECT of a composition sees the name as the backend stores it.
+                    name = self.compiler.output_name(name)
                 elif not re.fullmatch(r'[a-z_][a-z_0-9]*', name):
                     name = None
                 if name is not None:
                     field = re.fullmatch(r'\$(\w+)', value)
                     item = self.result_column(field[1], name) if field else ResultColumn(name)
+                    if field and self.projection_paths is not None:
+                        self.projection_paths[name] = self.references.paths.get(field[1])
             if item is not None:
                 metadata.append(item)
             else:
                 # Partial metadata cannot be matched reliably to cursor positions.
                 metadata.append(None)
             result.append(self.references.substitute(column, safe=True))
-        return ',\n'.join(result), tuple(metadata) if all(metadata) else ()
+        self.projected_fields = tuple(metadata)
+        return ',\n'.join(result), self.projected_fields if all(metadata) else ()
 
     def select_plan(self, columns='*', where=None, order_by=None, limit=None, offset=None,
                     *, exclude_draft=True, exclude_logical_deleted=True,
@@ -791,9 +865,9 @@ class _TreeContext:
         if group_by == '*':
             group_by = None
         # Child SELECTs use ignoreTableOrderBy=True, as in legacy queryCompile.
-        if self.parent is None and not aggregate and order_by is None:
+        if self.model_source and self.parent is None and not aggregate and order_by is None:
             order_by = self.table.attributes.get('order_by')
-        if self.table.pkey:
+        if self.model_source and self.table.pkey:
             self.references.paths['pkey'] = self.table.pkey
         columns = columns if isinstance(columns, str) else ','.join(columns)
         columns, where, order_by, group_by, having = (
@@ -845,7 +919,7 @@ class _TreeContext:
         self.expanded_columns = columns
         columns = self.references.discover(columns)
         if where:
-            where, consumed = embed_field_parameters(where, self.bindings.embed_values, self.table)
+            where, consumed = self.embed_where_parameters(where)
             where = self.expand_many_operations(where)
             self.consumed_inputs.update(consumed & self.input_origins)
             where = self.references.discover(where)
@@ -1047,6 +1121,10 @@ class _TreeContext:
 class QueryCompiler:
     """Compile against the hierarchy with a fresh local context per request."""
 
+    context_class = _TreeContext
+    # Composed reads: backend compilers override these where their SQL differs.
+    max_name_length: int | None = None
+
     def __init__(self, model, adapter, *, environment=None, _db=None):
         if not isinstance(model, DbModel):
             raise TypeError('QueryCompiler requires a hierarchical DbModel')
@@ -1066,8 +1144,22 @@ class QueryCompiler:
         found = self.model.table(table)
         if found is None:
             raise ValueError(f'Unknown package {table.split(".")[0]!r}')
-        return _TreeContext(self.model, found, params, self.adapter,
-                            self._environment_snapshot(), db=self._db)
+        return self.context_class(self.model, found, params, self.adapter,
+                                  self._environment_snapshot(), db=self._db, compiler=self)
+
+    def compose_select(self, query, options, *, count=False):
+        """Compile a query on a query or a set operation; the same algorithm on every backend."""
+        # read_composition subclasses _TreeContext, so it imports this module.
+        from .read_composition import compile_composition
+        return compile_composition(self, query, options, count=count)
+
+    def output_name(self, name):
+        """An unquoted output name as the outer SELECT of a composition sees it."""
+        return name
+
+    def set_operand(self, sql):
+        """One branch of UNION, INTERSECT or EXCEPT; a derived table keeps its ORDER BY and LIMIT."""
+        return f'SELECT * FROM ({sql}) AS {self.adapter.adaptSqlName("branch")}'
 
     @staticmethod
     def _check_options(options):
