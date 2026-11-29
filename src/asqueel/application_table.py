@@ -138,8 +138,8 @@ class SqlQuery:
         if not isinstance(other, SqlQuery):
             return NotImplemented
         self._require_composition()
-        if self.db is not other.db or self.table is not other.table:
-            raise ValueError('Set operations require queries on the same table and session')
+        if self.db is not other.db:
+            raise ValueError('Set operations require queries on the same session')
         result = SqlQuery(self.table, {}, {})
         result._source = (operation, self, other)
         return result

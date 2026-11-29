@@ -187,6 +187,18 @@ def expand_templates(text, adapter):
     return text
 
 
+def between_join_condition(specification):
+    """Legacy half-open interval used by base-table and projected joins."""
+    value, low, high = specification.split(';')
+    return f"""
+                ({low} IS NULL AND {high} IS NOT NULL AND {value}<{high}) OR
+                ({low} IS NOT NULL AND {high} IS NULL AND {value}>={low}) OR
+                ({low} IS NOT NULL AND {high} IS NOT NULL AND
+                    {value} >= {low} AND {value} < {high}) OR
+                ({low} IS NULL AND {high} IS NULL)
+            """
+
+
 @dataclass(frozen=True)
 class CorrelatedMeasure:
     """A scalar aggregate proven to depend on exactly one parent-key equality."""
@@ -200,6 +212,7 @@ class CorrelatedMeasure:
 
 class _TreeContext:
     model_source = True
+    projection_paths = None
 
     def __init__(self, model, table, params, adapter, snapshot, *, parent=None,
                  alias_prefix='t', bindings=None, db=None):
@@ -586,14 +599,7 @@ class _TreeContext:
         if condition:
             pass
         elif joiner.get('between'):
-            value, low, high = joiner['between'].split(';')
-            condition = f"""
-                ({low} IS NULL AND {high} IS NOT NULL AND {value}<{high}) OR
-                ({low} IS NOT NULL AND {high} IS NULL AND {value}>={low}) OR
-                ({low} IS NOT NULL AND {high} IS NOT NULL AND
-                    {value} >= {low} AND {value} < {high}) OR
-                ({low} IS NULL AND {high} IS NULL)
-            """
+            condition = between_join_condition(joiner['between'])
         elif joiner.get('case_insensitive') == 'Y':
             condition = f'lower({adapted_alias}.{target_sqlcolumn}) = lower({adapted_base}.{from_sqlcolumn})'
         elif pairs:
@@ -846,11 +852,16 @@ class _TreeContext:
                 value, name = parts[0].strip(), parts[-1].strip()
                 if re.fullmatch(r'"(?:[^"]|"")*"', name):
                     name = name[1:-1].replace('""', '"')
+                elif self.projection_paths is not None and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+                    # PostgreSQL folds unquoted output names before the outer SELECT sees them.
+                    name = name.lower()
                 elif not re.fullmatch(r'[a-z_][a-z_0-9]*', name):
                     name = None
                 if name is not None:
                     field = re.fullmatch(r'\$(\w+)', value)
                     item = self.result_column(field[1], name) if field else ResultColumn(name)
+                    if field and self.projection_paths is not None:
+                        self.projection_paths[name] = self.references.paths.get(field[1])
             if item is not None:
                 metadata.append(item)
             else:

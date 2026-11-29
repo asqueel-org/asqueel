@@ -106,8 +106,7 @@ def test_composed_dynamic_env_and_frozen_explicit_override(people):
 
 def test_composed_read_diagnostics(people):
     rows = people.query("$id")
-    with pytest.raises(ValueError, match="same table and session"):
-        rows | people.db.table("app.fact").query("$id")
+    assert (rows | people.db.table("app.fact").query("$id")).count() == 8
     with pytest.raises(ValueError, match="same number"):
         (rows + people.query("$id,$alt")).compiled
     with pytest.raises(ValueError, match="not exposed"):

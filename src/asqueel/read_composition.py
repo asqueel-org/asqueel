@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 from ._legacy_sql import embed_field_parameters, split_sql
 from ._sql_parameters import substitute_parameters
-from .compiler import _TreeContext
+from .compiler import _TreeContext, column_ui
+from .projected_relations import ColumnOrigin, common_relation, forward_edge
 from .contracts import ResultColumn, UnsupportedFeatureError
 
 
@@ -15,6 +16,7 @@ class _Rows:
     sql: str
     fields: tuple
     bags: tuple
+    origins: tuple = ()
 
 
 def _fields(plan, ctx):
@@ -53,20 +55,30 @@ def _fields(plan, ctx):
 class _DerivedContext(_TreeContext):
     model_source = False
 
-    def set_projection(self, fields, child_context_type):
+    def set_projection(self, rows, child_context_type):
         self._child_type = child_context_type
-        self.exposed = {field.name: field for field in fields}
+        self.inner_rows = rows
+        self.exposed = {field.name: field for field in rows.fields}
+        self.slots = {field.name: i for i, field in enumerate(rows.fields)}
+        self.relation_plans = {}
 
     def child_context_type(self):
         return self._child_type
 
     def embed_where_parameters(self, where):
-        relations = {
-            "@" + name
-            for name, col in self.exposed.items()
-            if col.source == f"{self.table.fullname}.{name}" and "@" + name in self.table.relations
-        }
-        projected = SimpleNamespace(columns=self.exposed, virtual_columns={}, relations=relations)
+        symbolic = set()
+        for value in self.bindings.embed_values.values():
+            if isinstance(value, bytes):
+                value = value.decode()
+            if not isinstance(value, str) or not value.startswith("@"):
+                continue
+            head = value.split(".", 1)[0]
+            slot = self.slots.get(head[1:])
+            if slot is not None and any(
+                common_relation(self.model, (row,), slot) for row in self.inner_rows.origins
+            ):
+                symbolic.add(head)
+        projected = SimpleNamespace(columns=self.exposed, virtual_columns={}, relations=symbolic)
         return embed_field_parameters(where, self.bindings.embed_values, projected)
 
     def select_policies(self, columns, where, **kwargs):
@@ -81,38 +93,50 @@ class _DerivedContext(_TreeContext):
             for name in self.exposed
         ]
 
+    def _relation(self, field):
+        if field not in self.slots:
+            raise ValueError(f"Column {field} is not exposed by the inner query")
+        if field not in self.relation_plans:
+            self.relation_plans[field] = common_relation(
+                self.model, self.inner_rows.origins, self.slots[field]
+            )
+        relation = self.relation_plans[field]
+        if relation is None:
+            raise ValueError(
+                f"No unambiguous projected relation for @{field}: each branch must "
+                "expose the same target key, join predicate and its source columns"
+            )
+        return relation
+
     def get_field_alias(self, path, curr=None, basealias=None, parent=None):
-        if curr is None:
-            name = path.removeprefix("$")
-            if name.startswith("@"):
-                self._relation_origin(name.split(".")[0][1:])
-            else:
-                if name not in self.exposed:
-                    raise ValueError(f"Column {name} is not exposed by the inner query")
-                quote = self.adapter.adaptSqlName
-                return f"{quote(self.basealias)}.{quote(name)}"
-        return super().get_field_alias(path, curr, basealias, parent)
-
-    def _relation_origin(self, name):
-        field = self.exposed.get(name)
-        if (
-            field is None
-            or field.source != f"{self.table.fullname}.{name}"
-            or name not in self.table.columns
-        ):
-            raise ValueError(f"No exposed direct relational column for @{name}")
-
-    def _join_source_column(self, table, name, alias):
-        if alias == self.basealias and table is self.table:
-            self._relation_origin(name)
-            return self.adapter.adaptSqlName(name)
-        return super()._join_source_column(table, name, alias)
+        if curr is not None:
+            return super().get_field_alias(path, curr, basealias, parent)
+        name = path.removeprefix("$")
+        quote = self.adapter.adaptSqlName
+        if not name.startswith("@"):
+            if name not in self.exposed:
+                raise ValueError(f"Column {name} is not exposed by the inner query")
+            return f"{quote(self.basealias)}.{quote(name)}"
+        head, _, tail = name.partition(".")
+        relation = self._relation(head[1:])
+        target = self.model.table(relation.target)
+        key = ("projected", self.slots[head[1:]])
+        if key not in self.aliases:
+            alias = f"{self.alias_prefix}{len(self.aliases)}"
+            self.aliases[key] = alias
+            on = relation.sql(self.inner_rows.fields, self.basealias, alias, quote)
+            self.cpl.joins.append(
+                f"LEFT JOIN {self.sql_fullname(target)} AS {quote(alias)} ON ({on})"
+            )
+        return super().get_field_alias(tail, target.relations, self.aliases[key], head)
 
     def result_column(self, field, name):
         path = self.references.paths[field]
         if path in self.exposed:
             return replace(self.exposed[path], name=name)
-        return super().result_column(field, name)
+        head, _, tail = path.partition(".")
+        column = self.model.table(self._relation(head[1:]).target).column(tail)
+        return ResultColumn(name, column.dtype, column.fullname, column_ui(column.fullname, None))
 
     def expand_many_operations(self, expression, *, curr=None, projection=False):
         if expression and re.search(r"@\w+\.(?:aggr|order_by)\s*\(", expression):
@@ -120,6 +144,54 @@ class _DerivedContext(_TreeContext):
                 "A derived query exposes columns; aggregate the relation in its base query"
             )
         return super().expand_many_operations(expression, curr=curr, projection=projection)
+
+
+def _origin(table, path, scope):
+    """Trace a direct model field, keeping distinct instances reached by different joins."""
+    while path:
+        head, dot, rest = path.removeprefix("$").partition(".")
+        if dot:
+            node = table.relations.get_node(head)
+            if node is None:
+                return None
+            joiner = node.attr["joiner"]
+            target = joiner["one_relation"] if joiner["mode"] == "O" else joiner["many_relation"]
+            table, path, scope = table._model.table(target), rest, (*scope, head)
+        elif head in table.columns or head in table.composites:
+            return ColumnOrigin(f"{table.fullname}.{head}", scope)
+        else:
+            column = table.virtual_columns.get(head)
+            if column is None or column.tag != "aliasColumn":
+                return None
+            if forward_edge(table._model, column.fullname) is not None:
+                # A model alias may explicitly select a different relationship
+                # for the same scalar value. Honor its declared forward edge.
+                return ColumnOrigin(column.fullname, scope)
+            path = column.attributes["relation_path"]
+    return None
+
+
+def _origins(ctx, fields, inner, scope):
+    paths = [ctx.projection_paths.get(field.name) for field in fields]
+    if inner is None:
+        return (tuple(_origin(ctx.table, path, (scope,)) for path in paths),)
+    new_origins = []
+    for path in paths:
+        if path and path.startswith("@"):
+            head, _, tail = path.partition(".")
+            table = ctx.model.table(ctx._relation(head[1:]).target)
+            new_origins.append(_origin(table, tail, (scope, head)))
+        else:
+            new_origins.append(None)
+    return tuple(
+        dict.fromkeys(
+            tuple(
+                branch[ctx.slots[path]] if path in ctx.slots else origin
+                for path, origin in zip(paths, new_origins)
+            )
+            for branch in inner.origins
+        )
+    )
 
 
 def _type_family(dtype):
@@ -173,7 +245,12 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Set operation branches must use identical Bag conversions"
                 )
-            return _Rows(f"({left.sql}) {op} ({right.sql})", fields, left.bags)
+            return _Rows(
+                f"({left.sql}) {op} ({right.sql})",
+                fields,
+                left.bags,
+                tuple(dict.fromkeys(left.origins + right.origins)),
+            )
 
         table = query.table.model
         if source is None:
@@ -203,7 +280,8 @@ class _Scopes:
                 self.snapshot,
                 db=self.compiler._db,
             )
-            ctx.set_projection(inner.fields, self.compiler.context_class)
+            ctx.set_projection(inner, self.compiler.context_class)
+        ctx.projection_paths = {}
         plan = ctx.select_plan(**options)
         if inner:
             plan.maintable = "\x00from\x00"
@@ -229,7 +307,7 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Apply Bag conversions in the outermost derived projection"
                 )
-        return _Rows(sql, fields, bags)
+        return _Rows(sql, fields, bags, _origins(ctx, fields, inner, self.serial))
 
 
 def compile_composition(compiler, query, options, *, count):

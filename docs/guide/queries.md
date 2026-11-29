@@ -86,7 +86,7 @@ page = totals.query(
 rows = page.fetch()
 ```
 
-For two queries on the same table and session, `a + b` gives SQL `UNION`,
+For two queries in the same PostgreSQL session, `a + b` gives SQL `UNION`,
 `a | b` gives `UNION ALL`, `a & b` gives `INTERSECT`, and `a - b` gives
 `EXCEPT`. Use parentheses to choose the grouping and
 `(a | b).query(order_by="$id")` to order the combined rows.
@@ -94,9 +94,34 @@ Each branch keeps its own parameters, ordering, and limits. Branches expose
 the same number of type-compatible columns, matched by position. The left
 branch supplies the names. Duplicate elimination compares whole rows.
 
-A projected foreign key keeps its navigation when its original name and
-source are unambiguous in every branch. Each output column needs a unique
-name. Set base-table visibility policies in the individual branches.
+The branches can read different tables. For example, a payment and an invoice
+can both project a reference to a customer under different names.
+
+~~~python
+invoices = db.table("sales.invoice").query("$customer_id AS contact")
+payments = db.table("sales.payment").query("$payer_id AS payer")
+customers = (invoices | payments).query(
+    "@contact.name AS customer_name",
+    where="@contact.name IS NOT NULL",
+    order_by="@contact.name",
+)
+~~~
+
+Here `@contact` follows the customer relationship when both projected values
+join to the same customer key under equivalent conditions. A direct alias
+preserves that relationship. The outer query can follow further relations
+from the customer. If one branch exposes a supplier, an ordinary column, or
+a computed value in that position, `$contact` still works. Navigating
+`@contact.name` then raises an error at compilation, even for INTERSECT or
+EXCEPT. Reordering or combining additional queries preserves this check.
+
+A composite relation requires its key field and all component columns in
+corresponding output positions. Explicit join predicates can compare exposed
+local fields, physical target fields, and literals. The compiler declines
+navigation when it cannot establish a common predicate, including opaque
+SQL, branch-local parameters, and missing input fields. Give each output
+column a unique name and set base-table visibility policies on each branch.
+
 Composed queries support reads, including `fetch()`, `count()` and server
 cursors. Locks, row-index cached fetch and selection writes require a base
 table query.
