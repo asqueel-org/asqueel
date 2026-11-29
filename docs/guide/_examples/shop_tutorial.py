@@ -28,6 +28,11 @@ class Shop(SqlDatabaseConfig):
         columns = customer.columns()
         columns.column("id", dtype="L")
         columns.column("name", dtype="T", notnull=True)
+        # Filtered subsets of the inverse relation "invoices", for aggr().
+        customer.virtualRelation("large_invoices", relation="@invoices", condition="$total > 30")
+        customer.virtualRelation(
+            "noted_large_invoices", relation="@large_invoices", condition="$note IS NOT NULL",
+        )
 
     def invoice(self, tables):
         invoice = tables.table("invoice", pkey="id")
