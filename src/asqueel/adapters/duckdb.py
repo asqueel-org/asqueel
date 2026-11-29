@@ -157,6 +157,8 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         'select', 'insert', 'update', 'delete', 'returning_insert',
         'returning_update', 'returning_delete', 'default_values', 'left_join', 'limit', 'offset',
     })
+    # DuckDB foreign keys have no ON UPDATE action.
+    on_update_sql_default = None
 
     def connect(self, conninfo='', *, dbname=None, **options):
         import duckdb

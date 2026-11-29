@@ -53,6 +53,8 @@ class SqlDbAdapter:
     dialect = ''
     binding = ''
     capabilities: frozenset[str] = frozenset()
+    #: ``onUpdate_sql`` of a relation that does not declare one, as legacy.
+    on_update_sql_default: str | None = 'cascade'
 
     def read_compiler(self, model, db):
         return QueryCompiler(model, self, _db=db)

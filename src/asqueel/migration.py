@@ -51,7 +51,7 @@ from .runtime import connection_settings
 from .contracts import UnsupportedFeatureError
 from .errors import MigrationError
 from .common import INDEX_OPTIONS as _INDEX_OPTIONS
-from .common import default_index_name, indexed_attributes, package_sqlschema, table_sqlname
+from .common import adapter_class, default_index_name, indexed_attributes, package_sqlschema, table_sqlname
 from .common import SQL_ACTIONS, SQL_COLUMN_KEYS, sql_column_attributes
 from .common import split_names as _names
 from .object_tree_renderer import prepare_render_source
@@ -115,7 +115,8 @@ class SqlMigrationRenderer(RendererBase):
         attributes = runtime_attrs
         name = attributes.get("name", node.label)
         if tag == "db":
-            return {"tag": tag, "name": name, "children": item}
+            return {"tag": tag, "name": name, "children": item,
+                    "implementation": node.attr.get("implementation")}
         if tag == "extension":
             return {"tag": tag, "name": name}
         if tag == "package":
@@ -262,6 +263,7 @@ class SqlMigrationRenderer(RendererBase):
                 root["schemas"][table["schema"]]["tables"][table["name"]] = table["item"]
                 tables[table["key"]] = table
         target_indexes = []
+        on_update_default = adapter_class(database["implementation"]).on_update_sql_default
         for table in tables.values():
             for columns, attributes in table["relations"]:
                 parts = [part.strip() for part in str(attributes["related_column"]).split(".")]
@@ -281,8 +283,8 @@ class SqlMigrationRenderer(RendererBase):
                     "constraint_type": "FOREIGN KEY",
                 }
                 for key, contract_key in _RELATION_ACTIONS.items():
-                    # GenroPy onUpdate_sql defaults to cascade.
-                    value = attributes.get(key) or ("cascade" if key == "onUpdate_sql" else None)
+                    # The adapter gives onUpdate_sql when the relation omits it.
+                    value = attributes.get(key) or (on_update_default if key == "onUpdate_sql" else None)
                     if value and SQL_ACTIONS[value.lower()]:
                         relation_attributes[contract_key] = SQL_ACTIONS[value.lower()]
                 deferred = attributes.get("deferred")

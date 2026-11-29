@@ -16,7 +16,8 @@ All notable changes to asqueel are recorded here. The format follows
   DuckDB. See [query composition](docs/guide/queries.md#compose-reads).
 - DuckDB adapter (`implementation='duckdb'`, extra
   `asqueel[duckdb]`), embedded, for reads and writes on a file or in memory.
-  See [DuckDB](docs/guide/duckdb.md).
+  See [DuckDB](docs/guide/duckdb.md). On DuckDB a relation without
+  `onUpdate_sql` has no ON UPDATE action; the other backends keep `cascade`.
 - An outer query can follow a relation, `@alias.field`, from a column of a
   composition when every branch exposes the same relation in that position.
   Otherwise the compilation raises `ValueError`.

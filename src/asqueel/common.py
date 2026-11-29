@@ -6,6 +6,7 @@ collections are parsed and on which index attributes travel between the
 tree and the JSON. Keeping the definitions here makes that agreement hold
 by construction instead of by copy.
 """
+from importlib import import_module
 
 #: Index attributes that travel between the element and the JSON.
 INDEX_OPTIONS = ("unique", "method", "where", "tablespace", "with_options")
@@ -83,6 +84,12 @@ def split_names(value) -> list[str]:
     if isinstance(value, (list, tuple)):
         return [str(item).strip() for item in value]
     return [name.strip() for name in str(value).split(",") if name.strip()]
+
+
+def adapter_class(implementation):
+    """The ``SqlDbAdapter`` class of ``implementation``: ``name`` or ``name:module``, as legacy."""
+    name, _, module = (implementation or "sqlite").partition(":")
+    return import_module(module or f"asqueel.adapters.{name}").SqlDbAdapter
 
 
 def package_sqlschema(attributes, implementation) -> str:
