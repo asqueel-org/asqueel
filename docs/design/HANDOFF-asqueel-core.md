@@ -334,7 +334,7 @@ con SQLGlot per fonti non fidate; check a richiesta ipotizzato senza firma/defau
 Nessuna integrazione nel core. Non anticipare scritture o variant.
 
 **Release 0.6.0, 13 ottobre 2026:** bump del core e documentazione aggiornata;
-[release notes](../guide/release-notes.md#060). Il perimetro consegnato è
+[release notes](../../CHANGELOG.md#060--2026-10-20). Il perimetro consegnato è
 source nativa → oggetti completi → JSON migrations. Compilazione delle nuove
 dichiarazioni ed esecuzione dei comportamenti restano la fase successiva.
 

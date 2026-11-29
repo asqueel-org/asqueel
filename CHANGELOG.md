@@ -215,20 +215,45 @@ Consolidation and unified model candidate.
 
 ### Changed
 
-- `model_to_json` and `model_from_json` round-trip the live hierarchy using the
-  version 2 `asqueel-model` format. Connections and executable Python objects
-  are excluded; the former descriptor format is not accepted. Re-export from
-  the source recipe or inspect the catalog again.
-- Use the hierarchical `DbModel` for authored models, PostgreSQL catalog imports,
-  JSON loading, SELECT/write compilation and physical migration projection.
-- Preserve catalog warnings and all refusals of lossy physical projections.
-  No query features or optimizations are added in this release.
+- One object renderer, mode `objects`, declared on `SqlBuilder` and reached only
+  through `AsqueelDb(source)`, which renders the composed recipe into the
+  database (`recipe.render(target=db)`); `recipe.render()` without a database
+  raises `TypeError`. Removed: `build_database` (use `AsqueelDb`),
+  `resolve_model` (use `AsqueelDb(source).model`), the `objects_tree` mode and
+  `renderer_objects_tree`, `SqlRenderer` and `renderer_sql`, the modules
+  `asqueel.model`, `asqueel.renderer` and `asqueel.object_renderer`, and the
+  `objects_tree` migration artifact and its export script.
+- The migration structure is rendered from the source by `SqlMigrationRenderer`,
+  a genro-builders renderer declared as `renderer_migration` on `SqlBuilder`:
+  `recipe.render(mode='migration', foreignKeys=True)`. `sqlname` on schemas,
+  tables and columns is always applied. Removed: `to_physical_builder` and the
+  modules `asqueel.projection` and `asqueel.object_tree_projection`;
+  `SqlMigrationRenderer(builder).render()` becomes `builder.render(mode='migration')`.
+- One database class, built before its model: `AsqueelDb` exists
+  first, then the objects renderer builds `DbModel(db)` into it with
+  `model.build(fragment)`. `SqlTable(tblobj)` takes the table object only; the
+  database is `tblobj.db`. The environment lives on the database:
+  `AsqueelDb(source, environment=)` takes a mapping of defaults and
+  `db.environment_snapshot()` returns the detached copy. A subclass of `AsqueelDb`
+  may declare `main(self, root)` and is then called without a source. Removed:
+  `Database` (an `AsqueelDb` over a recipe with no package executes statements),
+  `SqlDatabase`, `SqlEnvironment`, `ApplicationEnvironment`, `DbDatabaseObj`,
+  `db.environment`, and the environment-type check of `session(db)`.
+- The Python recipe is rendered from the source by `SqlPythonEmitter`, a
+  genro-builders renderer declared as `renderer_python` on `SqlBuilder`:
+  `recipe.render(mode='python', class_name='ImportedDatabase')`. Removed:
+  the `SqlPythonEmitter.emit` method.
+- `read_only` is spelled `readOnly`.
+- Use the hierarchical `DbModel` for authored models, SELECT/write compilation
+  and physical migration projection.
 
 ### Removed
 
 - Remove the disconnected `ResolvedModel`, `Column`, `Table` and `Relation`
-  descriptors and their separate migration projection. Imported models now use
-  qualified table names and the same key/relation API as authored models.
+  descriptors and their separate migration projection.
+- Remove the catalog import (`inspect_postgres`, `CatalogProvider`) and the model
+  JSON codec (`model_to_json`, `model_from_json`). Reading a model from a database
+  belongs to asqueel-migration; the recipe source will be saved as TYTX.
 
 ### Fixed
 
@@ -268,12 +293,35 @@ Consolidation and unified model candidate.
 
 ### Changed
 
+- SQLite schema files change name: each attached schema is
+  `<schema>.db` in the folder of the main file, no longer `<stem>_<schema>.db`.
+  An existing SQLite database needs its schema files renamed. A missing main
+  file gets its folder created.
+- Every relation on a physical column indexes its columns, also with
+  `foreign_key=False` (`indexed=False` skips it); a relation to target columns
+  other than the target pkey also indexes them on the target table. A column
+  that is part of the pkey gets no index, as legacy. The first migration after
+  the upgrade therefore adds `CREATE INDEX` commands for relations without a
+  foreign key, for non-pkey targets and for `indexed={...}` options.
+- `indexed={...}` options that differ from an explicit `index()` on the same
+  columns raise `UnsupportedFeatureError`; so does a partial or non-btree
+  explicit index on a relation target that needs a full one.
+- `vacuum()` on SQLite runs `VACUUM` on every attached schema, not only `main`.
+- SQLite DDL declares the legacy type names (`character varying`, `character`,
+  `timestamp`, `time`); requires asqueel-migration 0.3.1.
+- `deferToCommit` and `deferAfterCommit` queues live in `currentEnv`, under the
+  keys `to_commit_defer_calls__main_db_<connectionName>` and
+  `after_commit_defer_calls__main_db_<connectionName>`; `clearCurrentEnv()` drops them. `deferredRaise` keeps its
+  exceptions in `currentEnv['_pendingExceptions__main_db_<connectionName>']`,
+  one list per named connection.
+- `AsqueelDbMixin` enters `session(db)` at the first take of a database during
+  a call and leaves it in `release_databases()`.
 - `fetch()` returns mutable Toolbox `NamedList` rows, with access by column name
   and position, on both PostgreSQL and SQLite. Code requiring actual `dict` rows
   must explicitly convert them, for example with `dict(row.items())`.
 - Dependency baseline: `genro-bag>=0.28.0,<0.29`,
   `genro-builders>=0.29.0,<0.30` and optional
-  `asqueel-migration>=0.3.1,<0.4`. See [RELEASING.md](RELEASING.md).
+  `asqueel-migration>=0.3.1,<0.4`. See `RELEASING.md`.
 
 ### Added
 
@@ -297,3 +345,195 @@ Consolidation and unified model candidate.
   `embedFieldPars` behavior; the previous compiler binds those strings literally.
   See [the parameter guide](docs/guide/queries.md#symbolic-parameters-and-external-values)
   for external values and the legacy escape convention.
+- `onDelete_sql`/`onUpdate_sql` accept the legacy abbreviations `C`, `R`, `N`,
+  `SN`, `SD`, in any case.
+- `column(indexed={...})` carries the index options: `unique`, `method`,
+  `where`, `tablespace`, `sorting`, `with_<name>`. `unique` without `where`
+  makes the column unique instead of creating an index.
+- `migration_plan()` and `migrate()` take `foreignKeys`, `force` and `backup`;
+  the CLI `db plan|apply` takes `--no-foreign-keys`, `--force`, `--backup`. A
+  conversion on a filled column without `force` raises `MigrationError`, and so
+  does an error while applying the DDL. With `backup`, a kept backup column
+  adds a warning to the returned plan and does not fail the final re-check.
+  `SqlMigrationRenderer` takes `foreignKeys`.
+- SQLite connection option `foreignKeys` (default `True`): `False` runs
+  `PRAGMA foreign_keys = OFF`. PostgreSQL refuses it.
+- Connection lifecycle. `session(db, **env)` is the unit of work
+  outside a request: entry clears `currentEnv` and applies `env`, exit calls
+  `closeConnection()`, also when the body raises. `closeConnection()` rolls
+  back what was not committed and closes every named connection of the
+  thread; the database stays usable.
+- Package configuration renders to live model objects and migration JSON.
+  Package schemas follow the legacy rules; table and column declarations
+  retain labels, captions and the other attributes their grammar declares; an
+  attribute outside the grammar raises. Existing Builders resolvers supply
+  external or calculated values.
+- Expand structural options, including system fields, hierarchies, counters,
+  dynamic fields, audit and attachments, before resolving cross-table relations
+  and aliases. Other options remain declarations on the completed model.
+- Produce migration data from the completed objects without reading an expanded
+  legacy source or repeating option expansion. Normalize logical types at the
+  physical projection boundary.
+- Include the native `test_invoice_pg` example: 74 tables across sys, adm and
+  invc, 789 physical columns, 522 virtual columns, 58 foreign keys and 282 indexes.
+  Its migration JSON equals the legacy oracle after excluding `sys.locked_record`.
+- Keep `validate_*` as column validations; `validate_values` deliberately replaces
+  legacy `values`. `sys_fields(syscode=True)` adds an indexed UNIQUE column
+  without reintroducing system records.
+
+### Removed
+
+- Removed in favour of `session(db)` and `closeConnection()`: `close()`,
+  `with db:` (also `with build_database(...) as db:`), `acquire()`, the
+  `outcome` property and the error class raised by a closed database.
+
+## [0.5.2] — 2026-10-12
+
+### Changed
+
+- Accept `asqueel-migration>=0.1.2,<0.3`, including the 0.2 series used by
+  Asqueel DB Manager. The migration engine remains an optional dependency;
+  Asqueel does not require Kajenn or DB Manager to migrate a database.
+
+## [0.5.1] — 2026-10-10
+
+### Changed
+
+- `asqueel db plan/apply` use the same methods as `migration_plan()` and
+  `migrate()`. Changed behaviour: `db apply` now exits 1, naming the skipped
+  changes, instead of 0 with a warning.
+- `asqueel-migration` is required as `>=0.1.2,<0.2`.
+- The CLI install hint asks for `asqueel[migration]`, and for
+  `asqueel[postgresql]` only on PostgreSQL.
+
+### Added
+
+- Migrate from Python. `AsqueelDb.migration_plan()` compares the model with the
+  live database and returns a plan (`commands`, `warnings`,
+  `skipped`, `empty`) without changing anything; `AsqueelDb.migrate()` applies
+  it. `migrate()` refuses before any DDL when the backend cannot apply a change
+  (for example a column type change on SQLite) and raises `MigrationError` when
+  differences remain afterwards. Both work for a `db` node mounted in a host
+  configuration. See "Migrate from Python" in the
+  [migrations guide](docs/guide/migrations.md).
+- Databases per call. `AsqueelDb.acquire` took a database for the current
+  call: the first take on a thread cleared `currentEnv`, and `closeConnection()`
+  ended the take. It was removed later in favour of `session(db)`.
+  `AsqueelDbMixin` gives a server and its applications databases by name
+  (`set_asqueel_db`, `db`, `get_db` with `app:db` names) and closes the ones
+  taken through an owner (`release_databases`). See "Own databases in a server
+  and its applications" in the
+  [configuration grammars guide](docs/guide/configuration-grammars.md).
+
+## [0.5.0] — 2026-10-10
+
+### Changed
+
+- Changed messages: the compiler reports `Unsupported asqueel expression syntax`
+  (was `Genro`), and the catalog importer warns that a type `has no asqueel code`
+  (was `Genro code`). Code matching those texts must be updated.
+
+### Added
+
+- A host configuration can declare Asqueel databases in place. `AsqueelDb.grammar`
+  is `SqlDatabaseConfig`: a host mounts it on an element with
+  `_meta={"subbuilder": "db_class:grammar"}` and writes the database under that
+  element starting from `db()`. `AsqueelDb(node)` builds the database from the
+  resulting `db` node; model and connection settings equal those of a standalone
+  recipe calling the same function. See "Mount Asqueel in a host configuration"
+  in the [configuration grammars guide](docs/guide/configuration-grammars.md).
+
+## [0.4.0] — 2026-10-01
+
+### Changed
+
+- Breaking: the `params=` mapping argument is removed from every public query,
+  record, write and compiler entry point, and from formula subquery definitions.
+  Pass parameters as keyword arguments (`minimum=100`) or as the legacy-named
+  `sqlparams={...}` mapping. A leftover `params=` on `query()` is reported as an
+  unused keyword binding; on the write and compiler methods it is a `TypeError`.
+- Ordinary update/delete now always require exactly one record and a declared
+  primary key, independently of hooks. Existing multi-row callers must explicitly
+  use raw_update/raw_delete when bypassing Python table triggers is intended.
+- raw_insert accepts a mapping or a list, with combined results and no implicit
+  commits. Raw predicates remain multi-row even with shared DB hooks; those hooks
+  receive supplied operation data, without a loaded old-record snapshot.
+- Connection implementation now inherits the DB setting unless explicitly
+  overridden, so a SQLite DB cannot silently take the PostgreSQL default.
+- Date and locale defaults follow the documented context-only contract, without
+  Babel or locale validation.
+
+### Added
+
+- `IN :ids` and `NOT IN :ids` bind a collection (`list`, `tuple`, `set`,
+  `frozenset`) as one parameter per member, in compiled queries and in direct
+  SQL. An empty collection renders an operand-free form that never emits
+  `IN ()`. Mixing one parameter between collection and scalar position is an
+  error. PostgreSQL `= ANY(:ids)` with a list keeps binding one array parameter.
+- Queries accept `distinct`, `group_by` and `having`, resolved like `where`.
+  Unsupported combinations — `having` without `group_by`, `group_by='*'`,
+  `for_update` or `exclude_logical_deleted='mark'` with distinct/grouping, and
+  an ORDER BY item that DISTINCT cannot project — raise
+  `UnsupportedFeatureError` on both backends.
+- `SqlQuery.count()` is implemented: one statement, a Python `int`, row policies
+  applied as for `fetch()`, ORDER BY dropped and `for_update` ignored. It wraps
+  the select in a subquery when the projections are not plain column references,
+  and rejects a query carrying `limit` or `offset`.
+
+### Removed
+
+- Removed the internal Session entity. Database directly owns execution,
+  completion, callbacks and cleanup; named connections keep only per-thread data.
+
+### Fixed
+
+- Fixed composite foreign-key projection into migration metadata, including
+  unnamed relations and remapped physical columns.
+- Callback exceptions reach the application, which owns recovery and cleanup.
+
+## [0.3.0] — 2026-09-30
+
+This release changes transaction completion in the former low-level runtime:
+callers must now commit or roll back explicitly.
+
+### Changed
+
+- One execution implementation for AsqueelDb and the lower-level facades. Direct
+  SQL supports bound `:name` and environment parameters. Execute never commits
+  automatically; transaction objects and connection contexts have been removed.
+- Environment, named connections and write state are isolated per thread.
+  Each worker releases its own connections with `closeConnection()` or `close()`.
+- Write orchestration lives on the DB. Table methods delegate; raw variants skip
+  table hooks but retain shared DB hooks and change tracking. Extension points
+  are documented in the [hook guide](docs/guide/hooks.md).
+- AsqueelDb copies supplied environment defaults per thread. Standalone executors
+  can still share an explicitly supplied SqlEnvironment with a compiler.
+
+### Added
+
+- SQLite runtime and CLI migration support reuse the existing migration adapter.
+  Attached schema files and immediate transactions have explicit concurrency and
+  DDL limitations; see the [SQLite guide](docs/guide/sqlite.md).
+
+## [0.2.0] — 2026-09-30
+
+### Added
+
+- `AsqueelDb("name")` is the public configured database class. The previous
+  `build_database(...)` factory remains available for compatibility.
+- Register configuration folders under `~/.asqueel`, or relocate the registry
+  with `ASQUEEL_HOME`. Registry cards store paths, not credentials.
+- Declare the singleton `connection` section using standard `EnvResolver`
+  attributes. Existing `conninfo` / `connect_kwargs` recipes remain supported.
+- Use the `asqueel` CLI to check configurations, plan/apply PostgreSQL
+  migrations and open a Python console with `db` available. See the
+  [CLI guide](docs/guide/cli.md).
+- Follow the executable [two-schema example](docs/guide/two-schemas.md), covering
+  users, access logs, customers, products, invoices and rows with separate
+  model/logic.
+
+### Fixed
+
+- Python write failures are attributed to the correct connection; stale SQL
+  exceptions cannot bypass rollback-only protection, and database scope
+  cleanup preserves the original exception if cleanup also fails.
