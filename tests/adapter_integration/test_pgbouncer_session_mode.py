@@ -27,11 +27,14 @@ def test_repeated_queries_work_in_one_session_and_in_a_second_one():
     db = pgbouncer_db()
     try:
         for _ in range(2):
-            with db.session() as session:
+            session = db.session()
+            try:
                 for _ in range(10):
                     rows = session.execute(QUERY, {'count': 3}).fetchall()
                     assert [tuple(row) for row in rows] == [(1,), (2,), (3,)]
                 session.commit()
+            finally:
+                session.close()
     finally:
         db.close()
 
@@ -41,10 +44,13 @@ def test_a_named_cursor_is_read_inside_its_transaction():
     # wf:contract: behind pgbouncer returns all its rows before the commit.
     db = pgbouncer_db()
     try:
-        with db.session() as session:
+        session = db.session()
+        try:
             cursor = session.execute(QUERY, {'count': 3}, cursorname='*')
             assert [tuple(row) for row in cursor.fetchall()] == [(1,), (2,), (3,)]
             session.commit()
+        finally:
+            session.close()
     finally:
         db.close()
 
@@ -55,11 +61,14 @@ def test_a_named_cursor_read_after_commit_raises_the_driver_error():
     # wf:contract: class, so a later WITH HOLD change is a visible decision.
     db = pgbouncer_db()
     try:
-        with db.session() as session:
+        session = db.session()
+        try:
             cursor = session.execute(QUERY, {'count': 3}, cursorname='*')
             session.commit()
             with pytest.raises(psycopg.errors.InvalidCursorName):
                 cursor.fetchall()
             session.rollback()
+        finally:
+            session.close()
     finally:
         db.close()

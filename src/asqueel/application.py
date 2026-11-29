@@ -875,9 +875,9 @@ class SessionDb(AsqueelDb):
     """One call on a shared :class:`AsqueelDb`: its connection, ``currentEnv`` and transaction.
 
     Built by :meth:`AsqueelDb.session`. The model and the configuration are
-    those of the shared database. As a context manager it is the current
-    session of the body and closes at exit: a clean exit with uncommitted
-    work rolls back and logs a warning, an exit by exception rolls back.
+    those of the shared database. The host gives the main session of a call
+    as ``db`` and closes it at the end of the call. :meth:`close` rolls back
+    uncommitted work and logs a warning when there was some.
     """
 
     def __init__(self, shared, name, target, env, call_sessions):
@@ -893,7 +893,6 @@ class SessionDb(AsqueelDb):
         self._call_sessions = call_sessions
         # Sessions of the call opened by tempEnv(connectionName=...) on this one; they close with it.
         self._routed_sessions: list[SessionDb] = []
-        self._tokens: list[Any] = []
         self._connections = {}
         self._trigger_stack = TriggerStack()
         self._env_defaults = shared._env_defaults
@@ -1040,21 +1039,6 @@ class SessionDb(AsqueelDb):
             if 'hierarchicalHandler' in vars(found.dbtable):
                 table.hierarchicalHandler = HierarchicalHandler(table)
         return table
-
-    def __enter__(self):
-        self._check_open()
-        self._tokens.append(self.shared._current_session.set(self))
-        return self
-
-    def __exit__(self, exc_type, exc, traceback):
-        self.shared._current_session.reset(self._tokens.pop())
-        if exc is None:
-            self._close(warn=True)
-            return
-        try:
-            self._close(warn=False)
-        except BaseException as cleanup:
-            exc.add_note(f'Connection cleanup failed: {type(cleanup).__name__}')
 
     def close(self) -> None:
         """Roll back what is not committed, close the connection; the session refuses any later use."""

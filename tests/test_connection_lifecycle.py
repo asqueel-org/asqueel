@@ -25,55 +25,79 @@ def count(db):
     return db.table('app.note').query(columns='$id').count()
 
 
-def test_the_connection_api_has_no_acquire_or_outcome_and_only_a_session_is_a_context_manager():
+def test_the_connection_api_has_no_acquire_or_outcome_and_no_context_manager():
     for name in ('acquire', 'outcome', '__enter__', '__exit__'):
         assert not hasattr(AsqueelDb, name), name
-    for name in ('close', '__enter__', '__exit__'):
-        assert hasattr(SessionDb, name), name
+        assert not hasattr(SessionDb, name), name
+    assert hasattr(SessionDb, 'close')
     assert not hasattr(asqueel, 'DatabaseClosedError')
 
 
 def test_session_clears_the_environment_and_applies_the_initial_values(db):
     db.updateEnv(user='old', tenant='t1')
     db.close()
-    with session(db.shared, user='ada') as opened:
+    opened = session(db.shared, user='ada')
+    try:
         assert opened is not db and opened.shared is db.shared
         assert opened.currentEnv == {'user': 'ada'}
-    with session(db.shared) as opened:
+    finally:
+        opened.close()
+    opened = session(db.shared)
+    try:
         assert opened.currentEnv == {}
+    finally:
+        opened.close()
 
 
-def test_session_exit_closes_the_connection_and_drops_uncommitted_work(db):
+def test_session_close_closes_the_connection_and_drops_uncommitted_work(db):
     db.close()
-    with session(db.shared) as opened:
+    opened = session(db.shared)
+    try:
         opened.table('app.note').insert({'id': 'kept', 'text': 'a'})
         opened.commit()
         opened.table('app.note').insert({'id': 'lost', 'text': 'b'})
-    with session(db.shared) as opened:
+    finally:
+        opened.close()
+    opened = session(db.shared)
+    try:
         assert opened.table('app.note').query(columns='$id').fetchPkeys() == ['kept']
+    finally:
+        opened.close()
 
 
-def test_session_exit_closes_the_connection_when_the_body_raises(db):
+def test_session_close_after_a_failed_body_drops_uncommitted_work(db):
     db.close()
     with pytest.raises(RuntimeError, match='boom'):
-        with session(db.shared) as opened:
+        opened = session(db.shared)
+        try:
             opened.table('app.note').insert({'id': 'lost', 'text': 'b'})
             raise RuntimeError('boom')
-    with session(db.shared) as opened:
+        finally:
+            opened.close()
+    opened = session(db.shared)
+    try:
         assert count(opened) == 0
+    finally:
+        opened.close()
 
 
 def test_a_nested_session_of_the_same_call_is_the_open_one_and_refuses_new_values(db):
     db.close()
-    with session(db.shared) as opened:
+    opened = session(db.shared)
+    try:
         opened.table('app.note').insert({'id': 'n1', 'text': 'a'})
         with pytest.raises(TransactionStateError, match='session'):
             session(db.shared, user='nested')
         assert session(db.shared) is opened
         assert count(opened) == 1
         opened.commit()
-    with session(db.shared) as opened:
+    finally:
+        opened.close()
+    opened = session(db.shared)
+    try:
         assert count(opened) == 1
+    finally:
+        opened.close()
 
 
 def test_close_connection_rolls_back_and_the_database_stays_usable(db):

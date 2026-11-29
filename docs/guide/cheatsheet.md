@@ -63,14 +63,13 @@ logical names without `$`. `delete` must remove exactly one row. See
 
 ```python
 shared = AsqueelDb(Recipe)
-with shared.session() as db:
+db = shared.session()                     # In a request: self.db, given by the host.
+try:
     with db.tempEnv(organization=10):     # Context only; does not open a connection.
-        try:
-            db.table("app.document").insert({"id": 100, "title": "Example"})
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+        db.table("app.document").insert({"id": 100, "title": "Example"})
+        db.commit()
+finally:
+    db.close()                            # Rolls back what was not committed.
 shared.close()
 
 ```

@@ -210,11 +210,14 @@ def test_concurrent_allocations_serialize(implementation, tmp_path, declare):
         db.commit()
         barrier = Barrier(2)
         def insert_one():
-            with db.shared.session() as own:
+            own = db.shared.session()
+            try:
                 barrier.wait(timeout=10)
                 item = own.table('app.item').insert(dict(values))
                 own.commit()
                 return item['_row_count' if declare is ranked else '_relidx']
+            finally:
+                own.close()
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda _: Context().run(insert_one), range(2)))
         assert sorted(results) == [1, 2]
@@ -228,7 +231,8 @@ def test_concurrent_opposing_moves_cannot_create_cycle(implementation, tmp_path)
         barrier = Barrier(2)
         def move(pair):
             child, parent = pair
-            with db.shared.session() as own:
+            own = db.shared.session()
+            try:
                 try:
                     barrier.wait(timeout=10)
                     own.table('app.item').update(dict(child, owner_id=parent['id']), old_record=deepcopy(child))
@@ -238,6 +242,8 @@ def test_concurrent_opposing_moves_cannot_create_cycle(implementation, tmp_path)
                     own.rollback()
                     assert 'cannot be moved under itself' in str(error)
                     return False
+            finally:
+                own.close()
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda pair: Context().run(move, pair), [(a, b), (b, a)]))
         assert sorted(results) == [False, True]

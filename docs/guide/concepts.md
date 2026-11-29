@@ -103,11 +103,18 @@ when needed, a named connection. An environment scope does not conclude a
 transaction.
 
 `shared = AsqueelDb(Recipe)` creates the database object shared by every call:
-model and configuration. `shared.session()` returns the `SessionDb` of one
-call: connection, environment and transaction. Run the work inside
-`with shared.session() as db:`, which closes the session at exit; closing
-rolls back pending work and never commits. The API is synchronous. Each
-thread and each `contextvars` context is a separate call with its own sessions.
+model and configuration. The `SessionDb` of one call holds its connection,
+environment and transaction, and behaves as the database.
+
+Application code reaches it as `self.db`. The host gives it through a `db`
+property: the first access opens the session with the values of the call, and
+the end of the call closes it. Write `self.db.table('sales.customer').query()`
+and `self.db.commit()`. Closing rolls back pending work and never commits; see
+[application-owned request boundary](environment.md#application-owned-request-boundary).
+
+A script outside a request opens the session with `db = shared.session()` and
+calls `db.close()` when it ends. The API is synchronous. Each thread and each
+`contextvars` context is a separate call with its own sessions.
 
 ## A model is not a migration
 

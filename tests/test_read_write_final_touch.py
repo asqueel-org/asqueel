@@ -135,17 +135,11 @@ def failing_close(connection):
     raise RuntimeError('cleanup')
 
 
-def test_session_keeps_the_body_error_when_cleanup_also_fails(db):
-    with pytest.raises(ValueError, match='body') as caught:
-        with session(db) as opened:
-            opened.execute('SELECT 1').close()
-            opened.adapter.close = failing_close
-            raise ValueError('body')
-    assert caught.value.__notes__ == ['Connection cleanup failed: RuntimeError']
-
-
 def test_session_propagates_a_cleanup_failure_after_a_successful_body(db):
     with pytest.raises(RuntimeError, match='cleanup'):
-        with session(db) as opened:
+        opened = session(db)
+        try:
             opened.execute('SELECT 1').close()
             opened.adapter.close = failing_close
+        finally:
+            opened.close()
