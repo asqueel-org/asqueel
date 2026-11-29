@@ -249,21 +249,3 @@ def test_model_alias_uses_its_own_declared_or_inherited_edge(app):
         "@link.name AS who", order_by="@link.name"
     )
     assert [r["who"] for r in suppliers.fetch()] == ["Firm", "Vendor"]
-
-
-def test_other_backends_keep_composition_disabled():
-    from asqueel.contracts import UnsupportedFeatureError
-
-    config = SqlDatabaseConfig()
-    root = config.source.db("sqlite", implementation="sqlite")
-    root.connection("main", database=":memory:")
-    pkg = root.packages().package("app")
-    for name in ("invoice", "payment"):
-        pkg.table(name, pkey="id").column("id", dtype="I")
-    owner = AsqueelDb(config)
-    try:
-        db = owner.session()
-        with pytest.raises(UnsupportedFeatureError, match="query composition"):
-            db.table("app.invoice").query("$id") | db.table("app.payment").query("$id")
-    finally:
-        owner.close()

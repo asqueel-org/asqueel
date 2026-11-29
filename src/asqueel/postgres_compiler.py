@@ -1,4 +1,4 @@
-"""PostgreSQL read plans: keep correlation scopes intact until choosing a physical form."""
+"""PostgreSQL read plans: the base compiler with the SQL forms that PostgreSQL adds or changes."""
 
 from collections import defaultdict
 from itertools import count
@@ -8,8 +8,8 @@ from .compiler import QueryCompiler, _TreeContext
 
 
 class _PostgresContext(_TreeContext):
-    # Tests and the benchmark can force a physical plan without changing the query API.
-    aggregate_strategy = "auto"
+    # Tests and the benchmark can keep the scalar subqueries without changing the query API.
+    share_aggregates = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -21,7 +21,7 @@ class _PostgresContext(_TreeContext):
     def child_expression(
         self, plan, child, owner, alias, correlation, columns, aggregate, exists, row_alias, cast
     ):
-        if aggregate is None and not exists and not cast and self.aggregate_strategy != "scalar":
+        if self.share_aggregates and aggregate is None and not exists and not cast:
             measure = self.shareable_measure(plan, child, owner, alias, correlation, columns)
             if measure is not None:
                 # NUL is unavailable in PostgreSQL query text. Use a unique token
@@ -40,6 +40,11 @@ class _PostgresContext(_TreeContext):
         return plan
 
     def _render_measures(self, plan):
+        """Compute aggregates on the same correlation once, in one LEFT JOIN LATERAL.
+
+        An aggregate used once keeps its scalar subquery. So do all aggregates of
+        a plan with GROUP BY, HAVING, FOR UPDATE or SQL that the proof cannot read.
+        """
         clauses = ("columns", "where", "group_by", "having", "order_by")
         uses = " ".join(getattr(plan, name) for name in clauses)
         groups = defaultdict(list)
@@ -62,21 +67,8 @@ class _PostgresContext(_TreeContext):
             or any("\x00" in join for join in plan.joins)
         ):
             for items in groups.values():
-                if sum(uses.count(token) for token, _ in items) < 2:
-                    continue
-                strategy = self.aggregate_strategy
-                key_filter = ""
-                if strategy in ("auto", "key_filtered"):
-                    key_filter = self.correlated_key_filter(plan.where, items[0][1], self.measures)
-                if strategy == "auto":
-                    strategy = self._choose_aggregate_strategy(plan, items[0][1], key_filter)
-                self._join_measures(
-                    plan,
-                    items,
-                    strategy,
-                    replacements,
-                    key_filter if strategy == "key_filtered" else "",
-                )
+                if sum(uses.count(token) for token, _ in items) >= 2:
+                    self._join_measures(plan, items, replacements)
         for token, measure in self.measures.items():
             if token not in replacements:
                 replacements[token] = f" ( {measure.plan.get_sqltext(self.adapter)} ) "
@@ -84,65 +76,35 @@ class _PostgresContext(_TreeContext):
             setattr(plan, attr, self._replace_measures(getattr(plan, attr), replacements))
         plan.joins = [self._replace_measures(join, replacements) for join in plan.joins]
 
-    def _choose_aggregate_strategy(self, plan, measure, key_filter):
-        if plan.limit is not None and not any(token in plan.order_by for token in self.measures):
-            # A page sorted by the ranged correlation key can use ordered
-            # grouping and stop early. Keep other parent orders conservative.
-            if not key_filter or plan.order_by not in (
-                measure.parent_key,
-                measure.parent_key + " ASC",
-            ):
-                return "lateral"
-        if key_filter:
-            pkey = self.table.pkey
-            if (
-                pkey in self.table.columns
-                and measure.parent_key == self.field(self.table, self.basealias, pkey)
-                and any(
-                    term.startswith(measure.child_key + "=") for term in key_filter.split(" AND ")
-                )
-            ):
-                return "lateral"
-            return "key_filtered"
-        return "lateral" if plan.where or plan.limit is not None else "grouped"
-
     @staticmethod
     def _replace_measures(clause, replacements):
         return re.sub("\x00measure[0-9]+\x00", lambda m: replacements.get(m[0], m[0]), clause)
 
-    def _join_measures(self, plan, items, strategy, replacements, key_filter):
+    def _join_measures(self, plan, items, replacements):
+        # An aggregate without GROUP BY returns one row also for a parent without
+        # children: COUNT(*) gives 0 and SUM gives NULL, as the scalar subquery does.
         quote = self.adapter.adaptSqlName
         source = items[0][1]
         alias = quote(f"_asq_measure{next(self.measure_ids)}")
         columns = {}
         for token, m in items:
             output = columns.setdefault(m.expression, quote(f"m{len(columns)}"))
-            value = f"{alias}.{output}"
-            if strategy != "lateral" and m.empty_zero:
-                if m.expression.lower().startswith("count("):
-                    value = f"COALESCE({value}, 0::bigint)"
-                else:
-                    value = f"COALESCE({value}, 0)"
-            replacements[token] = f"({value})"
+            replacements[token] = f"({alias}.{output})"
         projected = ", ".join(f"{expr} AS {name}" for expr, name in columns.items())
         table = f"{source.plan.maintable} AS {quote(source.plan.maintable_as)}"
-        if strategy == "lateral":
-            sql = f"LEFT JOIN LATERAL (SELECT {projected} FROM {table} WHERE {source.plan.where}) AS {alias} ON true"
-        else:
-            predicate = f" WHERE {key_filter}" if key_filter else ""
-            sql = (
-                f"LEFT JOIN (SELECT {source.child_key} AS k, {projected} FROM {table}{predicate} "
-                f"GROUP BY {source.child_key}) AS {alias} ON {alias}.k={source.parent_key}"
-            )
-        plan.joins.append(sql)
+        plan.joins.append(
+            f"LEFT JOIN LATERAL (SELECT {projected} FROM {table} WHERE {source.plan.where}) AS {alias} ON true"
+        )
 
 
 class PostgresQueryCompiler(QueryCompiler):
     context_class = _PostgresContext
-    composable = True
+    # PostgreSQL truncates longer identifiers.
+    max_name_length = 63
 
-    def compose_select(self, query, options, *, count=False):
-        from .read_composition import compile_composition
+    def output_name(self, name):
+        # PostgreSQL folds unquoted output names before the outer SELECT sees them.
+        return name.lower()
 
-        with self._as_current():
-            return compile_composition(self, query, options, count=count)
+    def set_operand(self, sql):
+        return f"({sql})"

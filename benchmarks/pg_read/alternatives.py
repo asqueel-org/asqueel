@@ -83,7 +83,8 @@ def alternatives(db, family, cutoff, strategies):
     context = db.compiler.context_class
     try:
         for strategy in strategies:
-            context.aggregate_strategy = strategy
+            # "scalar" keeps one subquery per aggregate; "lateral" shares them.
+            context.share_aggregates = strategy == "lateral"
             if family == "parent_page":
                 q = db.table("app.people").query(
                     "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
@@ -101,7 +102,7 @@ def alternatives(db, family, cutoff, strategies):
             compiled = q.compiled
             result[strategy] = (compiled.sql, dict(compiled.params))
     finally:
-        context.aggregate_strategy = "auto"
+        context.share_aggregates = True
     if family == "parent_page":
         result.update(group_all=(PARENT_PAGE, bound), early_page=(EARLY_PAGE, bound))
     return result
@@ -112,7 +113,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument(
-        "--strategies", nargs="+", default=["scalar", "grouped", "lateral", "key_filtered", "auto"]
+        "--strategies", nargs="+", choices=["scalar", "lateral"], default=["scalar", "lateral"]
     )
     parser.add_argument(
         "--families",

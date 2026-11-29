@@ -206,8 +206,6 @@ class CorrelatedMeasure:
     expression: str
     child_key: str
     parent_key: str
-    key_dtype: str
-    empty_zero: bool
 
 
 class _TreeContext:
@@ -215,9 +213,10 @@ class _TreeContext:
     projection_paths = None
 
     def __init__(self, model, table, params, adapter, snapshot, *, parent=None,
-                 alias_prefix='t', bindings=None, db=None):
+                 alias_prefix='t', bindings=None, db=None, compiler=None):
         self.model, self.table = model, table
         self.db = parent.db if parent is not None else db
+        self.compiler = parent.compiler if parent is not None else compiler
         self.adapter, self.snapshot = adapter, snapshot
         self.bindings = bindings if bindings is not None else SqlBindings(params, dialect=adapter.dialect)
         self.params = self.bindings.params
@@ -485,30 +484,7 @@ class _TreeContext:
             if field is None or field.name in child.table.virtual_columns or field.dtype not in ('I', 'L', 'N'):
                 return None
         expression = split_sql(plan.columns, ' AS ')[0].strip()
-        return CorrelatedMeasure(plan, expression, child_key, parent_key, child_type, bool(count or zero))
-
-    @staticmethod
-    def correlated_key_filter(where, measure, measure_tokens):
-        """Copy only comparisons implied by a conjunction on the same integer key.
-
-        Recognize the entire predicate. Quoted literals, OR, NOT, functions,
-        other operators and opaque SQL make the proof fail. The caller always
-        keeps the original outer predicate, including any aggregate thresholds.
-        """
-        if not where or measure.key_dtype not in ('I', 'L'):
-            return ''
-        key = re.escape(measure.parent_key)
-        measures = '|'.join(re.escape(token) for token in measure_tokens)
-        left = rf'(?P<left>{key}|{measures})'
-        comparison = rf'\(*\s*{left}\s*\)*\s*(?P<op><=|>=|=|<|>)\s*(?P<value>:\w+|-?[0-9]+)\s*\)*'
-        predicates = []
-        for term in re.split(r'(?i:\bAND\b)', where):
-            match = re.fullmatch(comparison, re.sub(r'\(\s+', '(', term.strip()))
-            if not match:
-                return ''
-            if match['left'] == measure.parent_key:
-                predicates.append(f"{measure.child_key}{match['op']}{match['value']}")
-        return ' AND '.join(predicates)
+        return CorrelatedMeasure(plan, expression, child_key, parent_key)
 
     def child_context_type(self):
         return type(self)
@@ -853,8 +829,8 @@ class _TreeContext:
                 if re.fullmatch(r'"(?:[^"]|"")*"', name):
                     name = name[1:-1].replace('""', '"')
                 elif self.projection_paths is not None and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
-                    # PostgreSQL folds unquoted output names before the outer SELECT sees them.
-                    name = name.lower()
+                    # The outer SELECT of a composition sees the name as the backend stores it.
+                    name = self.compiler.output_name(name)
                 elif not re.fullmatch(r'[a-z_][a-z_0-9]*', name):
                     name = None
                 if name is not None:
@@ -1146,7 +1122,8 @@ class QueryCompiler:
     """Compile against the hierarchy with a fresh local context per request."""
 
     context_class = _TreeContext
-    composable = False
+    # Composed reads: backend compilers override these where their SQL differs.
+    max_name_length: int | None = None
 
     def __init__(self, model, adapter, *, environment=None, _db=None):
         if not isinstance(model, DbModel):
@@ -1168,7 +1145,21 @@ class QueryCompiler:
         if found is None:
             raise ValueError(f'Unknown package {table.split(".")[0]!r}')
         return self.context_class(self.model, found, params, self.adapter,
-                                  self._environment_snapshot(), db=self._db)
+                                  self._environment_snapshot(), db=self._db, compiler=self)
+
+    def compose_select(self, query, options, *, count=False):
+        """Compile a query on a query or a set operation; the same algorithm on every backend."""
+        # read_composition subclasses _TreeContext, so it imports this module.
+        from .read_composition import compile_composition
+        return compile_composition(self, query, options, count=count)
+
+    def output_name(self, name):
+        """An unquoted output name as the outer SELECT of a composition sees it."""
+        return name
+
+    def set_operand(self, sql):
+        """One branch of UNION, INTERSECT or EXCEPT; a derived table keeps its ORDER BY and LIMIT."""
+        return f'SELECT * FROM ({sql}) AS {self.adapter.adaptSqlName("branch")}'
 
     @staticmethod
     def _check_options(options):

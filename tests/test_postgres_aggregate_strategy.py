@@ -53,9 +53,9 @@ def people():
         owner.close()
 
 
-@pytest.mark.parametrize("strategy", ["scalar", "lateral", "grouped", "auto"])
-def test_different_correlations_keep_rows_nulls_and_types(people, monkeypatch, strategy):
-    monkeypatch.setattr(people.db.compiler.context_class, "aggregate_strategy", strategy)
+@pytest.mark.parametrize("shared", [False, True])
+def test_different_correlations_keep_rows_nulls_and_types(people, monkeypatch, shared):
+    monkeypatch.setattr(people.db.compiler.context_class, "share_aggregates", shared)
     q = people.query("$id,$n_id,$s_id,$z_id,$n_alt,$s_alt,$z_alt", order_by="$id")
     expected = [
         (1, 2, 9, 9, 1, None, 0),
@@ -68,14 +68,11 @@ def test_different_correlations_keep_rows_nulls_and_types(people, monkeypatch, s
         q.sqltext, dict(q.compiled.params)
     ) as cur:
         assert [c.type_code for c in cur.description] == [23, 20, 20, 20, 20, 20, 20]
-    if strategy != "scalar":
-        assert q.sqltext.count("LEFT JOIN") == 2
-    assert ("LATERAL" in q.sqltext) == (strategy == "lateral")
+    # One LEFT JOIN LATERAL for each correlation, none without sharing.
+    assert q.sqltext.count("LEFT JOIN LATERAL") == (2 if shared else 0)
 
 
-@pytest.mark.parametrize("strategy", ["auto", "lateral", "grouped"])
-def test_exists_aggregate_is_true_for_a_parent_with_no_children(people, monkeypatch, strategy):
-    monkeypatch.setattr(people.db.compiler.context_class, "aggregate_strategy", strategy)
+def test_exists_aggregate_is_true_for_a_parent_with_no_children(people):
     q = people.query("$id,$n_id,$s_id", where="EXISTS($n_id)", order_by="$id")
     assert [r["id"] for r in q.fetch()] == [1, 2, 3, 4]
     assert "LATERAL" not in q.sqltext
@@ -118,37 +115,38 @@ def test_composed_read_diagnostics(people):
 
 
 @pytest.mark.parametrize(
-    ("condition", "pushdown"),
+    "condition",
     [
-        ("$id<=:bound", True),
-        ("$n_id>=1 AND $id<=:bound", True),
-        ("$id<=:bound AND $n_id>=1", True),
-        ("$id<=:bound OR $n_id=0", False),
-        ("NOT($id<=:bound)", False),
-        ("$id<=:bound AND COALESCE($s_id,0)>=0", False),
+        "$id<=:bound",
+        "$n_id>=1 AND $id<=:bound",
+        "$id<=:bound AND $n_id>=1",
+        "$id<=:bound OR $n_id=0",
+        "NOT($id<=:bound)",
+        "$id<=:bound AND COALESCE($s_id,0)>=0",
     ],
 )
-def test_pushdown_keeps_outer_predicate_and_requires_a_provable_conjunction(
-    people, monkeypatch, condition, pushdown
-):
+def test_shared_aggregates_keep_the_outer_predicate(people, monkeypatch, condition):
     def view():
         return people.query("$id,$n_id,$s_id", where=condition, bound=2, order_by="$id")
 
     expected = view()
     with monkeypatch.context() as patch:
-        patch.setattr(people.db.compiler.context_class, "aggregate_strategy", "scalar")
+        patch.setattr(people.db.compiler.context_class, "share_aggregates", False)
         previous = [tuple(r) for r in view().fetch()]
     assert [tuple(r) for r in expected.fetch()] == previous
-    assert ('WHERE "t0_t0"."cid"<=%(bound)s' in expected.sqltext) == pushdown
+    assert "LEFT JOIN LATERAL" in expected.sqltext
     assert '"t0"."id"<=%(bound)s' in expected.sqltext
 
 
-def test_parent_page_and_unique_parent_use_indexable_correlation(people):
-    for condition, order, limit in [("$id=:bound", "$id", None), ("$id<=:bound", "$alt", 2)]:
+def test_parent_page_and_unique_parent_use_lateral(people):
+    for condition, order, limit in [
+        ("$id=:bound", "$id", None),
+        ("$id<=:bound", "$alt", 2),
+        ("$id<=:bound", "$id", 2),
+    ]:
         q = people.query("$id,$n_id,$s_id", where=condition, bound=3, order_by=order, limit=limit)
-        assert "LATERAL" in q.sqltext
+        assert "LEFT JOIN LATERAL" in q.sqltext
     page = people.query("$id,$n_id,$s_id", where="$id<=:bound", bound=3, order_by="$id", limit=2)
-    assert 'WHERE "t0_t0"."cid"<=%(bound)s' in page.sqltext
     assert [tuple(r) for r in page.fetch()] == [(1, 2, 9), (2, 1, None)]
 
 

@@ -123,13 +123,8 @@ class SqlQuery:
         self._compiled = None
         self._compiled_first_row = None
 
-    def _require_composition(self):
-        if not self.db.compiler.composable:
-            raise UnsupportedFeatureError(f'{self.db.implementation}: query composition is not supported')
-
     def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
-        """Select from the exposed rows of this query (PostgreSQL)."""
-        self._require_composition()
+        """Select from the exposed rows of this query."""
         result = self.table.query(columns, where, sqlparams, **options_or_bindings)
         result._source = self
         return result
@@ -137,7 +132,6 @@ class SqlQuery:
     def _combine(self, other, operation):
         if not isinstance(other, SqlQuery):
             return NotImplemented
-        self._require_composition()
         if self.db is not other.db:
             raise ValueError('Set operations require queries on the same session')
         result = SqlQuery(self.table, {}, {})

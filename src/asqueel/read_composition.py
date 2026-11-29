@@ -36,19 +36,16 @@ def _fields(plan, ctx):
             if alias.startswith('"') and alias.endswith('"'):
                 alias = alias[1:-1].replace('""', '"')
             elif re.fullmatch(r"[a-zA-Z_]\w*", alias):
-                alias = alias.lower()
+                alias = ctx.compiler.output_name(alias)
             else:
                 raise ValueError(f"Unrecognized projected column name: {alias}")
             fields.append(ResultColumn(alias))
     names = [field.name for field in fields]
-    if (
-        len(split_sql(ctx.expanded_columns)) != len(names)
-        or len(names) != len(set(names))
-        or any(len(name.encode()) > 63 for name in names)
-    ):
-        raise ValueError(
-            "Composed query requires unique PostgreSQL column names of at most 63 bytes"
-        )
+    limit = ctx.compiler.max_name_length
+    if len(split_sql(ctx.expanded_columns)) != len(names) or len(names) != len(set(names)):
+        raise ValueError("Composed query requires unique column names")
+    if limit is not None and any(len(name.encode()) > limit for name in names):
+        raise ValueError(f"Composed query requires column names of at most {limit} bytes")
     return tuple(fields)
 
 
@@ -245,8 +242,9 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Set operation branches must use identical Bag conversions"
                 )
+            set_operand = self.compiler.set_operand
             return _Rows(
-                f"({left.sql}) {op} ({right.sql})",
+                f"{set_operand(left.sql)} {op} {set_operand(right.sql)}",
                 fields,
                 left.bags,
                 tuple(dict.fromkeys(left.origins + right.origins)),
@@ -261,6 +259,7 @@ class _Scopes:
                 self.adapter,
                 self.snapshot,
                 db=self.compiler._db,
+                compiler=self.compiler,
             )
             inner = None
         else:
@@ -279,6 +278,7 @@ class _Scopes:
                 self.adapter,
                 self.snapshot,
                 db=self.compiler._db,
+                compiler=self.compiler,
             )
             ctx.set_projection(inner, self.compiler.context_class)
         ctx.projection_paths = {}
@@ -311,8 +311,10 @@ class _Scopes:
 
 
 def compile_composition(compiler, query, options, *, count):
-    scopes = _Scopes(compiler)
-    rows = scopes.render(query, options)
+    """The compiler supplies the SQL that differs: set operands, output names and contexts."""
+    with compiler._as_current():
+        scopes = _Scopes(compiler)
+        rows = scopes.render(query, options)
     if count:
         rows = _Rows(
             f"SELECT COUNT(*) AS gnr_row_count FROM ({rows.sql}) AS counted",

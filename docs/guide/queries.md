@@ -24,9 +24,9 @@ for non-aggregate queries; its default is False (only requested columns). A
 to-many relation is aggregated with `@relation.aggr(...)`, described
 [below](#aggregate-related-rows-with-aggr). `QueryCompiler`
 preserves legacy symbolic parameters in WHERE (see [symbolic parameters](#symbolic-parameters-and-external-values)).
-On PostgreSQL the database uses its subclass `PostgresQueryCompiler`, which
-adds [query composition](#compose-postgresql-reads) and the shared forms of
-correlated aggregates.
+`QueryCompiler` also compiles [query composition](#compose-reads) on every
+backend. On PostgreSQL the database uses its subclass `PostgresQueryCompiler`,
+which changes only the SQL forms where PostgreSQL differs.
 Its subsequent SQL preparation, also used by `db.execute(sql, params)`, follows
 the legacy adapters and retains unused mapping entries; see
 {download}`the R3 report <../design/83-legacy-realignment-r3.md>`.
@@ -67,15 +67,17 @@ The query can be reused; compilation does not overwrite its original arguments.
 Collection parameters and subquery scopes use the existing name allocator to
 avoid collisions.
 
-## Compose PostgreSQL reads
+## Compose reads
 
-Query composition is available on PostgreSQL. On other backends, `query()` on
-a query and the four set operators raise `UnsupportedFeatureError`.
+Query composition is available on every backend. The base `QueryCompiler`
+holds the algorithm. A backend compiler, such as `PostgresQueryCompiler`,
+changes only the SQL where its database differs. The examples below run on
+PostgreSQL and SQLite.
 The {download}`read compiler plan <../design/56-read-compiler-plan.md>` and
 the deferred feature R-09 in
 {download}`deferred features <../design/41-deferred-features.md>` record
 the original contract and the deferral of October 2026. This section describes
-the behaviour that Python on PostgreSQL now provides.
+the behaviour that Python now provides.
 
 The examples use the tutorial model and seed data: customers 1 (Ada) and
 2 (Grace), invoice 10 of Ada, invoice 11 of Grace, and lines 100 and 101 of
@@ -107,12 +109,12 @@ rows = page.fetch()  # one row: Ada, 125.00
 The outer query follows `@customer_id` because the inner query exposes the
 foreign key `customer_id` directly.
 
-Each exposed column has a unique name of at most 63 bytes. An expression
-without `AS` gets a generated name, so give it a name when an outer query
-reads it. PostgreSQL folds unquoted names to lowercase, and the compiler does
-the same. After `$customer_id AS Contact`, the outer query reads `$contact`;
-`$Contact` raises `ValueError`. A quoted name, such as `AS "Contact"`, keeps
-its case.
+Each exposed column has a unique name. On PostgreSQL a name has at most
+63 bytes. An expression without `AS` gets a generated name, so give it a name
+when an outer query reads it. PostgreSQL folds unquoted names to lowercase,
+and the compiler does the same. After `$customer_id AS Contact`, the outer
+query reads `$contact` on PostgreSQL and `$Contact` on SQLite. A quoted name,
+such as `AS "Contact"`, keeps its case on every backend.
 
 An outer query cannot aggregate a to-many relation with `@relation.aggr(...)`.
 It raises `UnsupportedFeatureError`. Aggregate the relation in the base-table
@@ -152,8 +154,10 @@ These rules apply:
 - The operators compare whole rows. Only `UNION ALL` keeps all duplicates. As
   in SQL, `UNION`, `INTERSECT` and `EXCEPT` treat two NULL values as equal.
 - Python operator precedence sets the grouping: `+` and `-` before `&`, and
-  `&` before `|`. The compiler puts each branch in parentheses, so the SQL
-  follows the Python expression. Write parentheses to make the grouping
+  `&` before `|`. The compiler encloses each branch, so the SQL follows the
+  Python expression. PostgreSQL uses `(SELECT ...)`. The other backends use
+  `SELECT * FROM (SELECT ...) AS branch`, because SQLite refuses a branch in
+  parentheses. Write parentheses to make the grouping
   clear, for example `(((a | b) + c) & d) - e`.
 - Each branch keeps its own parameters, row policies, order and limit. For
   example, each branch can return its own top rows.
@@ -229,8 +233,9 @@ key, and for `INTERSECT` and `EXCEPT`. These rules also apply:
 
 On PostgreSQL, `db.compiler` is a `PostgresQueryCompiler`. It extends
 `QueryCompiler`, which still resolves fields, correlations and parameters.
-The subclass only chooses the SQL form of correlated aggregates that the
-outer query uses more than once. Results do not change.
+The subclass computes correlated aggregates that the outer query uses more
+than once in one `LEFT JOIN LATERAL`. Results do not change. Other backends
+keep one scalar subquery for each aggregate; SQLite has no `LATERAL`.
 
 The compiler shares an aggregate when it can prove the equivalence:
 
@@ -240,14 +245,8 @@ The compiler shares an aggregate when it can prove the equivalence:
   the same type.
 - The child SELECT has no other filter, join, grouping, order or limit.
 
-Then it computes these aggregates once, with one of these forms:
-
-- one `LEFT JOIN LATERAL`;
-- a pre-aggregation grouped by the child key;
-- a pre-aggregation with a filter on the child key, copied from an outer
-  filter on an integer key.
-
-The compiler keeps scalar subqueries in the other cases. It also keeps them
+Aggregates on the same correlation share one `LEFT JOIN LATERAL`, also when
+they appear only in the filter or in the order. The compiler keeps scalar subqueries in the other cases. It also keeps them
 when the outer query has `GROUP BY`, `HAVING` or `for_update`, or when its
 clauses contain subqueries or `CASE`. In the tutorial model, `$line_total` in
 the columns and in the filter becomes one `LEFT JOIN LATERAL`:
