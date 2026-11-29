@@ -88,8 +88,8 @@ of mutable Toolbox `NamedList` rows (name and position access). `AsqueelDb` hold
 `db.session()` returns the `SessionDb` of one call, which holds its connection,
 environment and transaction. Table writes and reads share the session's
 connection, opened lazily. Use `db.commit()` and `db.rollback()`.
-`db.close()` rolls back pending work and closes the session;
-`with shared.session() as db:` calls it at exit.
+`db.close()` rolls back pending work and closes the session. In a request the
+host gives the session as `self.db` and closes it at the end of the call.
 
 Construction does not connect or create tables. The
 [runnable quickstart](docs/guide/quickstart.md) includes explicit disposable

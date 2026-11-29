@@ -114,11 +114,19 @@ request, one job or one console command.
 from asqueel import AsqueelDb
 
 shared = AsqueelDb('myapp')
-with shared.session(user='scheduler') as db:
+db = shared.session(user='scheduler')
+try:
     db.table('sales.customer').insert({'id': 5, 'name': 'Batch'})
     db.commit()
+finally:
+    db.close()
 shared.close()
 ```
+
+In a request the host opens the main session on the first access to its `db`
+property and closes it at the end of the call. Application code writes
+`self.db.table(...)` and `self.db.commit()`; see
+[application-owned request boundary](environment.md#application-owned-request-boundary).
 
 - A new session copies the `environment=` defaults of the `AsqueelDb`, then
   applies `env`.
@@ -128,8 +136,6 @@ shared.close()
 - `session(...)` on a `SessionDb` asks its `AsqueelDb`.
 - `close()` rolls back what was not committed and closes the connection. A
   closed session refuses any later use with `TransactionStateError`.
-- As a context manager, a `SessionDb` is the current session of the body and
-  closes at exit. An exit by exception rolls back; the body's error propagates.
 - `AsqueelDb.close()` closes every open session of that database.
 - `closeConnection()` keeps its meaning: it rolls back, closes the connection
   and leaves the session usable; the next statement opens a new connection.
@@ -174,8 +180,6 @@ class FailOnUncommittedClose(logging.Filter):
 logging.getLogger('asqueel.application').addFilter(FailOnUncommittedClose())
 ```
 
-A close by exception rolls back without the warning.
-
 ### Calls, threads and tasks
 
 The model and the table classes are shared; each `SessionDb` has its own
@@ -197,9 +201,12 @@ database and reach it as `session.shared`.
 
 ```python
 def worker(shared, user):
-    with shared.session(user=user) as db:
+    db = shared.session(user=user)
+    try:
         rows = db.table('sales.customer').query().fetch()
         db.commit()
+    finally:
+        db.close()
     return rows
 ```
 

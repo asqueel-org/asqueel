@@ -85,8 +85,8 @@ Run it with `python quickstart.py`.
   multiple matches raise explicit errors.
 - `db.commit()` saves pending work; `db.rollback()` discards it. Both are explicit.
   `db.closeConnection()` rolls back pending work and closes the connection;
-  the session stays usable. `db.close()` closes the session; `with
-  shared.session() as db:` calls it at exit.
+  the session stays usable. `db.close()` closes the session. In a request the
+  host gives the session as `self.db` and closes it at the end of the call.
 
 Pass external values through `params` or write value mappings. SQL fragments,
 including formulas and WHERE expressions, are trusted application code.

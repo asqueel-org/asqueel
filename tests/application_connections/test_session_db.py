@@ -25,9 +25,12 @@ def db(tmp_path):
     root.connection('main', database=str(tmp_path / 'runtime.sqlite'))
     declare(root)
     shared = AsqueelDb(source)
-    with shared.session() as session:
+    session = shared.session()
+    try:
         session.migrate()
         session.commit()
+    finally:
+        session.close()
     yield shared
     shared.close()
 
@@ -95,8 +98,11 @@ def test_tables_are_bound_to_their_session(db):
 
 
 def test_a_closed_session_refuses_any_use(db):
-    with db.session('beta') as beta:
+    beta = db.session('beta')
+    try:
         beta.execute('SELECT 1').close()
+    finally:
+        beta.close()
     with pytest.raises(TransactionStateError):
         beta.execute('SELECT 1')
     with pytest.raises(TransactionStateError):
@@ -113,24 +119,19 @@ def test_a_new_main_session_follows_a_closed_one(db):
 
 def test_clean_close_with_pending_work_rolls_back_and_warns(db, caplog):
     with caplog.at_level(logging.WARNING):
-        with db.session('pending') as pending:
+        pending = db.session('pending')
+        try:
             pending.table('app.note').insert({'id': 1, 'text': 'lost'})
+        finally:
+            pending.close()
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert 'runtime' in warnings[0] and 'pending' in warnings[0]
-    with db.session() as main:
+    main = db.session()
+    try:
         assert texts(main) == []
-
-
-def test_close_by_exception_rolls_back_without_warning(db, caplog):
-    with caplog.at_level(logging.WARNING):
-        with pytest.raises(LookupError):
-            with db.session('failing') as failing:
-                failing.table('app.note').insert({'id': 1, 'text': 'lost'})
-                raise LookupError('body failed')
-    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
-    with db.session() as main:
-        assert texts(main) == []
+    finally:
+        main.close()
 
 
 def test_close_closes_the_open_cursors_without_error(db):
@@ -168,8 +169,11 @@ def test_one_call_from_two_threads_in_sequence_shares_one_transaction(db):
     assert seen == ['first thread', 'second thread']
     session.commit()
     session.close()
-    with db.session() as main:
+    main = db.session()
+    try:
         assert texts(main) == ['first thread', 'second thread']
+    finally:
+        main.close()
 
 
 def test_two_calls_on_one_thread_see_two_sessions(db):
@@ -181,18 +185,27 @@ def test_two_calls_on_one_thread_see_two_sessions(db):
 
 
 def test_memory_database_keeps_its_data_across_sessions(memory_db):
-    with memory_db.session() as first:
+    first = memory_db.session()
+    try:
         first.execute('CREATE TABLE item (id INTEGER)').close()
         first.execute('INSERT INTO item VALUES (1)').close()
         first.commit()
-    with memory_db.session() as second:
+    finally:
+        first.close()
+    second = memory_db.session()
+    try:
         assert [row['id'] for row in second.execute('SELECT id FROM item').fetchall()] == [1]
+    finally:
+        second.close()
 
 
 def test_memory_database_refuses_a_second_open_session(memory_db):
-    with memory_db.session():
+    first = memory_db.session()
+    try:
         with pytest.raises(TransactionStateError):
             memory_db.session('other')
+    finally:
+        first.close()
 
 
 def test_closing_the_memory_database_closes_its_open_session(memory_db):
@@ -222,17 +235,23 @@ def test_the_hierarchical_handler_belongs_to_the_session_table(tmp_path):
     table.options().hierarchical('code')
     table.column('code')
     shared = AsqueelDb(source)
-    with shared.session() as session:
+    session = shared.session()
+    try:
         session.migrate()
         session.commit()
+    finally:
+        session.close()
     alfa = shared.session('alfa')
     category = alfa.table('app.category')
     assert category.hierarchicalHandler.tblobj is category
     category.insert({'code': 'a'})
     alfa.commit()
     alfa.close()
-    with shared.session() as main:
+    main = shared.session()
+    try:
         assert [row['code'] for row in main.table('app.category').query(columns='$code').fetch()] == ['a']
+    finally:
+        main.close()
     shared.close()
 
 
@@ -274,10 +293,13 @@ def layout_db(tmp_path):
     root.connection('main', database=str(tmp_path / 'layout.sqlite'))
     root.packages().package('app', sqlschema='main', sqlprefix=False, path=path)
     shared = AsqueelDb(source)
-    with shared.session() as session:
+    session = shared.session()
+    try:
         session.migrate()
         session.table('app.note').insert({'id': 1, 'text': 'one'})
         session.commit()
+    finally:
+        session.close()
     yield shared, builtins.SEEN
     shared.close()
     del builtins.SEEN
@@ -305,11 +327,17 @@ def test_formula_column_methods_are_cached_in_the_session_environment(layout_db)
     # wf:contract: the SessionDb that compiles the query, not of the shared AsqueelDb: two
     # wf:contract: sessions with different environments each get the columns of their own env.
     shared, _ = layout_db
-    with shared.session('double', factor=2) as double:
+    double = shared.session('double', factor=2)
+    try:
         assert [row['scaled'] for row in double.table('app.note').query(columns='$scaled').fetch()] == [2]
         assert '_virtual_columns_app_note' in double.currentEnv
-    with shared.session('triple', factor=3) as triple:
+    finally:
+        double.close()
+    triple = shared.session('triple', factor=3)
+    try:
         assert [row['scaled'] for row in triple.table('app.note').query(columns='$scaled').fetch()] == [3]
+    finally:
+        triple.close()
     assert '_virtual_columns_app_note' not in shared.currentEnv
 
 

@@ -124,16 +124,15 @@ Against an existing database with the example table:
 
 ```python
 shared = AsqueelDb(Shop)
-with shared.session() as db:
+db = shared.session()
+try:
     customer = db.table("sales.customer")
-    try:
-        customer.insert({"id": 1, "name": "Ada"})
-        rows = customer.query(where="$id = :wanted", wanted=1).fetch()
-        assert rows[0]["name"] == "Ada"
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    customer.insert({"id": 1, "name": "Ada"})
+    rows = customer.query(where="$id = :wanted", wanted=1).fetch()
+    assert rows[0]["name"] == "Ada"
+    db.commit()
+finally:
+    db.close()
 shared.close()
 
 ```

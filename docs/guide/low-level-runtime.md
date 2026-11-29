@@ -8,11 +8,14 @@ selected connection.
 from asqueel import AsqueelDb
 
 shared = AsqueelDb('myapp')
-with shared.session() as db:
+db = shared.session()
+try:
     cursor = db.execute('SELECT :value AS value', {'value': 42})
     assert cursor.fetchone()['value'] == 42
     cursor.close()
     db.commit()
+finally:
+    db.close()
 shared.close()
 ```
 
@@ -50,9 +53,12 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 
 config = SqlDatabaseConfig()
 config.source.db('example', implementation='postgres', conninfo='dbname=example')
-with AsqueelDb(config).session() as db:
+db = AsqueelDb(config).session()
+try:
     rows = db.execute('SELECT :value AS value', {'value': 42}).fetchall()
     db.commit()
+finally:
+    db.close()
 ```
 
 There is no `transaction()` API. Unlike the former low-level runtime, `execute()`
