@@ -27,7 +27,8 @@ paths and binds query parameters.
 
 Asqueel is a standalone
 library. The current checkout supports PostgreSQL and SQLite, with explicit writes and transaction
-completion. MySQL and SQL Server adapters are experimental. Start with [What is Asqueel?](docs/guide/overview.md)
+completion. MySQL and SQL Server adapters are experimental. The experimental [DuckDB adapter](docs/guide/duckdb.md)
+also runs queries and writes on local files or in memory. Start with [What is Asqueel?](docs/guide/overview.md)
 for the approach and an example. The manual also covers planned capabilities;
 [Current status](docs/guide/limitations.md) identifies what works today and what
 remains to be implemented.
