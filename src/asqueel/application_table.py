@@ -275,10 +275,22 @@ class SqlQuery:
         finally:
             cursor.close()
 
+    def _pkey_field(self, rows):
+        """The row field that holds the primary key: ``pkey``, else the pkey column itself."""
+        pkey = self.table.model.pkey
+        if not rows:
+            return pkey
+        if 'pkey' in rows[0]:
+            return 'pkey'
+        if pkey in rows[0]:
+            return pkey
+        raise ValueError(f'The rows have no primary key: select ${pkey} or use addPkeyColumn=True')
+
     def fetchPkeys(self):
         """The primary-key values of the rows, in query order."""
-        pkey = self.table.model.pkey
-        return [row[pkey] for row in self.fetch()]
+        rows = self.fetch()
+        pkey = self._pkey_field(rows)
+        return [row[pkey] for row in rows]
 
     def fetchAsJson(self, key=None):
         """The rows as a JSON array; datetimes in ISO format, other values through ``str``."""
@@ -288,26 +300,29 @@ class SqlQuery:
 
     def fetchAsDict(self, key=None, ordered=False, pkeyOnly=False):
         """The rows keyed by ``key`` (default the pkey); ``pkeyOnly`` keeps only the pkey as value."""
-        key = key or self.table.model.pkey
+        rows = self.fetch()
+        key = key or self._pkey_field(rows)
         factory = OrderedDict if ordered else dict
         if pkeyOnly:
-            pkey = self.table.model.pkey
-            return factory((row[key], row[pkey]) for row in self.fetch())
-        return factory((row[key], row) for row in self.fetch())
+            pkey = self._pkey_field(rows)
+            return factory((row[key], row[pkey]) for row in rows)
+        return factory((row[key], row) for row in rows)
 
     def fetchAsBag(self, key=None):
         """A Bag with one node per row, labelled by ``key`` and sorted by it, the row as attributes."""
-        key = key or self.table.model.pkey
+        rows = self.fetch()
+        key = key or self._pkey_field(rows)
         result = Bag()
-        for row in sorted(self.fetch(), key=lambda row: row[key]):
+        for row in sorted(rows, key=lambda row: row[key]):
             result.set_item(row[key], None, _attributes=dict(row))
         return result
 
     def fetchGrouped(self, key=None, asBag=False, ordered=False):
         """Lists of rows grouped by ``key`` (default the pkey), in a dict, OrderedDict or Bag."""
-        key = key or self.table.model.pkey
+        rows = self.fetch()
+        key = key or self._pkey_field(rows)
         result = Bag() if asBag else OrderedDict() if ordered else {}
-        for row in self.fetch():
+        for row in rows:
             if row[key] in result:
                 result[row[key]].append(row)
             else:

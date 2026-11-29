@@ -199,9 +199,9 @@ def test_same_database_owner_different_sessions_rejected_before_execution(app):
 
 
 @pytest.mark.parametrize(
-    ("projection", "public"), [("Cliente", "cliente"), ('"Cliente"', "Cliente")]
+    ("projection", "public"), [("Cliente", "Cliente"), ('"Cliente"', "Cliente"), ("cliente", "cliente")]
 )
-def test_postgres_case_folding_of_exposed_aliases(app, projection, public):
+def test_exposed_aliases_keep_their_written_case(app, projection, public):
     _, db = app
     a = db.table("app.invoice").query(f"$who AS {projection}", where="$id=1")
     b = db.table("app.payment").query("$payer AS who", where="$id=11")

@@ -60,6 +60,9 @@ def test_projection_from_original_compiled_query(db, record):
         'CAST($id AS NUMERIC),CAST($total AS NUMERIC)':
             'CAST("t0"."id" AS NUMERIC) AS "CAST__id_AS_NUMERIC_",\n'
             'CAST("t0"."total" AS NUMERIC) AS "CAST__total_AS_NUMERIC_"',
+        # Approved correction: a written alias with capitals is quoted, so
+        # PostgreSQL keeps its case as SQLite does.
+        '$id AS CamelCase': '"t0"."id" AS "CamelCase"',
     }
     # The same splitter also ignores AS inside a quoted literal (oracle 18).
     if record['columns'] == "'$id AS text'":

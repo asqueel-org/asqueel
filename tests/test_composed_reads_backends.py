@@ -199,13 +199,36 @@ def test_each_branch_keeps_its_order_limit_and_parameters(db):
     assert query.count() == len(expected)
 
 
-def test_output_names_follow_the_backend(db):
+def test_written_names_keep_their_case_on_every_backend(db):
     named = db.table("app.invoice").query("$who AS Contact", where="$id=:i", i=10)
-    if db.adapter.dialect == "postgres":
-        assert fetched(named.query("$contact")) == [(1,)]
-    else:
-        assert fetched(named.query("$Contact")) == [(1,)]
+    assert [row["Contact"] for row in named.fetch()] == [1]
+    assert fetched(named.query("$Contact")) == [(1,)]
     assert fetched(db.table("app.invoice").query('$who AS "Contact"', where="$id=10").query("$Contact")) == [(1,)]
+
+
+def test_parts_lose_their_order_unless_a_limit_needs_it(db):
+    ordered = db.table("app.invoice").query("$who AS c", order_by="$total DESC")
+    top = db.table("app.invoice").query("$who AS c", order_by="$total DESC", limit=2)
+    composed = (ordered | top).query("$c", order_by="$c")
+    sql = composed.sqltext
+    assert sql.count("ORDER BY") == 2  # the limited part and the outer query
+    assert "ORDER BY" in ordered.sqltext  # the query alone keeps its order
+    expected = rows(
+        db,
+        "SELECT c FROM (SELECT * FROM (SELECT who AS c FROM invoice) AS a UNION ALL"
+        " SELECT * FROM (SELECT who AS c FROM invoice ORDER BY total DESC LIMIT 2) AS b) AS u ORDER BY c",
+    )
+    assert fetched(composed) == expected
+
+
+def test_pkey_terminals_read_pkey_then_the_key_column(db):
+    invoices = db.table("app.invoice")
+    assert invoices.query("$id, $total", order_by="$id").fetchPkeys() == [10, 11, 12, 13, 14]
+    assert invoices.query("$total", addPkeyColumn=True, order_by="$id").fetchPkeys() == [10, 11, 12, 13, 14]
+    assert list(invoices.query("$total", addPkeyColumn=True, order_by="$id").fetchAsDict()) == [10, 11, 12, 13, 14]
+    with pytest.raises(ValueError, match=r"select \$id or use addPkeyColumn=True"):
+        invoices.query("$total").fetchPkeys()
+    assert invoices.query("$total", where="$id=:i", i=0).fetchPkeys() == []
 
 
 def test_shared_aggregates_match_scalar_subqueries(db):

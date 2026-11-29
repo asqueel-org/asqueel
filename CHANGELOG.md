@@ -32,9 +32,18 @@ All notable changes to asqueel are recorded here. The format follows
 
 ### Changed
 
+- Breaking: an `AS` name that contains capitals is quoted in the SQL. On PostgreSQL the
+  rows now use the written name: after `$id AS CamelCase` the field is
+  `CamelCase`, no longer `camelcase`. Code that reads the lowercase name must
+  read the written name. Lowercase names do not change.
 - The `two_schemas` and `test_invoice_pg` examples are package folders.
 
 ### Fixed
+
+- `fetchPkeys()` and the default key of `fetchAsDict()`, `fetchAsBag()` and
+  `fetchGrouped()` read the column `pkey` added by `addPkeyColumn=True`, else
+  the pkey column. When the rows have neither, they raise a `ValueError` that
+  says what to select, instead of `KeyError`.
 
 - A Bag written to an `X` column is stored as a GenRoBag document with type
   markers (#68). A Bag with two or more top-level nodes reads back, and integer
