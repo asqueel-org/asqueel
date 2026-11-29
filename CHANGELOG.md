@@ -12,8 +12,11 @@ All notable changes to asqueel are recorded here. The format follows
   `q`, and each level reads the output names of the level below it. The
   operators `a + b`, `a | b`, `a & b` and `a - b` give `UNION`, `UNION ALL`,
   `INTERSECT` and `EXCEPT`. The branches can read different tables. The tests
-  verify composition on PostgreSQL and SQLite; on MySQL and SQL Server it is
-  not verified. See [query composition](docs/guide/queries.md#compose-reads).
+  run the same cases on PostgreSQL, SQLite, MySQL 8.4, SQL Server 2022 and
+  DuckDB. See [query composition](docs/guide/queries.md#compose-reads).
+- Experimental DuckDB adapter (`implementation='duckdb'`, extra
+  `asqueel[duckdb]`), embedded, for reads and writes on a file or in memory.
+  See [DuckDB](docs/guide/duckdb.md).
 - An outer query can follow a relation, `@alias.field`, from a column of a
   composition when every branch exposes the same relation in that position.
   Otherwise the compilation raises `ValueError`.

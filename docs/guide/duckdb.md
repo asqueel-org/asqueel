@@ -57,3 +57,7 @@ Native SQL can access DuckDB features through the session. For example,
 `db.execute('SELECT count(*) AS n FROM read_parquet(:file)', {'file': filename})`
 runs on the current connection. The query's parameter values stay separate
 from its SQL.
+
+[Query composition](queries.md#compose-reads) passes the composition tests on
+DuckDB. The compiler writes the same SQL as for SQLite, and correlated
+aggregates keep one scalar subquery each.
