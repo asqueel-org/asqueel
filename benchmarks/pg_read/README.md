@@ -2,6 +2,8 @@
 
 The [PostgreSQL 17.7 fixture report](risultati.md) and the [Invoice PostgreSQL XL report](invoice-xl.md) include the measured results, reproduction commands and archived plans.
 
+The [nested correlated Invoice XL report](invoice-xl-correlated.md) measures two-level EXISTS, negation, deterministic top-1 and numeric aggregates.
+
 Run from the Python repository with its development dependencies installed.
 Set the usual libpq variables for a dedicated test database. Both programs use
 session-local temporary tables. They set JIT off, disable automatic prepared

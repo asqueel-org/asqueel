@@ -18,7 +18,10 @@ from time import perf_counter_ns
 import psycopg
 from psycopg import sql
 
-from invoice_xl_cases import CASES, build, oracle
+import invoice_xl_cases
+import invoice_xl_correlated
+
+SUITES = {"original": invoice_xl_cases, "correlated": invoice_xl_correlated}
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINES = {
@@ -79,12 +82,16 @@ def explain(conn, statement):
     ).fetchone()[0][0]
 
 
-def worker(baseline, snapshot):
+def worker(baseline, snapshot, suite):
     import asqueel
     from asqueel import AsqueelDb
     from examples.test_invoice_pg import source
 
-    owner = AsqueelDb(source())
+    corpus = SUITES[suite]
+    recipe = source()
+    if suite == "correlated":
+        corpus.add_formulas(recipe)
+    owner = AsqueelDb(recipe)
     db = owner.session()
     db.currentEnv.update(FIXED_ENV)
     with connect() as conn:
@@ -110,7 +117,7 @@ def worker(baseline, snapshot):
                 if command == "stop":
                     break
                 start = perf_counter_ns()
-                q = build(db, case, baseline)
+                q = corpus.build(db, case, baseline)
                 statement = q.compiled
                 compile_ms = elapsed(start)
                 rows = q.fetch()
@@ -131,6 +138,8 @@ def worker(baseline, snapshot):
                 if command == "inspect":
                     with conn.execute(statement.sql, dict(statement.params)) as cur:
                         reply["columns"] = columns(cur)
+                    if suite == "correlated":
+                        reply["correlation_tree"] = corpus.sql_shape(statement.sql, case)
                     reply.update(
                         sql=statement.sql,
                         params=dict(statement.params),
@@ -144,7 +153,7 @@ def worker(baseline, snapshot):
 
 
 class Reader:
-    def __init__(self, path, baseline, snapshot):
+    def __init__(self, path, baseline, snapshot, suite):
         env = dict(
             os.environ,
             PYTHONPATH=os.pathsep.join([str(path / "src"), str(path)]),
@@ -157,6 +166,7 @@ class Reader:
                 "worker",
                 "old" if baseline else "new",
                 snapshot,
+                suite,
             ],
             env=env,
             stdin=subprocess.PIPE,
@@ -244,7 +254,12 @@ def quantiles(samples):
 
 
 def run(args):
-    case_list = args.cases or list(CASES)
+    corpus = SUITES[args.suite]
+    case_list = args.cases or list(corpus.CASES)
+    if not set(case_list).issubset(corpus.CASES):
+        raise ValueError(
+            f"Unknown case for suite {args.suite}: {set(case_list) - set(corpus.CASES)}"
+        )
     if args.runs < 1:
         raise ValueError("--runs must be positive")
     with ExitStack() as resources:
@@ -255,7 +270,7 @@ def run(args):
         ).fetchone()
         readers = {}
         for name, path in [("old", args.baseline.resolve()), ("new", ROOT)]:
-            reader = Reader(path, name == "old", snapshot)
+            reader = Reader(path, name == "old", snapshot, args.suite)
             resources.callback(reader.close)
             assert (
                 reader.info["database"] == server.info.dbname and reader.info["read_only"] == "on"
@@ -264,6 +279,7 @@ def run(args):
             readers[name] = reader
         assert readers["old"].info["revision"] == BASELINES[args.comparison], readers["old"].info
         data = dict(
+            suite=args.suite,
             comparison=args.comparison,
             manifest=manifest(server),
             versions={k: r.info for k, r in readers.items()},
@@ -272,9 +288,11 @@ def run(args):
             warmups=1,
             cases={},
         )
+        if args.suite == "correlated":
+            data["edge_counts"] = corpus.diagnostic(server)
         # Gate the whole corpus before admitting any timings into the result.
         for case in case_list:
-            raw, params = oracle(case)
+            raw, params = corpus.oracle(case)
             with server.execute(raw, params) as c:
                 shape = columns(c)
                 digest = fingerprint(c.fetchall())
@@ -286,6 +304,8 @@ def run(args):
                         f"Parity mismatch in {case} {name}: {(digest, shape)} != {(info['digest'], info['columns'])}"
                     )
                 variants[name] = {key: info[key] for key in ("sql", "params", "plan", "row_type")}
+                if "correlation_tree" in info:
+                    variants[name]["correlation_tree"] = info["correlation_tree"]
                 variants[name]["samples_ms"] = {
                     k: [] for k in ("compile", "planning", "server", "fetch", "end_to_end")
                 }
@@ -322,12 +342,13 @@ def run(args):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["worker"]:
-        worker(sys.argv[2] == "old", sys.argv[3])
+        worker(sys.argv[2] == "old", sys.argv[3], sys.argv[4])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--baseline", required=True, type=Path)
         parser.add_argument("--comparison", choices=tuple(BASELINES), default="original")
         parser.add_argument("--output", required=True, type=Path)
         parser.add_argument("--runs", default=8, type=int)
-        parser.add_argument("--cases", nargs="+", choices=CASES)
+        parser.add_argument("--suite", choices=tuple(SUITES), default="original")
+        parser.add_argument("--cases", nargs="+")
         run(parser.parse_args())
