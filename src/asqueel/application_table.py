@@ -190,7 +190,7 @@ class SqlQuery:
     @property
     def sqlparams(self):
         """The query parameters; the :env_* values are read at execution, so they are not listed."""
-        environment = {'env_' + key for key in self.compiled.environment_keys}
+        environment = {self.db.adapter.parameter_name('env_' + key) for key in self.compiled.environment_keys}
         return {name: value for name, value in self.compiled.params.items() if name not in environment}
 
     def test(self):

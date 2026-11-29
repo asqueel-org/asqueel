@@ -59,10 +59,10 @@ Each item raises `UnsupportedFeatureError`.
 
 `analyze()` runs `EXEC sp_updatestats` in the current transaction.
 
-[Query composition](queries.md#compose-reads) is not verified on SQL Server.
-The compiler puts each inner query in a derived table. SQL Server refuses a
-derived table with `ORDER BY` and no `TOP` or `OFFSET`. Thus an inner query
-with `order_by` and no `limit` can fail.
+[Query composition](queries.md#compose-reads) passes the composition tests on
+SQL Server 2022. The compiler puts each inner query in a derived table and
+writes it without `ORDER BY` when it has no `limit` or `offset`, so SQL Server
+accepts it.
 
 ## Running the tests
 

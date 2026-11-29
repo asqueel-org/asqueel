@@ -24,6 +24,8 @@ step below on both databases.
 | Transactions | Implicit start, explicit `db.commit()` / `db.rollback()`, one `SessionDb` per call with named sessions, `deferToCommit`, `deferAfterCommit`, `deferredRaise`. | No async API, no savepoints, no automatic retry. |
 | Row policies | Partition, draft and logical-deletion filters on reads; physical partition guards on writes. | Draft/logical-deletion exclusions remain read filters. |
 
+The experimental [DuckDB adapter](duckdb.md) supports embedded reads and writes on existing schemas. It requires explicit DuckDB DDL and refuses row/table locking.
+
 ## What the write cycle refuses
 
 `insert`, `update` and `delete` raise `UnsupportedFeatureError` before any

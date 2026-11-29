@@ -87,6 +87,7 @@ Choose your starting point
    guide/low-level-runtime
    guide/adapters
    guide/sqlite
+   guide/duckdb
    guide/mysql
    guide/mssql
 

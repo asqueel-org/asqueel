@@ -54,8 +54,8 @@ changed (error 1093), and the statement fails with that error.
 
 `vacuum()` runs `OPTIMIZE TABLE` on a separate connection.
 
-[Query composition](queries.md#compose-reads) is not verified on MySQL. The
-compiler writes the same SQL as for SQLite. `a & b` (`INTERSECT`) and `a - b`
+[Query composition](queries.md#compose-reads) passes the composition tests on
+MySQL 8.4. The compiler writes the same SQL as for SQLite. `a & b` (`INTERSECT`) and `a - b`
 (`EXCEPT`) need MySQL 8.0.31 or later.
 
 ## Running the tests

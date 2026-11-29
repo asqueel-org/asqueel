@@ -164,6 +164,10 @@ class SqlDbAdapter:
         return CompiledQuery(sql, params, dialect=self.dialect, binding=self.binding,
                              environment_keys=tuple(sorted(keys)), input_parameters=tuple(sorted(used)))
 
+    def parameter_name(self, name):
+        """Key of an Asqueel binding in the prepared driver parameter mapping."""
+        return name
+
     def prepareSqlText(self, sql, kwargs):
         """Legacy prepareSqlText: backend syntax and parameters; returns (sql, kwargs)."""
         return self.adaptTupleListSet(sql, kwargs), kwargs

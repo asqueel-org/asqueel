@@ -1,12 +1,17 @@
 """Composed reads on every backend: each case compares Asqueel with hand-written SQL.
 
-The same model and rows run on SQLite and PostgreSQL. The reference SQL uses
-the portable form ``SELECT * FROM (...) UNION SELECT * FROM (...)``, which both
-backends accept. Rows without ORDER BY are compared as multisets.
+The same model and rows run on SQLite, PostgreSQL, MySQL, SQL Server and DuckDB. The
+reference SQL uses the portable form ``SELECT * FROM (...) UNION SELECT * FROM
+(...)``; a limited part writes LIMIT or, on SQL Server, OFFSET ... FETCH. Rows
+without ORDER BY are compared as multisets. MySQL and SQL Server read the
+GNR_TEST_MYSQL_* and GNR_TEST_MSSQL_* variables of tests/mysql and
+tests/adapter_mssql, and skip when no server answers.
 """
 
+import os
 from collections import Counter
 from operator import add, and_, or_, sub
+from uuid import uuid4
 
 import pytest
 
@@ -35,12 +40,49 @@ LINE_CUSTOMER = (
 )
 
 
-def model(dialect):
+def server_params(dialect):
+    """Connection fields of a MySQL or SQL Server test server; skip without one."""
+    if dialect == "mysql":
+        driver = pytest.importorskip("pymysql")
+        params = dict(host=os.environ.get("GNR_TEST_MYSQL_HOST", "127.0.0.1"),
+                      port=int(os.environ.get("GNR_TEST_MYSQL_PORT", "3306")),
+                      user=os.environ.get("GNR_TEST_MYSQL_USER", "root"),
+                      password=os.environ.get("GNR_TEST_MYSQL_PASSWORD", ""))
+        try:
+            driver.connect(connect_timeout=3, **params).close()
+        except driver.err.OperationalError as exc:
+            pytest.skip(f"No MySQL server answers: {exc}")
+        return driver, params
+    driver = pytest.importorskip("pymssql")
+    if not os.environ.get("GNR_TEST_MSSQL_PASSWORD"):
+        pytest.skip("SQL Server tests need GNR_TEST_MSSQL_PASSWORD")
+    params = dict(host=os.environ.get("GNR_TEST_MSSQL_HOST", "127.0.0.1"),
+                  port=int(os.environ.get("GNR_TEST_MSSQL_PORT", "1433")),
+                  user=os.environ.get("GNR_TEST_MSSQL_USER", "sa"),
+                  password=os.environ["GNR_TEST_MSSQL_PASSWORD"])
+    try:
+        driver.connect(login_timeout=3, **params).close()
+    except driver.OperationalError as exc:
+        pytest.skip(f"SQL Server test server not reachable: {exc}")
+    return driver, params
+
+
+def model(dialect, server=None):
     config = SqlDatabaseConfig()
-    root = config.source.db("composed", implementation=dialect)
+    extra = {"connect_kwargs": server} if dialect == "mysql" else {}
+    root = config.source.db("composed", implementation=dialect, **extra)
     if dialect == "postgres":
         root.connection("main", dsn=postgres_dsn())
         pkg = root.packages().package("app", sqlschema="pg_temp", sqlprefix=False)
+    elif dialect == "mysql":
+        pkg = root.packages().package("app", sqlschema=server["dbname"], sqlprefix=False)
+    elif dialect == "mssql":
+        root.connection(name=server["dbname"], host=server["host"], port=server["port"],
+                        user=server["user"], password=server["password"])
+        pkg = root.packages().package("app", sqlschema="dbo", sqlprefix=False)
+    elif dialect == "duckdb":
+        root.connection(name=server["filename"], implementation="duckdb")
+        pkg = root.packages().package("app", sqlschema="main", sqlprefix=False)
     else:
         root.connection("main", database=":memory:")
         pkg = root.packages().package("app", sqlprefix=False)
@@ -70,14 +112,33 @@ def model(dialect):
     return config
 
 
-@pytest.fixture(scope="module", params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgresql)])
+@pytest.fixture(scope="module", params=[
+    "sqlite",
+    pytest.param("postgres", marks=pytest.mark.postgresql),
+    pytest.param("mysql", marks=pytest.mark.mysql),
+    pytest.param("mssql", marks=pytest.mark.mssql),
+    "duckdb",
+])
 def db(request):
     dialect = request.param
-    owner = AsqueelDb(model(dialect))
+    server = None
+    if dialect == "duckdb":
+        pytest.importorskip("duckdb")
+        folder = request.getfixturevalue("tmp_path_factory").mktemp("duckdb")
+        server = {"filename": str(folder / "composed.duckdb")}
+    if dialect in ("mysql", "mssql"):
+        driver, params = server_params(dialect)
+        dbname = "asqueel_composed_" + uuid4().hex[:12]
+        with driver.connect(autocommit=True, **params) as admin:
+            admin.cursor().execute(f"CREATE DATABASE {dbname}")
+        server = dict(params, dbname=dbname)
+    owner = AsqueelDb(model(dialect, server))
     session = owner.session()
     create = "CREATE TEMP TABLE" if dialect == "postgres" else "CREATE TABLE"
     try:
         for name, columns in TABLES.items():
+            if dialect == "mssql":
+                columns = columns.replace("text", "nvarchar(100)")
             session.execute(f"{create} {name}({columns})").close()
             session.execute(f"INSERT INTO {name} VALUES {ROWS[name]}").close()
         session.commit()
@@ -85,14 +146,28 @@ def db(request):
     finally:
         session.rollback()
         owner.close()
+        if dialect in ("mysql", "mssql"):
+            with driver.connect(autocommit=True, **params) as admin:
+                if dialect == "mssql":
+                    admin.cursor().execute(f"ALTER DATABASE {dbname} SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+                admin.cursor().execute(f"DROP DATABASE {dbname}")
+
+
+def limited(db, order_by, count):
+    """ORDER BY with a row limit in the reference SQL of the backend."""
+    if db.adapter.dialect == "mssql":
+        return f"ORDER BY {order_by} OFFSET 0 ROWS FETCH NEXT {count} ROWS ONLY"
+    return f"ORDER BY {order_by} LIMIT {count}"
 
 
 def rows(db, sql, params=None):
     cursor = db._connection_state["connection"].cursor()
-    if db.adapter.dialect == "postgres":
-        cursor.execute(sql, params or {})
-    else:
+    if db.adapter.dialect == "sqlite":
         cursor.execute(sql.replace("%(", ":").replace(")s", ""), params or {})
+    elif params:
+        cursor.execute(sql, params)
+    else:
+        cursor.execute(sql)
     result = [tuple(row) for row in cursor.fetchall()]
     cursor.close()
     return result
@@ -145,7 +220,7 @@ def test_query_on_a_grouped_query_filters_orders_and_limits(db):
     expected = rows(
         db,
         "SELECT c.name, g.total FROM (SELECT who, SUM(total) AS total FROM invoice GROUP BY who) AS g"
-        " LEFT JOIN customer c ON c.id = g.who WHERE g.total >= 50 ORDER BY g.total DESC, g.who LIMIT 2",
+        " LEFT JOIN customer c ON c.id = g.who WHERE g.total >= 50 " + limited(db, "g.total DESC, g.who", 2),
     )
     assert fetched(page) == expected
 
@@ -190,10 +265,10 @@ def test_each_branch_keeps_its_order_limit_and_parameters(db):
     query = (top | heavy).query("$c", where="$c IS NOT NULL")
     expected = rows(
         db,
-        "SELECT * FROM (SELECT * FROM (SELECT who AS c FROM invoice WHERE total > 40"
-        " ORDER BY total DESC LIMIT 2) AS a UNION ALL SELECT * FROM (SELECT i.who AS b FROM line l"
-        " LEFT JOIN invoice i ON i.id = l.invoice_id WHERE l.qty > 3 ORDER BY l.qty DESC LIMIT 1) AS b) AS u"
-        " WHERE c IS NOT NULL",
+        "SELECT * FROM (SELECT * FROM (SELECT who AS c FROM invoice WHERE total > 40 "
+        + limited(db, "total DESC", 2) + ") AS a UNION ALL SELECT * FROM (SELECT i.who AS b FROM line l"
+        " LEFT JOIN invoice i ON i.id = l.invoice_id WHERE l.qty > 3 " + limited(db, "l.qty DESC", 1)
+        + ") AS b) AS u WHERE c IS NOT NULL",
     )
     assert Counter(fetched(query)) == Counter(expected)
     assert query.count() == len(expected)
@@ -216,7 +291,7 @@ def test_parts_lose_their_order_unless_a_limit_needs_it(db):
     expected = rows(
         db,
         "SELECT c FROM (SELECT * FROM (SELECT who AS c FROM invoice) AS a UNION ALL"
-        " SELECT * FROM (SELECT who AS c FROM invoice ORDER BY total DESC LIMIT 2) AS b) AS u ORDER BY c",
+        " SELECT * FROM (SELECT who AS c FROM invoice " + limited(db, "total DESC", 2) + ") AS b) AS u ORDER BY c",
     )
     assert fetched(composed) == expected
 
