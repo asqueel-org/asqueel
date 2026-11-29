@@ -56,11 +56,14 @@ def host(tmp_path):
     plain = App(server, 'plain')
     for owner, name in ((server, 'default'), (server, 'alfadb'), (chat, 'default'), (chat, 'alfadb')):
         shared = owner.set_asqueel_db(name, recipe(tmp_path / f'{owner.asqueel_owner_name or "server"}_{name}' / 'main.db'))
-        with shared.session() as db:
+        db = shared.session()
+        try:
             db.migrate()
             db.execute('INSERT INTO app.item (id, owner) VALUES (:id, :owner)',
                        {'id': 1, 'owner': f'{owner.asqueel_owner_name}:{name}'})
             db.commit()
+        finally:
+            db.close()
     yield server, chat, plain
     for owner in (server, chat, plain):
         for shared in owner.asqueel_dbs.values():

@@ -24,9 +24,12 @@ def note_db(database, aux=None):
     note.column('id', size=':22')
     note.column('text')
     shared = AsqueelDb(source)
-    with shared.session() as session:
+    session = shared.session()
+    try:
         session.migrate()
         session.commit()
+    finally:
+        session.close()
     return shared
 
 
@@ -97,8 +100,11 @@ def test_a_session_opened_by_routing_closes_with_its_caller(tmp_path):
 
 def test_a_read_only_session_closes_without_warning(shared, caplog):
     with caplog.at_level(logging.WARNING):
-        with shared.session() as session:
+        session = shared.session()
+        try:
             assert ids(session) == []
+        finally:
+            session.close()
     assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
@@ -132,16 +138,25 @@ def test_memory_work_left_by_an_abandoned_session_is_rolled_back(memory):
 
     contextvars.Context().run(abandoned_call)
     gc.collect()
-    with memory.session() as session:
+    session = memory.session()
+    try:
         session.table('app.note').insert({'id': 'mine', 'text': 'committed'})
         session.commit()
-    with memory.session() as session:
+    finally:
+        session.close()
+    session = memory.session()
+    try:
         assert ids(session) == ['mine']
+    finally:
+        session.close()
 
 
 def test_memory_tables_migrated_by_a_session_outlive_it(memory):
-    with memory.session() as session:
+    session = memory.session()
+    try:
         assert ids(session) == []
+    finally:
+        session.close()
 
 
 def test_formula_columns_of_a_named_session_use_its_environment(tmp_path):
@@ -251,8 +266,11 @@ def test_vacuum_under_routing_is_refused_with_pending_work_of_the_caller(tmp_pat
 ])
 def test_the_close_warning_tells_writes_from_reads(shared, caplog, sql, warned):
     with caplog.at_level(logging.WARNING):
-        with shared.session() as session:
+        session = shared.session()
+        try:
             session.execute(sql).close()
+        finally:
+            session.close()
     assert bool([record for record in caplog.records if record.levelno >= logging.WARNING]) is warned
 
 

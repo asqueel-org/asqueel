@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 
@@ -89,8 +90,9 @@ def _columns(session, sqltable):
     return [(row[0], bool(row[1])) for row in rows]
 
 
+@contextmanager
 def _separate_session(db):
-    """The separate session on the target of ``db``; reads use it too, closed after each one.
+    """The separate session on the target of ``db`` for the block; reads use it too, closed after each one.
 
     On PostgreSQL a read in the caller's open transaction would keep a lock
     on the cached table that a later replacement in the same call waits for.
@@ -104,7 +106,14 @@ def _separate_session(db):
         found = current._call_sessions.get(SESSION)
         if found is not None and not found._closed:
             raise TransactionStateError(f'session {SESSION!r} is reserved to the cached fetch')
-    return db.session(SESSION, target=db._target)
+    session = db.session(SESSION, target=db._target)
+    try:
+        yield session
+    except BaseException:
+        # The block failed: the rollback is the expected outcome, not a warning.
+        session._close(warn=False)
+        raise
+    session.close()
 
 
 def _qualified(db, table):

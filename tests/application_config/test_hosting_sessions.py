@@ -31,9 +31,12 @@ def recipe(path):
 def server(tmp_path):
     host = Server()
     shared = host.set_asqueel_db('default', recipe(tmp_path / 'main.db'))
-    with shared.session() as setup:
+    setup = shared.session()
+    try:
         setup.migrate()
         setup.commit()
+    finally:
+        setup.close()
     yield host
     shared.close()
 
@@ -81,10 +84,13 @@ def test_each_call_takes_its_own_session(server):
 
 def test_module_session_is_an_alias_of_db_session(server):
     shared = server.asqueel_dbs['default']
-    with session(shared, user='alias') as aliased:
+    aliased = session(shared, user='alias')
+    try:
         assert isinstance(aliased, SessionDb)
         assert aliased is shared.session()
         assert aliased.currentEnv['user'] == 'alias'
+    finally:
+        aliased.close()
 
 
 def test_temp_env_connection_name_selects_the_named_session(server):

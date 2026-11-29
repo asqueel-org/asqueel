@@ -171,9 +171,12 @@ The same symbolic name works in an ordinary Python terminal:
 from asqueel import AsqueelDb
 
 shared = AsqueelDb("gestionale")
-with shared.session() as db:
+db = shared.session()
+try:
     rows = db.table("sales.customer").query().fetch()
     db.commit()
+finally:
+    db.close()
 shared.close()
 ```
 
