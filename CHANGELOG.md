@@ -1,5 +1,42 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Query composition on every backend. `q.query(...)` selects from the rows of
+  `q`, and each level reads the output names of the level below it. The
+  operators `a + b`, `a | b`, `a & b` and `a - b` give `UNION`, `UNION ALL`,
+  `INTERSECT` and `EXCEPT`. The branches can read different tables. The tests
+  verify composition on PostgreSQL and SQLite; on MySQL and SQL Server it is
+  not verified. See [query composition](docs/guide/queries.md#compose-reads).
+- An outer query can follow a relation, `@alias.field`, from a column of a
+  composition when every branch exposes the same relation in that position.
+  Otherwise the compilation raises `ValueError`.
+- Composed queries run with `fetch()`, `count()`, `cursor()`, `servercursor()`,
+  `serverfetch()` and `iterfetch()`. They are read-only: `for_update`, cached
+  fetch and selection writes raise `UnsupportedFeatureError`.
+- `PostgresQueryCompiler`, a subclass of `QueryCompiler`, is the read compiler
+  of a PostgreSQL database. It computes the correlated aggregates that a query
+  uses two or more times in one `LEFT JOIN LATERAL`. The results do not change.
+  The other backends keep one scalar subquery for each aggregate.
+- `packages(path=<folder>)` declares one package for each subfolder of
+  `<folder>`, loaded from the package layout (`main.py`, `model/<table>.py`).
+  See [configuration](docs/guide/configuration.md#load-a-package-folder-in-the-legacy-layout).
+- `model/_packages/<package>/<table>.py` contributes to a table of another
+  package, after every package declared its own tables.
+
+### Changed
+
+- The `two_schemas` and `test_invoice_pg` examples are package folders.
+
+### Fixed
+
+- A Bag written to an `X` column is stored as a GenRoBag document with type
+  markers (#68). A Bag with two or more top-level nodes reads back, and integer
+  and Decimal values keep their types. `#BAG` and `#BAGCOLS` also read the XML
+  fragments that earlier versions stored; their values come back as text.
+
 ## 0.9.5 — Cached fetch
 
 - Cached fetch on PostgreSQL and SQLite, enabled by the db-level option

@@ -191,6 +191,8 @@ raccordati al nuovo albero. La proiezione JSON è ora completata nel rapporto 75
 [rapporto 71](71-hierarchical-object-renderer.md) distinguono verifiche e limiti.
 I risultati SQL precedenti non certificano fedeltà architetturale del compilatore.
 
+**Status, 29 November 2026:** query composition is delivered in 0.10.0 (PR #83). The [query guide](../guide/queries.md#compose-reads) describes the current behaviour.
+
 **Priorità aggiornata, 14 ottobre 2026:** SELECT FROM SELECT e operatori fra
 query sono rinviati per decisione dell’utente ([R-09](41-deferred-features.md#r-09--query-concatenate-e-operatori-fra-query)).
 Il lavoro corrente riguarda il modello gerarchico alternativo; il compilatore resta separato.
