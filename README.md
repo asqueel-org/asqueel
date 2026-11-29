@@ -26,9 +26,8 @@ SQL remains available for expressions; Asqueel resolves model names and relation
 paths and binds query parameters.
 
 Asqueel is a standalone
-library. The current checkout supports PostgreSQL and SQLite, with explicit writes and transaction
-completion. MySQL and SQL Server adapters are experimental. The experimental [DuckDB adapter](docs/guide/duckdb.md)
-also runs queries and writes on local files or in memory. Start with [What is Asqueel?](docs/guide/overview.md)
+library. It supports PostgreSQL, SQLite, [MySQL](docs/guide/mysql.md), [SQL Server](docs/guide/mssql.md)
+and [DuckDB](docs/guide/duckdb.md), with explicit writes and transaction completion. Start with [What is Asqueel?](docs/guide/overview.md)
 for the approach and an example. The manual also covers planned capabilities;
 [Current status](docs/guide/limitations.md) identifies what works today and what
 remains to be implemented.

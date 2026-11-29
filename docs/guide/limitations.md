@@ -13,7 +13,7 @@ step below on both databases.
 
 | Area | Available | Boundary |
 |---|---|---|
-| Backends | PostgreSQL through psycopg 3; SQLite through sqlite3. Experimental [MySQL](mysql.md) and [SQL Server](mssql.md) adapters, whose pages list what they refuse. | SQLite uses attached schema files and deferred transactions; `for_update=True` and `table.lock()` take the database write lock; `for_update='NOWAIT'`/`'SKIP LOCKED'` are refused. PostgreSQL-specific SQL is not translated. |
+| Backends | PostgreSQL through psycopg 3; SQLite through sqlite3. [MySQL](mysql.md), [SQL Server](mssql.md) and [DuckDB](duckdb.md) adapters, whose pages list what they refuse. | SQLite uses attached schema files and deferred transactions; `for_update=True` and `table.lock()` take the database write lock; `for_update='NOWAIT'`/`'SKIP LOCKED'` are refused. PostgreSQL-specific SQL is not translated. |
 | Tables | `db.migrate()` creates and alters the declared tables; it needs `asqueel[migration]`. | Without the extra, create tables with your own DDL, as in the [quickstart](quickstart.md). |
 | Reads | `query()` with projections, filters, ordering, limit/offset, `distinct`, `group_by`, `having`, `count()`; the legacy fetch terminals (`fetchRecord()` for exactly one row, `fetchPkeys`, `fetchAsDict`, `fetchAsJson`, `fetchAsBag`, `fetchGrouped`, `cursor`, `servercursor`, `iterfetch`, `serverfetch`); `for_update=True` for a locked read. [Query composition](queries.md#compose-reads): `q.query(...)` selects from a query, and `+`, `\|`, `&`, `-` give `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`, also across tables. | Rows are Toolbox `NamedList` rows; `fetch()` materializes them, `iterfetch()` reads them in chunks. Composed queries are read-only; the tests verify them on PostgreSQL and SQLite only. |
 | Relations | To-one paths such as `@customer_id.name`; inverse paths declared with `relation_name` as LEFT JOIN; `@invoices.aggr(...)` for aggregates over related rows, also through a `virtualRelation`. | A to-many path cannot continue past the to-many step. |
@@ -24,7 +24,7 @@ step below on both databases.
 | Transactions | Implicit start, explicit `db.commit()` / `db.rollback()`, one `SessionDb` per call with named sessions, `deferToCommit`, `deferAfterCommit`, `deferredRaise`. | No async API, no savepoints, no automatic retry. |
 | Row policies | Partition, draft and logical-deletion filters on reads; physical partition guards on writes. | Draft/logical-deletion exclusions remain read filters. |
 
-The experimental [DuckDB adapter](duckdb.md) supports embedded reads and writes on existing schemas. It requires explicit DuckDB DDL and refuses row/table locking.
+The [DuckDB adapter](duckdb.md) supports embedded reads and writes on existing schemas. It requires explicit DuckDB DDL and refuses row/table locking.
 
 ## What the write cycle refuses
 

@@ -14,7 +14,7 @@ All notable changes to asqueel are recorded here. The format follows
   `INTERSECT` and `EXCEPT`. The branches can read different tables. The tests
   run the same cases on PostgreSQL, SQLite, MySQL 8.4, SQL Server 2022 and
   DuckDB. See [query composition](docs/guide/queries.md#compose-reads).
-- Experimental DuckDB adapter (`implementation='duckdb'`, extra
+- DuckDB adapter (`implementation='duckdb'`, extra
   `asqueel[duckdb]`), embedded, for reads and writes on a file or in memory.
   See [DuckDB](docs/guide/duckdb.md).
 - An outer query can follow a relation, `@alias.field`, from a column of a
@@ -39,6 +39,8 @@ All notable changes to asqueel are recorded here. The format follows
   rows now use the written name: after `$id AS CamelCase` the field is
   `CamelCase`, no longer `camelcase`. Code that reads the lowercase name must
   read the written name. Lowercase names do not change.
+- The MySQL and SQL Server adapters are no longer experimental. Their test
+  folders and the composition tests pass on MySQL 8.4 and SQL Server 2022.
 - The `two_schemas` and `test_invoice_pg` examples are package folders.
 
 ### Fixed
