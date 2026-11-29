@@ -1,5 +1,9 @@
 # Changelog
 
+All notable changes to asqueel are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/).
+
 ## [Unreleased]
 
 ### Added
@@ -37,7 +41,11 @@
   and Decimal values keep their types. `#BAG` and `#BAGCOLS` also read the XML
   fragments that earlier versions stored; their values come back as text.
 
-## 0.9.5 — Cached fetch
+## [0.9.5] — 2026-10-28
+
+Cached fetch.
+
+### Added
 
 - Cached fetch on PostgreSQL and SQLite, enabled by the db-level option
   `cachedFetch()`, which adds schema `_asql_` with the catalog table
@@ -51,7 +59,6 @@
   or of every owner but some (`'!(foo,bar)'`).
 - MySQL and SQL Server raise `UnsupportedFeatureError` on every cached-fetch
   call.
-
 - Experimental MySQL adapter (`implementation='mysql'`, extra `asqueel[mysql]`,
   MySQL 8.0.19 or later). The [MySQL guide](docs/guide/mysql.md) lists what it
   refuses. Its tests in `tests/mysql` run on demand, not in CI.
@@ -59,6 +66,9 @@
   `asqueel[mssql]`, SQL Server 2017 or later). The
   [SQL Server guide](docs/guide/mssql.md) lists what it refuses. Its tests in
   `tests/adapter_mssql` run on demand, not in CI.
+
+### Changed
+
 - The write compiler enforces the dialect capabilities (#21). An insert without
   columns raises `UnsupportedFeatureError` on a dialect without
   `default_values`. An insert or update whose values the database decides
@@ -66,16 +76,18 @@
   without `returning_insert` / `returning_update`, instead of losing those
   values silently.
 
-## 0.9.0 — Runtime per call
+## [0.9.0] — 2026-10-26
 
+Runtime for each call.
+
+### Changed
+
+- PostgreSQL: every `%` outside a binding is doubled before execution, also
+  when the statement has no parameters (#19). Application SQL that wrote `%%`
+  to obtain a literal `%` must now write `%`.
 - `AsqueelDb` holds the model and the configuration shared by every call.
   `SessionDb`, exported from `asqueel`, holds the connection, `currentEnv`,
   trigger stack and transaction state of one call (#56).
-- `db.session(name=None, *, target='main', **env)` returns the `SessionDb` of
-  the current call: the main one (`'_main_connection'`) or the one called
-  `name`, connected to the configured connection `target`. `SessionDb.close()`
-  rolls back and closes it; a `SessionDb` is a context manager closing at exit.
-  `AsqueelDb.close()` closes every open session of the database.
 - The shared `AsqueelDb` holds no connection: `execute`, `commit`, `rollback`
   and table writes on it raise `TransactionStateError`. A closed `SessionDb`
   refuses any use; concurrent use of one `SessionDb` raises.
@@ -116,37 +128,35 @@
 - pgbouncer is supported in `session` pool mode only.
 - Deprecated: the module-level `asqueel.session(db, **env)`, now an alias of
   `db.session(**env)`, kept for this release only.
-- PostgreSQL: every `%` outside a binding is doubled before execution, also
-  when the statement has no parameters (#19). Application SQL that wrote `%%`
-  to obtain a literal `%` must now write `%`.
+
+### Added
+
+- `db.session(name=None, *, target='main', **env)` returns the `SessionDb` of
+  the current call: the main one (`'_main_connection'`) or the one called
+  `name`, connected to the configured connection `target`. `SessionDb.close()`
+  rolls back and closes it; a `SessionDb` is a context manager closing at exit.
+  `AsqueelDb.close()` closes every open session of the database.
+
+### Fixed
+
 - An update whose record has a key named `__pkey__N` raises `ValueError`
   instead of binding it over the primary key (#24).
 
-## 0.8.0 — Legacy grammar names and TYTX sources
+## [0.8.0] — 2026-10-25
 
-- A recipe source is saved with `recipe.source.to_tytx()` and loaded with
-  `AsqueelDb('<file>.tytx')`: the `db` node is replayed into a new recipe, so the
-  grammar validates it. `SqlSourceBag` is registered as a TYTX subtype;
-  environment resolvers stay resolvers. Requires `genro-tytx>=0.16.4`.
-- Require `asqueel-migration>=0.3.5`. Its reader introspects generated columns
-  on SQLite and PostgreSQL and borrows a SQLite `:memory:` connection; its
-  service plans and applies the migration with `force`, `backup` and the backup
-  report.
+Legacy grammar names and TYTX sources.
+
+### Changed
+
 - `db.migration_plan()` returns the dict of `asqueel_migration.plan_migration()`
   (`sql`, `warnings`, `skipped`, `empty`, ...); `db.migrate()` returns the dict of
   `asqueel_migration.apply_migration()`. The `MigrationPlan` class is removed:
   `plan.commands` becomes `plan['sql']`, `plan.empty` becomes `plan['empty']`.
-- Remove the internal copies of those features: the modules
-  `asqueel.sqlite_migration`, `asqueel.generated_migration` and
-  `asqueel._memory_migration`.
 - Table options take the legacy names: `sys_fields` becomes `sysFields`,
   `auto_counter` becomes `counter`, `relative_index` becomes `relidx`,
   `dynamic_fields` becomes `df` (table option and column element),
   `full_update` becomes `fullUpd`, `system_records` becomes `sysrecords`.
   The old names are no longer in the grammar.
-- The table options `record_hash`, `audit`, `protection` and `attachments`
-  leave the grammar with their expansions; declaring them raises
-  `AttributeError`. A model that used them declares the columns it needs.
 - `schemas` and `schema` leave the grammar: a model starts only from
   `packages().package(...)`. A former `schemas().schema('x', sqlname='p')`
   becomes `packages().package('x', sqlschema='p', sqlprefix=False)`.
@@ -154,14 +164,13 @@
   multi-column primary key becomes a `compositeColumn` named as the pkey.
 - `relation` takes the legacy parameter names: `to` becomes `related_column`,
   `case_insensitive` becomes `insensitive`.
-- The `x_*` parameters leave the grammar: `table` loses `x_table_class`,
-  `x_expanded_legacy` and `x_logical_pkey`; the columns lose `x_identity` and
-  `x_generation`; `relation` loses `x_weak`, `x_canonical` and `x_name`. The
-  source and the live model carry no `x_*` attribute.
 - A table gets its own class only from the package layout:
   `package(name, path=<folder>)` loads `<folder>/model/<table>.py`, whose
   `Table` class, combined with `SqlTable`, is the runtime table.
-- The module `asqueel.legacy_source` (the expanded legacy XML loader) is removed.
+- Require `asqueel-migration>=0.3.5`. Its reader introspects generated columns
+  on SQLite and PostgreSQL and borrows a SQLite `:memory:` connection; its
+  service plans and applies the migration with `force`, `backup` and the backup
+  report.
 - Without `x_identity`, `ResultColumn.source` is the column fullname.
 - The grammar checks `retention.days >= 0`, `hierarchical.depth >= 1`,
   `driver.connect_timeout`, `driver.timeout` and `driver.cached_statements >= 0`
@@ -179,40 +188,70 @@
   structure.
 - `connection_settings` moves from `asqueel.configuration` to `asqueel.runtime`.
 
-## 0.7.0 — Consolidation and unified model candidate
+### Removed
 
-- Use the hierarchical `DbModel` for authored models, PostgreSQL catalog imports,
-  JSON loading, SELECT/write compilation and physical migration projection.
-- Remove the disconnected `ResolvedModel`, `Column`, `Table` and `Relation`
-  descriptors and their separate migration projection. Imported models now use
-  qualified table names and the same key/relation API as authored models.
+- Remove the internal copies of those features: the modules
+  `asqueel.sqlite_migration`, `asqueel.generated_migration` and
+  `asqueel._memory_migration`.
+- The table options `record_hash`, `audit`, `protection` and `attachments`
+  leave the grammar with their expansions; declaring them raises
+  `AttributeError`. A model that used them declares the columns it needs.
+- The `x_*` parameters leave the grammar: `table` loses `x_table_class`,
+  `x_expanded_legacy` and `x_logical_pkey`; the columns lose `x_identity` and
+  `x_generation`; `relation` loses `x_weak`, `x_canonical` and `x_name`. The
+  source and the live model carry no `x_*` attribute.
+- The module `asqueel.legacy_source` (the expanded legacy XML loader) is removed.
+
+### Added
+
+- A recipe source is saved with `recipe.source.to_tytx()` and loaded with
+  `AsqueelDb('<file>.tytx')`: the `db` node is replayed into a new recipe, so the
+  grammar validates it. `SqlSourceBag` is registered as a TYTX subtype;
+  environment resolvers stay resolvers. Requires `genro-tytx>=0.16.4`.
+
+## [0.7.0] — 2026-10-23
+
+Consolidation and unified model candidate.
+
+### Changed
+
 - `model_to_json` and `model_from_json` round-trip the live hierarchy using the
   version 2 `asqueel-model` format. Connections and executable Python objects
   are excluded; the former descriptor format is not accepted. Re-export from
   the source recipe or inspect the catalog again.
+- Use the hierarchical `DbModel` for authored models, PostgreSQL catalog imports,
+  JSON loading, SELECT/write compilation and physical migration projection.
 - Preserve catalog warnings and all refusals of lossy physical projections.
   No query features or optimizations are added in this release.
 
+### Removed
+
+- Remove the disconnected `ResolvedModel`, `Column`, `Table` and `Relation`
+  descriptors and their separate migration projection. Imported models now use
+  qualified table names and the same key/relation API as authored models.
+
+### Fixed
+
 - Preserve parameter-like text inside SQL strings, quoted identifiers and comments,
   including scoped formula bindings and environment parameters (#35).
-- Cover PostgreSQL dollar/E strings, nested comments, SQLite quoting, adjacent
-  parameters and collection expansion with regression and live database tests.
-- Correct the alias handle, zero limit, missing environment value and SQL/application
-  cascade documentation (#27, #37).
 
-## 0.6.3 — 2026-10-21
+## [0.6.3] — 2026-10-21
+
+### Changed
 
 - Remove upper version bounds on internal tools (Builders, Bag and Migration).
-  Run the complete CI matrix with the latest published ecosystem dependencies
-  so incompatibilities surface instead of being hidden by frozen versions.
 
-## 0.6.2 — 2026-10-21
+## [0.6.2] — 2026-10-21
+
+### Fixed
 
 - Preserve explicit column and relation defaults independently of other
   declarations. In particular, `sys_fields()` keeps `indexed=False` after
   unrelated columns are added, including in migration output.
 
-## 0.6.1 — 2026-10-20
+## [0.6.1] — 2026-10-20
+
+### Added
 
 - Execute standalone `auto_counter` and `relative_index` options, column
   defaults and `read_only`/`unmodifiable` checks in the ordinary write cycle.
@@ -225,7 +264,18 @@
   generated values out of ordinary UPDATE assignments, and refuse migration
   plans that would silently ignore changed generated expressions.
 
-## 0.6.0 — 2026-10-20
+## [0.6.0] — 2026-10-20
+
+### Changed
+
+- `fetch()` returns mutable Toolbox `NamedList` rows, with access by column name
+  and position, on both PostgreSQL and SQLite. Code requiring actual `dict` rows
+  must explicitly convert them, for example with `dict(row.items())`.
+- Dependency baseline: `genro-bag>=0.28.0,<0.29`,
+  `genro-builders>=0.29.0,<0.30` and optional
+  `asqueel-migration>=0.3.1,<0.4`. See [RELEASING.md](RELEASING.md).
+
+### Added
 
 - Data files: `query(...).fetch(destination=)` writes the rows to a CSV, JSON
   or TYTX file in blocks and returns the row count; `table.sql_insert(file)`
@@ -243,15 +293,7 @@
   compiler coexist with the previous renderer/compiler.
 - Hierarchical SELECT compilation and fetch/count use the model's relation tree,
   formulas and subqueries. To-many operations still have no implemented handlers.
-- `fetch()` returns mutable Toolbox `NamedList` rows, with access by column name
-  and position, on both PostgreSQL and SQLite. Code requiring actual `dict` rows
-  must explicitly convert them, for example with `dict(row.items())`.
 - Symbolic WHERE parameters on the hierarchical compiler retain legacy
   `embedFieldPars` behavior; the previous compiler binds those strings literally.
   See [the parameter guide](docs/guide/queries.md#symbolic-parameters-and-external-values)
   for external values and the legacy escape convention.
-- Dependency baseline: `genro-bag>=0.28.0,<0.29`,
-  `genro-builders>=0.29.0,<0.30` and optional
-  `asqueel-migration>=0.3.1,<0.4`. See [RELEASING.md](RELEASING.md).
-
-Published on PyPI on 2026-10-20 from tag `v0.6.0`.
