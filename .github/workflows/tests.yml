@@ -19,7 +19,9 @@ permissions:
 jobs:
   # Minimal CI while asqueel evolves: asqueel builds SQL and passes parameters,
   # so the SQLite suite covers most of it; PostgreSQL runs only after it passes.
+  # Full suites run on pushes to main, PRs to main and manual runs.
   tests:
+    if: github.event_name != 'pull_request' || github.base_ref != 'develop'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -47,3 +49,40 @@ jobs:
         run: python -m pytest -q --no-cov -n auto --dist=loadfile -m "not postgresql" --ignore=tests/mysql --ignore=tests/adapter_mssql tests
       - name: PostgreSQL suite
         run: python -m pytest -q --no-cov -n auto --dist=loadfile -m postgresql --ignore=tests/mysql --ignore=tests/adapter_mssql tests
+
+  # PRs to develop run ruff and only the test files that the PR changes.
+  # A PR that changes no test file runs only ruff.
+  targeted:
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[dev]'
+      - run: ruff check src tests scripts
+      - name: Changed test files
+        run: |
+          files=$(git diff --name-only --diff-filter=d origin/develop...HEAD -- tests \
+            | grep -E '(^|/)test_[^/]*\.py$' | grep -vE '^tests/(mysql|adapter_mssql)/' || true)
+          if [ -z "$files" ]; then echo "No test file changed"; exit 0; fi
+          echo "$files"
+          python -m pytest -q --no-cov -n auto --dist=loadfile $files
