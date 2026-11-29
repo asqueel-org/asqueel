@@ -1,5 +1,7 @@
 # PostgreSQL read benchmark
 
+The [PostgreSQL 17.7 report](risultati.md) includes the measured results and archived plans.
+
 Run from the Python repository with its development dependencies installed.
 Set the usual libpq variables for a dedicated test database. Both programs use
 session-local temporary tables. They set JIT off, disable automatic prepared
