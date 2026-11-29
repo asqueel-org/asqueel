@@ -1,8 +1,8 @@
 # MySQL
 
-MySQL support is experimental. It uses the same `AsqueelDb`, `SessionDb`, table
-commands and migrations as SQLite and PostgreSQL, with the limits listed below.
-Its tests are not part of the automatic test run; they run on demand.
+MySQL uses the same `AsqueelDb`, `SessionDb`, table commands and migrations as
+SQLite and PostgreSQL, with the limits listed below. Its tests need a MySQL
+server and run on demand, not in the automatic test run.
 
 ## Requirements
 
