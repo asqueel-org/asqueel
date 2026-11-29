@@ -122,8 +122,7 @@ def test_migrate_creates_then_extends_a_file(tmp_path):
     if 'duckdb' not in adapters.DATABASE_CLASSES:
         pytest.skip('the installed asqueel-migration has no DuckDB backend')
     filename = tmp_path / 'fresh.duckdb'
-    # The migration engine refuses serial on DuckDB; a migrated key is L with explicit values.
-    shared = application(filename, key_dtype='L')
+    shared = application(filename)
     try:
         db = shared.session()
         db.migrate()
@@ -159,7 +158,7 @@ def test_explicit_cascade_is_refused(tmp_path):
     adapters = pytest.importorskip('asqueel_migration.adapters')
     if 'duckdb' not in adapters.DATABASE_CLASSES:
         pytest.skip('the installed asqueel-migration has no DuckDB backend')
-    shared = application(tmp_path / 'sales.duckdb', key_dtype='L', onUpdate_sql='cascade')
+    shared = application(tmp_path / 'sales.duckdb', onUpdate_sql='cascade')
     try:
         with pytest.raises(MigrationError):
             shared.session().migrate()
