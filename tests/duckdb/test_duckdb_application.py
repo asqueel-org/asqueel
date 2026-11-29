@@ -9,7 +9,7 @@ from asqueel.errors import MigrationError
 duckdb = pytest.importorskip('duckdb')
 
 
-def application(filename):
+def application(filename, key_dtype='serial'):
     class Recipe(SqlDatabaseConfig):
         def main(self, root):
             database = root.db('sales', implementation='duckdb')
@@ -19,7 +19,7 @@ def application(filename):
             customer.column('id', dtype='L')
             customer.column('name')
             item = pkg.table('item', pkey='id')
-            item.column('id', dtype='serial')
+            item.column('id', dtype=key_dtype)
             item.column('customer_id', dtype='L').relation('sales.customer.id', relation_name='items')
             item.column('amount', dtype='N')
 
@@ -105,8 +105,37 @@ def test_unavailable_capabilities_are_explicit(db):
         db.table('sales.customer').lock()
     with pytest.raises(UnsupportedFeatureError, match='deferred constraints'):
         db.setConstraintsDeferred()
-    with pytest.raises(MigrationError, match='Unsupported migration backend: duckdb'):
-        db.migration_plan()
+
+
+def test_memory_database_is_not_migrated():
+    shared = application(':memory:')
+    try:
+        with pytest.raises(MigrationError, match='not :memory:'):
+            shared.session().migration_plan()
+    finally:
+        shared.close()
+
+
+def test_migrate_creates_then_extends_a_file(tmp_path):
+    adapters = pytest.importorskip('asqueel_migration.adapters')
+    if 'duckdb' not in adapters.DATABASE_CLASSES:
+        pytest.skip('the installed asqueel-migration has no DuckDB backend')
+    filename = tmp_path / 'fresh.duckdb'
+    # The migration engine refuses serial on DuckDB; a migrated key is L with explicit values.
+    shared = application(filename, key_dtype='L')
+    try:
+        db = shared.session()
+        # Relations default to ON UPDATE CASCADE, which the DuckDB migration engine refuses.
+        db.migrate(foreignKeys=False)
+        db.table('sales.customer').insert({'id': 1, 'name': 'Ada'})
+        db.table('sales.item').insert({'id': 10, 'customer_id': 1, 'amount': Decimal('2.50')})
+        db.commit()
+        assert db.migration_plan(foreignKeys=False)['sql'].strip() == ''
+        db.close()
+    finally:
+        shared.close()
+    with duckdb.connect(str(filename)) as check:
+        assert check.execute('SELECT name FROM customer').fetchall() == [('Ada',)]
 
 
 def test_ordered_collections(db):

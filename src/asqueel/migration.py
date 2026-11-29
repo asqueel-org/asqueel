@@ -439,6 +439,12 @@ def _migration_target(db, foreignKeys):
             raise MigrationError('SQL Server takes connection fields, not a conninfo string')
         # The adapter's pymssql connection fields; asqueel-migration maps dbname to database.
         params = dict(kwargs or {})
+    elif implementation == 'duckdb':
+        params = dict(kwargs or {})
+        params.setdefault('dbname', conninfo)
+        # The migration engine opens the file itself: a private :memory: database is out of its reach.
+        if params['dbname'] == ':memory:':
+            raise MigrationError('DuckDB migrates a database file, not :memory:')
     else:
         raise MigrationError(f'Unsupported migration backend: {implementation}')
     if not params.get('dbname'):
