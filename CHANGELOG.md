@@ -6,6 +6,34 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-11-30
+
+### Removed
+
+- Breaking: `SessionDb` no longer supports `with` (#86). `with shared.session() as db:`
+  raises `TypeError`. In an application, read the database of the call as
+  `self.db`, which the host opens and closes. In a script, open
+  `db = shared.session()` and call `db.close()` in a `finally` block.
+
+### Changed
+
+- Breaking: `migrate()` and `migration_plan()` follow the conversion loss rule
+  of asqueel-migration 0.4.0. A conversion that loses values is skipped;
+  `force=True` writes NULL for each lost value; `backup=True` keeps the originals
+  in `<column>_bck`, not in `<column>__<old dtype>`. Read backups from the new
+  column name.
+- Breaking: an `AS` name that contains capitals is quoted in the SQL. On PostgreSQL the
+  rows now use the written name: after `$id AS CamelCase` the field is
+  `CamelCase`, no longer `camelcase`. Code that reads the lowercase name must
+  read the written name. Lowercase names do not change.
+- The `migration` extra requires `asqueel-migration>=0.4.0`, and the `duckdb`
+  extra requires `duckdb>=2.0`.
+- `allow_removals=True` (CLI `--allow-removals`) also drops indexes, foreign keys
+  and tables of the managed schemas.
+- The MySQL and SQL Server adapters are no longer experimental. Their test
+  folders and the composition tests pass on MySQL 8.4 and SQL Server 2022.
+- The `two_schemas` and `test_invoice_pg` examples are package folders.
+
 ### Added
 
 - Query composition on every backend. `q.query(...)` selects from the rows of
@@ -35,32 +63,12 @@ All notable changes to asqueel are recorded here. The format follows
 - `model/_packages/<package>/<table>.py` contributes to a table of another
   package, after every package declared its own tables.
 
-### Changed
-
-- The `migration` extra requires `asqueel-migration>=0.4.0`, and the `duckdb`
-  extra requires `duckdb>=2.0`.
-- Breaking: `migrate()` and `migration_plan()` follow the conversion loss rule
-  of asqueel-migration 0.4.0. A conversion that loses values is skipped;
-  `force=True` writes NULL for each lost value; `backup=True` keeps the originals
-  in `<column>_bck`, not in `<column>__<old dtype>`. Read backups from the new
-  column name.
-- `allow_removals=True` (CLI `--allow-removals`) also drops indexes, foreign keys
-  and tables of the managed schemas.
-- Breaking: an `AS` name that contains capitals is quoted in the SQL. On PostgreSQL the
-  rows now use the written name: after `$id AS CamelCase` the field is
-  `CamelCase`, no longer `camelcase`. Code that reads the lowercase name must
-  read the written name. Lowercase names do not change.
-- The MySQL and SQL Server adapters are no longer experimental. Their test
-  folders and the composition tests pass on MySQL 8.4 and SQL Server 2022.
-- The `two_schemas` and `test_invoice_pg` examples are package folders.
-
 ### Fixed
 
 - `fetchPkeys()` and the default key of `fetchAsDict()`, `fetchAsBag()` and
   `fetchGrouped()` read the column `pkey` added by `addPkeyColumn=True`, else
   the pkey column. When the rows have neither, they raise a `ValueError` that
   says what to select, instead of `KeyError`.
-
 - A Bag written to an `X` column is stored as a GenRoBag document with type
   markers (#68). A Bag with two or more top-level nodes reads back, and integer
   and Decimal values keep their types. `#BAG` and `#BAGCOLS` also read the XML
