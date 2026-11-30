@@ -123,14 +123,21 @@ An outer query cannot aggregate a to-many relation with `@relation.aggr(...)`.
 It raises `UnsupportedFeatureError`. Aggregate the relation in the base-table
 query and expose the result.
 
-### Combine queries with set operators
+### Combine queries with set operations
 
-| Python | SQL |
-|---|---|
-| `a + b` | `UNION` |
-| `a \| b` | `UNION ALL` |
-| `a & b` | `INTERSECT` |
-| `a - b` | `EXCEPT` |
+Each set operation is a method of the query. Python also gives an operator as
+a short form; the operator calls the method.
+
+| Method | Short form | SQL |
+|---|---|---|
+| `a.union(b)` | `a + b` | `UNION` |
+| `a.unionAll(b)` | `a \| b` | `UNION ALL` |
+| `a.intersect(b)` | `a & b` | `INTERSECT` |
+| `a.except_(b)` | `a - b` | `EXCEPT` |
+
+`except` is a Python keyword, so the Python method is `except_`. JavaScript and
+Rust call it `except`. A method refuses a value that is not a query with
+`TypeError`.
 
 The branches can read different tables. In this example, invoices and lines
 both expose a customer key under different names.
@@ -139,10 +146,11 @@ both expose a customer key under different names.
 billed = db.table("sales.invoice").query("$customer_id AS contact")
 buyers = db.table("sales.line").query("@invoice_id.customer_id AS buyer")
 
-(billed + buyers).fetch()  # contact 1 and 2
-(billed | buyers).fetch()  # contact 1, 2, 1, 1
-(billed & buyers).fetch()  # contact 1
-(billed - buyers).fetch()  # contact 2
+billed.union(buyers).fetch()      # contact 1 and 2
+billed.unionAll(buyers).fetch()   # contact 1, 2, 1, 1
+billed.intersect(buyers).fetch()  # contact 1
+billed.except_(buyers).fetch()    # contact 2
+(billed + buyers).fetch()         # the same as billed.union(buyers)
 ```
 
 These rules apply:
@@ -156,8 +164,8 @@ These rules apply:
   declared `dtype`.
 - The operators compare whole rows. Only `UNION ALL` keeps all duplicates. As
   in SQL, `UNION`, `INTERSECT` and `EXCEPT` treat two NULL values as equal.
-- Python operator precedence sets the grouping: `+` and `-` before `&`, and
-  `&` before `|`. The compiler encloses each branch, so the SQL follows the
+- With the operators, Python operator precedence sets the grouping: `+` and
+  `-` before `&`, and `&` before `|`. With the methods, the calls set it. The compiler encloses each branch, so the SQL follows the
   Python expression. PostgreSQL uses `(SELECT ...)`. The other backends use
   `SELECT * FROM (SELECT ...) AS branch`, because SQLite refuses a branch in
   parentheses. Write parentheses to make the grouping

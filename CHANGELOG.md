@@ -6,6 +6,13 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `SqlQuery.union()`, `unionAll()`, `intersect()` and `except_()` give the set
+  operations a name (#93). The operators `+`, `|`, `&` and `-` are their short
+  form. A wrapper that forwards attributes by name can now forward the set
+  operations.
+
 ## [0.10.0] — 2026-11-30
 
 ### Removed
