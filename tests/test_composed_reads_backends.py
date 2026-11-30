@@ -19,6 +19,8 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 from tests.native_support import postgres_dsn
 
 SET_OPERATIONS = ((add, "UNION"), (or_, "UNION ALL"), (and_, "INTERSECT"), (sub, "EXCEPT"))
+# The named method of each set operation and its operator short form.
+NAMED_SET_OPERATIONS = (("union", add), ("unionAll", or_), ("intersect", and_), ("except_", sub))
 
 TABLES = {
     "region": "id integer, name text",
@@ -195,6 +197,20 @@ def test_set_operators_keep_multiplicity_and_nulls(db, operator, sql_operator):
     )
     assert Counter(fetched(query)) == Counter(expected)
     assert query.count() == len(expected)
+
+
+@pytest.mark.parametrize(("method", "operator"), NAMED_SET_OPERATIONS)
+def test_named_methods_compile_as_their_operators(db, method, operator):
+    named = getattr(billed(db), method)(buyers(db))
+    short = operator(billed(db), buyers(db))
+    assert named.compiled.sql == short.compiled.sql
+    assert Counter(fetched(named)) == Counter(fetched(short))
+
+
+@pytest.mark.parametrize("method", [name for name, _ in NAMED_SET_OPERATIONS])
+def test_named_methods_refuse_a_value_that_is_not_a_query(db, method):
+    with pytest.raises(TypeError, match="requires a query"):
+        getattr(billed(db), method)("SELECT 1")
 
 
 def test_nested_set_operations_follow_the_python_grouping(db):

@@ -131,24 +131,46 @@ class SqlQuery:
 
     def _combine(self, other, operation):
         if not isinstance(other, SqlQuery):
-            return NotImplemented
+            raise TypeError(f'{operation} requires a query, not {type(other).__name__}')
         if self.db is not other.db:
             raise ValueError('Set operations require queries on the same session')
         result = SqlQuery(self.table, {}, {})
         result._source = (operation, self, other)
         return result
 
-    def __add__(self, other):
+    def union(self, other):
+        """The rows of both queries without duplicates (``UNION``); short form ``self + other``."""
         return self._combine(other, 'UNION')
 
-    def __or__(self, other):
+    def unionAll(self, other):
+        """The rows of both queries with all duplicates (``UNION ALL``); short form ``self | other``."""
         return self._combine(other, 'UNION ALL')
 
-    def __and__(self, other):
+    def intersect(self, other):
+        """The rows that both queries return (``INTERSECT``); short form ``self & other``."""
         return self._combine(other, 'INTERSECT')
 
-    def __sub__(self, other):
+    def except_(self, other):
+        """The rows of this query that ``other`` does not return (``EXCEPT``); short form ``self - other``.
+
+        ``except`` is a Python keyword: the trailing underscore follows PEP 8.
+        JavaScript and Rust call this method ``except``.
+        """
         return self._combine(other, 'EXCEPT')
+
+    # The operators are the short form of the named methods. NotImplemented
+    # lets Python try the reflected operator of a value that is not a query.
+    def __add__(self, other):
+        return self.union(other) if isinstance(other, SqlQuery) else NotImplemented
+
+    def __or__(self, other):
+        return self.unionAll(other) if isinstance(other, SqlQuery) else NotImplemented
+
+    def __and__(self, other):
+        return self.intersect(other) if isinstance(other, SqlQuery) else NotImplemented
+
+    def __sub__(self, other):
+        return self.except_(other) if isinstance(other, SqlQuery) else NotImplemented
 
     @property
     def compiled(self):
