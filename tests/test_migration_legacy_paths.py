@@ -149,7 +149,8 @@ def _filled(dsn, schema, values):
 @pytest.mark.postgresql
 def test_backup_with_removals_keeps_the_backup_column_and_returns_the_warning(pg_schema):
     dsn, schema, connection = pg_schema
-    _filled(dsn, schema, ['2026-01-02', 'not a date'])
+    # A value is kept only when the inverse conversion gives it back: the canonical timestamp text.
+    _filled(dsn, schema, ['2026-01-02 00:00:00', 'not a date'])
     runtime = AsqueelDb(_pg_recipe(dsn, schema, 'DH'))
     try:
         plan = runtime.migrate(backup=True, allow_removals=True)
@@ -157,8 +158,8 @@ def test_backup_with_removals_keeps_the_backup_column_and_returns_the_warning(pg
         runtime.closeConnection()
     columns = sorted(row[0] for row in connection.execute(
         'SELECT column_name FROM information_schema.columns WHERE table_schema=%s', (schema,)))
-    assert columns == ['happened', 'happened__T', 'id']
-    assert any('1 value(s) not converted' in warning and 'happened__T' in warning for warning in plan['warnings'])
+    assert columns == ['happened', 'happened_bck', 'id']
+    assert any('1 value(s) not converted' in warning and 'happened_bck' in warning for warning in plan['warnings'])
 
 
 @pytest.mark.postgresql

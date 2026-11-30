@@ -10,7 +10,7 @@ import logging
 
 from genro_bag import Bag, BagResolver
 
-from .common import split_names
+from .common import adapter_class, split_names
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def _action(value):
     return name + separator + message if name and separator else name
 
 
-def _joiner(table, column, target, attrs):
+def _joiner(model, table, column, target, attrs):
     relation_name = attrs.get('relation_name')
     many = f'{table.fullname}.{column.name}'
     result = dict(
@@ -35,7 +35,8 @@ def _joiner(table, column, target, attrs):
         onDelete=_action(attrs.get('onDelete')),
         onDelete_sql=_action(attrs.get('onDelete_sql')),
         onUpdate=_action(attrs.get('onUpdate')),
-        onUpdate_sql=_action(attrs.get('onUpdate_sql') or 'cascade'),
+        onUpdate_sql=_action(attrs.get('onUpdate_sql')
+                             or adapter_class(model.implementation).on_update_sql_default),
         onDuplicate=attrs.get('onDuplicate'), deferred=attrs.get('deferred'),
         private_relation=not relation_name and attrs.get('one_one') != '*',
         case_insensitive=attrs.get('insensitive', False),
@@ -100,7 +101,7 @@ def _register_relation(model, table, column, attrs):
         if left.attributes.get('size') != right.attributes.get('size'):
             logger.warning('Different size in relation %s -> %s', left.fullname, right.fullname)
     target_name = '.'.join(target)
-    common, relation_name = _joiner(table, column, target_name, attrs)
+    common, relation_name = _joiner(model, table, column, target_name, attrs)
     forward = attrs.get('name') or column.name
     entries = [
         (f'{table.fullname}.@{forward}', dict(common, mode='O',

@@ -348,7 +348,7 @@ class SqlModelReader:
             owner = (table["columns"][columns[0]] if len(columns) == 1
                      else table["composites"][tuple(columns)])
             kwargs = {"related_column": self._target(attributes), "foreign_key": True}
-            # The JSON omits NO ACTION; GenroPy onUpdate_sql defaults to cascade.
+            # The JSON omits NO ACTION; the explicit value stops the adapter default.
             if attributes.get("on_delete"):
                 kwargs["onDelete_sql"] = SQL_ACTION_NAMES[attributes["on_delete"]]
             kwargs["onUpdate_sql"] = SQL_ACTION_NAMES[attributes.get("on_update") or "NO ACTION"]

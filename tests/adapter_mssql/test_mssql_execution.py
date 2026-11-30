@@ -55,7 +55,6 @@ def test_migration_creates_the_model_and_converges(database):
     assert database.migration_plan()['sql'].strip() == ''
 
 
-@pytest.mark.xfail(strict=True, reason='asqueel-org/asqueel-migration#34: a numeric column without size never converges')
 def test_numeric_without_size_converges(mssql_database):
     config = recipe(mssql_database)
     config.source.get_node('db.packages.crm.tables.invoice').value.column('rate', dtype='N')

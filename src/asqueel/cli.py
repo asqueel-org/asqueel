@@ -40,13 +40,13 @@ def parser():
         operation_parser = operations.add_parser(operation)
         target_arguments(operation_parser)
         operation_parser.add_argument('--allow-removals', action='store_true',
-                                      help='Enable supported removals (currently columns, not whole tables)')
+                                      help='Enable removals of columns, indexes, foreign keys and tables')
         operation_parser.add_argument('--no-foreign-keys', action='store_true',
                                       help='Create no foreign key constraint; relation indexes stay')
         operation_parser.add_argument('--force', action='store_true',
                                       help='Convert filled columns; values that do not convert become NULL')
         operation_parser.add_argument('--backup', action='store_true',
-                                      help='As --force, keeping the old values in <column>__<old dtype>')
+                                      help='As --force, keeping the lost values in <column>_bck')
     return result
 
 

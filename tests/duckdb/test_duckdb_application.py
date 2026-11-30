@@ -9,7 +9,7 @@ from asqueel.errors import MigrationError
 duckdb = pytest.importorskip('duckdb')
 
 
-def application(filename):
+def application(filename, key_dtype='serial', **relation_options):
     class Recipe(SqlDatabaseConfig):
         def main(self, root):
             database = root.db('sales', implementation='duckdb')
@@ -19,8 +19,9 @@ def application(filename):
             customer.column('id', dtype='L')
             customer.column('name')
             item = pkg.table('item', pkey='id')
-            item.column('id', dtype='serial')
-            item.column('customer_id', dtype='L').relation('sales.customer.id', relation_name='items')
+            item.column('id', dtype=key_dtype)
+            item.column('customer_id', dtype='L').relation('sales.customer.id', relation_name='items',
+                                                          **relation_options)
             item.column('amount', dtype='N')
 
     return AsqueelDb(Recipe)
@@ -105,8 +106,64 @@ def test_unavailable_capabilities_are_explicit(db):
         db.table('sales.customer').lock()
     with pytest.raises(UnsupportedFeatureError, match='deferred constraints'):
         db.setConstraintsDeferred()
-    with pytest.raises(MigrationError, match='Unsupported migration backend: duckdb'):
-        db.migration_plan()
+
+
+def test_memory_database_is_not_migrated():
+    shared = application(':memory:')
+    try:
+        with pytest.raises(MigrationError, match='not :memory:'):
+            shared.session().migration_plan()
+    finally:
+        shared.close()
+
+
+def test_migrate_creates_then_extends_a_file(tmp_path):
+    adapters = pytest.importorskip('asqueel_migration.adapters')
+    if 'duckdb' not in adapters.DATABASE_CLASSES:
+        pytest.skip('the installed asqueel-migration has no DuckDB backend')
+    filename = tmp_path / 'fresh.duckdb'
+    shared = application(filename)
+    try:
+        db = shared.session()
+        db.migrate()
+        db.table('sales.customer').insert({'id': 1, 'name': 'Ada'})
+        db.table('sales.item').insert({'id': 10, 'customer_id': 1, 'amount': Decimal('2.50')})
+        db.commit()
+        assert db.migration_plan()['sql'].strip() == ''
+        db.close()
+    finally:
+        shared.close()
+    with duckdb.connect(str(filename)) as check:
+        assert check.execute('SELECT name FROM customer').fetchall() == [('Ada',)]
+        # The relation is a foreign key without an action: DuckDB refuses an unknown customer.
+        assert check.execute("SELECT count(*) FROM duckdb_constraints() "
+                             "WHERE constraint_type = 'FOREIGN KEY'").fetchone() == (1,)
+        with pytest.raises(duckdb.ConstraintException):
+            check.execute('INSERT INTO item VALUES (11, 2, 1.00)')
+
+
+def test_relations_take_the_adapter_default(tmp_path):
+    shared = application(tmp_path / 'sales.duckdb')
+    try:
+        relation = shared.config.builder.render(mode='migration')['root']['schemas']['main'][
+            'tables']['item']['relations']
+        assert [item['attributes'].get('on_update') for item in relation.values()] == [None]
+        joiner = shared.model.table('sales.item').relations.get_node('@customer_id').attr['joiner']
+        assert joiner.get('onUpdate_sql') is None
+    finally:
+        shared.close()
+
+
+def test_explicit_cascade_is_refused(tmp_path):
+    adapters = pytest.importorskip('asqueel_migration.adapters')
+    if 'duckdb' not in adapters.DATABASE_CLASSES:
+        pytest.skip('the installed asqueel-migration has no DuckDB backend')
+    shared = application(tmp_path / 'sales.duckdb', onUpdate_sql='cascade')
+    try:
+        with pytest.raises(MigrationError):
+            shared.session().migrate()
+    finally:
+        shared.close()
 
 
 def test_ordered_collections(db):

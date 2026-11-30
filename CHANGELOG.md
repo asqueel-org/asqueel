@@ -16,7 +16,9 @@ All notable changes to asqueel are recorded here. The format follows
   DuckDB. See [query composition](docs/guide/queries.md#compose-reads).
 - DuckDB adapter (`implementation='duckdb'`, extra
   `asqueel[duckdb]`), embedded, for reads and writes on a file or in memory.
-  See [DuckDB](docs/guide/duckdb.md).
+  See [DuckDB](docs/guide/duckdb.md). `migrate()` works on a DuckDB file.
+  On DuckDB a relation without `onUpdate_sql` has no ON UPDATE action; the
+  other backends keep `cascade`.
 - An outer query can follow a relation, `@alias.field`, from a column of a
   composition when every branch exposes the same relation in that position.
   Otherwise the compilation raises `ValueError`.
@@ -35,6 +37,15 @@ All notable changes to asqueel are recorded here. The format follows
 
 ### Changed
 
+- The `migration` extra requires `asqueel-migration>=0.4.0`, and the `duckdb`
+  extra requires `duckdb>=2.0`.
+- Breaking: `migrate()` and `migration_plan()` follow the conversion loss rule
+  of asqueel-migration 0.4.0. A conversion that loses values is skipped;
+  `force=True` writes NULL for each lost value; `backup=True` keeps the originals
+  in `<column>_bck`, not in `<column>__<old dtype>`. Read backups from the new
+  column name.
+- `allow_removals=True` (CLI `--allow-removals`) also drops indexes, foreign keys
+  and tables of the managed schemas.
 - Breaking: an `AS` name that contains capitals is quoted in the SQL. On PostgreSQL the
   rows now use the written name: after `$id AS CamelCase` the field is
   `CamelCase`, no longer `camelcase`. Code that reads the lowercase name must

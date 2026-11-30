@@ -484,7 +484,8 @@ class ColumnElements:
                 ``setdefault`` (any case; ``set null``/``set default`` too),
                 or the legacy abbreviations ``C``, ``R``, ``N``, ``SN``, ``SD``.
             onUpdate_sql: SQL action of the foreign key on update, same
-                values; ``cascade`` when absent.
+                values; when absent, the default of the backend adapter:
+                ``cascade``, no action on DuckDB.
             deferred: DEFERRABLE INITIALLY DEFERRED. True by default when
                 ``onDelete`` or ``onDelete_sql`` is ``setnull``.
             deferrable: make the foreign key DEFERRABLE. Without
