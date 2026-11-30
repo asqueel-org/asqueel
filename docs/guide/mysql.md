@@ -1,8 +1,8 @@
 # MySQL
 
-MySQL support is experimental. It uses the same `AsqueelDb`, `SessionDb`, table
-commands and migrations as SQLite and PostgreSQL, with the limits listed below.
-Its tests are not part of the automatic test run; they run on demand.
+MySQL uses the same `AsqueelDb`, `SessionDb`, table commands and migrations as
+SQLite and PostgreSQL, with the limits listed below. Its tests need a MySQL
+server and run on demand, not in the automatic test run.
 
 ## Requirements
 
@@ -53,6 +53,10 @@ UPDATE and DELETE of a query selection (`query(...).sql_update(...)`,
 changed (error 1093), and the statement fails with that error.
 
 `vacuum()` runs `OPTIMIZE TABLE` on a separate connection.
+
+[Query composition](queries.md#compose-reads) passes the composition tests on
+MySQL 8.4. The compiler writes the same SQL as for SQLite. `a & b` (`INTERSECT`) and `a - b`
+(`EXCEPT`) need MySQL 8.0.31 or later.
 
 ## Running the tests
 

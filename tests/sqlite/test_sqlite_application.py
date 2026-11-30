@@ -105,11 +105,14 @@ def test_threads_and_named_connections_use_same_files_with_independent_state(dat
     db, path = database
     def worker():
         # A thread starts a call of its own: it takes its session from the shared database.
-        with db.shared.session() as session:
+        session = db.shared.session()
+        try:
             assert session.currentEnv == {}
             with session.tempEnv(connectionName='worker', user='worker'):
                 session.table('app.item').sql_insert({'id': 1, 'name': 'worker'})
                 session.commit()
+        finally:
+            session.close()
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(worker).result()
     assert observed(path) == [(1, 'worker')]

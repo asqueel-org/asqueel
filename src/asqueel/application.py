@@ -123,7 +123,8 @@ class AsqueelDb(WriteMixin):
         self._session_class = SessionDb if type(self) is AsqueelDb else type(
             type(self).__name__, (SessionDb, type(self)), {})
         self._memory_connection = None
-        self._in_memory = implementation == 'sqlite' and ((kwargs or {}).get('dbname') or conninfo) == ':memory:'
+        self._in_memory = (implementation.partition(':')[0] in ('sqlite', 'duckdb')
+                           and ((kwargs or {}).get('dbname') or conninfo) == ':memory:')
         # Legacy adapter loading: 'name' or 'name:module'; the module exposes SqlDbAdapter.
         if ':' in implementation:
             implementation, module = implementation.split(':')
@@ -658,8 +659,9 @@ class AsqueelDb(WriteMixin):
         adapter = self.adapter
         adapter.validate(query)
         if query.environment_keys:
-            query = replace(query, params={**query.params, **environment_arguments(
-                query.environment_keys, self.environment_snapshot())})
+            values = environment_arguments(query.environment_keys, self.environment_snapshot())
+            query = replace(query, params={**query.params, **{adapter.parameter_name(key): value
+                                                              for key, value in values.items()}})
         # Check and claim at once: a second thread of the call is refused, never interleaved.
         with state['lock']:
             self._check_connection_usable(state)
@@ -812,7 +814,7 @@ class AsqueelDb(WriteMixin):
     def compiler(self):
         adapter = self.adapter
         if adapter not in self._compilers:
-            self._compilers[adapter] = QueryCompiler(self.model, adapter, _db=self)
+            self._compilers[adapter] = adapter.read_compiler(self.model, self)
         return self._compilers[adapter]
 
     @property
@@ -873,9 +875,9 @@ class SessionDb(AsqueelDb):
     """One call on a shared :class:`AsqueelDb`: its connection, ``currentEnv`` and transaction.
 
     Built by :meth:`AsqueelDb.session`. The model and the configuration are
-    those of the shared database. As a context manager it is the current
-    session of the body and closes at exit: a clean exit with uncommitted
-    work rolls back and logs a warning, an exit by exception rolls back.
+    those of the shared database. The host gives the main session of a call
+    as ``db`` and closes it at the end of the call. :meth:`close` rolls back
+    uncommitted work and logs a warning when there was some.
     """
 
     def __init__(self, shared, name, target, env, call_sessions):
@@ -891,7 +893,6 @@ class SessionDb(AsqueelDb):
         self._call_sessions = call_sessions
         # Sessions of the call opened by tempEnv(connectionName=...) on this one; they close with it.
         self._routed_sessions: list[SessionDb] = []
-        self._tokens: list[Any] = []
         self._connections = {}
         self._trigger_stack = TriggerStack()
         self._env_defaults = shared._env_defaults
@@ -940,7 +941,7 @@ class SessionDb(AsqueelDb):
 
     def _lend_memory_connection(self):
         """Give the migration of a :memory: database the connection the shared database lends."""
-        if self.shared._in_memory:
+        if self.shared._in_memory and self.implementation == 'sqlite':
             state = self._connection_state
             if state['connection'] is None:
                 state['connection'] = state['session']._open_connection(self.adapter)
@@ -1038,21 +1039,6 @@ class SessionDb(AsqueelDb):
             if 'hierarchicalHandler' in vars(found.dbtable):
                 table.hierarchicalHandler = HierarchicalHandler(table)
         return table
-
-    def __enter__(self):
-        self._check_open()
-        self._tokens.append(self.shared._current_session.set(self))
-        return self
-
-    def __exit__(self, exc_type, exc, traceback):
-        self.shared._current_session.reset(self._tokens.pop())
-        if exc is None:
-            self._close(warn=True)
-            return
-        try:
-            self._close(warn=False)
-        except BaseException as cleanup:
-            exc.add_note(f'Connection cleanup failed: {type(cleanup).__name__}')
 
     def close(self) -> None:
         """Roll back what is not committed, close the connection; the session refuses any later use."""

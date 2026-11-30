@@ -20,6 +20,8 @@ exist. Calls below are alternatives, not one script to execute in sequence.
 | Read one row | `query.fetchRecord()` | Executes; exactly one `NamedList` or an error; `ignoreMissing=True` returns None for no row. |
 | Read keys, dicts, groups | `query.fetchPkeys()`, `fetchAsDict()`, `fetchGrouped()`, `fetchAsBag()`, `fetchAsJson()` | Executes; legacy fetch terminals. |
 | Read in chunks | `query.iterfetch(arraysize=30)` | Executes on a server-side cursor; yields lists of rows. |
+| Select from a query | `query.query(columns='$total', where=...)` | Lazy; the outer query reads the output names of the inner one. |
+| Combine queries | `a + b`, `a \| b`, `a & b`, `a - b` | Lazy; `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`; read-only. |
 
 ## Query options
 
@@ -61,14 +63,13 @@ logical names without `$`. `delete` must remove exactly one row. See
 
 ```python
 shared = AsqueelDb(Recipe)
-with shared.session() as db:
+db = shared.session()                     # In a request: self.db, given by the host.
+try:
     with db.tempEnv(organization=10):     # Context only; does not open a connection.
-        try:
-            db.table("app.document").insert({"id": 100, "title": "Example"})
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+        db.table("app.document").insert({"id": 100, "title": "Example"})
+        db.commit()
+finally:
+    db.close()                            # Rolls back what was not committed.
 shared.close()
 
 ```

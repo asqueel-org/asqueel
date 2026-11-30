@@ -51,7 +51,7 @@ from .runtime import connection_settings
 from .contracts import UnsupportedFeatureError
 from .errors import MigrationError
 from .common import INDEX_OPTIONS as _INDEX_OPTIONS
-from .common import default_index_name, indexed_attributes, package_sqlschema, table_sqlname
+from .common import adapter_class, default_index_name, indexed_attributes, package_sqlschema, table_sqlname
 from .common import SQL_ACTIONS, SQL_COLUMN_KEYS, sql_column_attributes
 from .common import split_names as _names
 from .object_tree_renderer import prepare_render_source
@@ -115,7 +115,8 @@ class SqlMigrationRenderer(RendererBase):
         attributes = runtime_attrs
         name = attributes.get("name", node.label)
         if tag == "db":
-            return {"tag": tag, "name": name, "children": item}
+            return {"tag": tag, "name": name, "children": item,
+                    "implementation": node.attr.get("implementation")}
         if tag == "extension":
             return {"tag": tag, "name": name}
         if tag == "package":
@@ -262,6 +263,7 @@ class SqlMigrationRenderer(RendererBase):
                 root["schemas"][table["schema"]]["tables"][table["name"]] = table["item"]
                 tables[table["key"]] = table
         target_indexes = []
+        on_update_default = adapter_class(database["implementation"]).on_update_sql_default
         for table in tables.values():
             for columns, attributes in table["relations"]:
                 parts = [part.strip() for part in str(attributes["related_column"]).split(".")]
@@ -281,8 +283,8 @@ class SqlMigrationRenderer(RendererBase):
                     "constraint_type": "FOREIGN KEY",
                 }
                 for key, contract_key in _RELATION_ACTIONS.items():
-                    # GenroPy onUpdate_sql defaults to cascade.
-                    value = attributes.get(key) or ("cascade" if key == "onUpdate_sql" else None)
+                    # The adapter gives onUpdate_sql when the relation omits it.
+                    value = attributes.get(key) or (on_update_default if key == "onUpdate_sql" else None)
                     if value and SQL_ACTIONS[value.lower()]:
                         relation_attributes[contract_key] = SQL_ACTIONS[value.lower()]
                 deferred = attributes.get("deferred")
@@ -371,10 +373,10 @@ def migration_plan(db, *, allow_removals=False, foreignKeys=True, force=False, b
     The plan is the dict of :func:`asqueel_migration.plan_migration`:
     ``sql``, ``warnings``, ``skipped`` (the changes the backend cannot apply,
     also in ``warnings``) and ``empty``. ``foreignKeys=False`` projects no
-    foreign key, the relation indexes stay; ``force`` converts a filled column
-    whose values may not convert (they become NULL) and ``backup`` keeps the
-    old values in ``<column>__<old dtype>`` (it implies ``force``), as the
-    legacy migration options.
+    foreign key, the relation indexes stay. A type change that loses values is
+    skipped; ``force`` applies it and writes NULL for each lost value, and
+    ``backup`` also keeps the original values in ``<column>_bck`` (it implies
+    ``force``).
     """
     database, desired = _migration_target(db, foreignKeys)
     try:
@@ -439,6 +441,12 @@ def _migration_target(db, foreignKeys):
             raise MigrationError('SQL Server takes connection fields, not a conninfo string')
         # The adapter's pymssql connection fields; asqueel-migration maps dbname to database.
         params = dict(kwargs or {})
+    elif implementation == 'duckdb':
+        params = dict(kwargs or {})
+        params.setdefault('dbname', conninfo)
+        # The migration engine opens the file itself: a private :memory: database is out of its reach.
+        if params['dbname'] == ':memory:':
+            raise MigrationError('DuckDB migrates a database file, not :memory:')
     else:
         raise MigrationError(f'Unsupported migration backend: {implementation}')
     if not params.get('dbname'):

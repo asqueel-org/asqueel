@@ -216,6 +216,7 @@ parametri. `addPkeyColumn` non appartiene più a questo elenco: è supportato.
 - 🔴 pyColumn: dichiarazione conservata, calcolo Python dei risultati non portato.
   Di conseguenza `*` non è utilizzabile su adm.htmltemplate_atc con la pyColumn
   statica presente; non la si salta silenziosamente.
+- ✅ Status, 29 November 2026: query composition is delivered in 0.10.0 (PR #83); see the [query guide](../guide/queries.md#compose-reads).
 - 🔴 Query concatenate SELECT FROM SELECT e operatori UNION/UNION ALL/INTERSECT/EXCEPT,
   con relativi alias, relazioni esterne e binding ([R-09](41-deferred-features.md#r-09--query-concatenate-e-operatori-fra-query)).
 - 🔴 `#PREF`: nessun recupero automatico del default o sistema sostitutivo di preferenze

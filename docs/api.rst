@@ -29,6 +29,9 @@ Compiler
 .. automodule:: asqueel.compiler
    :members: QueryCompiler
 
+.. automodule:: asqueel.postgres_compiler
+   :members: PostgresQueryCompiler
+
 Synchronous runtime
 -------------------
 

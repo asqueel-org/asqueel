@@ -1,8 +1,8 @@
 # SQL Server
 
-SQL Server support is experimental. It uses the same `AsqueelDb`, `SessionDb`,
-table commands and migrations as SQLite and PostgreSQL, with the limits listed
-below. Its tests are not part of the automatic test run; they run on demand.
+SQL Server uses the same `AsqueelDb`, `SessionDb`, table commands and
+migrations as SQLite and PostgreSQL, with the limits listed below. Its tests
+need a SQL Server and run on demand, not in the automatic test run.
 
 ## Requirements
 
@@ -58,6 +58,11 @@ Each item raises `UnsupportedFeatureError`.
   written as is.
 
 `analyze()` runs `EXEC sp_updatestats` in the current transaction.
+
+[Query composition](queries.md#compose-reads) passes the composition tests on
+SQL Server 2022. The compiler puts each inner query in a derived table and
+writes it without `ORDER BY` when it has no `limit` or `offset`, so SQL Server
+accepts it.
 
 ## Running the tests
 

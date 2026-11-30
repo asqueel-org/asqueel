@@ -13,9 +13,9 @@ step below on both databases.
 
 | Area | Available | Boundary |
 |---|---|---|
-| Backends | PostgreSQL through psycopg 3; SQLite through sqlite3. | SQLite uses attached schema files and deferred transactions; `for_update=True` and `table.lock()` take the database write lock; `for_update='NOWAIT'`/`'SKIP LOCKED'` are refused. PostgreSQL-specific SQL is not translated. |
+| Backends | PostgreSQL through psycopg 3; SQLite through sqlite3. [MySQL](mysql.md), [SQL Server](mssql.md) and [DuckDB](duckdb.md) adapters, whose pages list what they refuse. | SQLite uses attached schema files and deferred transactions; `for_update=True` and `table.lock()` take the database write lock; `for_update='NOWAIT'`/`'SKIP LOCKED'` are refused. PostgreSQL-specific SQL is not translated. |
 | Tables | `db.migrate()` creates and alters the declared tables; it needs `asqueel[migration]`. | Without the extra, create tables with your own DDL, as in the [quickstart](quickstart.md). |
-| Reads | `query()` with projections, filters, ordering, limit/offset, `distinct`, `group_by`, `having`, `count()`; the legacy fetch terminals (`fetchRecord()` for exactly one row, `fetchPkeys`, `fetchAsDict`, `fetchAsJson`, `fetchAsBag`, `fetchGrouped`, `cursor`, `servercursor`, `iterfetch`, `serverfetch`); `for_update=True` for a locked read. | Rows are Toolbox `NamedList` rows; `fetch()` materializes them, `iterfetch()` reads them in chunks. |
+| Reads | `query()` with projections, filters, ordering, limit/offset, `distinct`, `group_by`, `having`, `count()`; the legacy fetch terminals (`fetchRecord()` for exactly one row, `fetchPkeys`, `fetchAsDict`, `fetchAsJson`, `fetchAsBag`, `fetchGrouped`, `cursor`, `servercursor`, `iterfetch`, `serverfetch`); `for_update=True` for a locked read. [Query composition](queries.md#compose-reads): `q.query(...)` selects from a query, and `+`, `\|`, `&`, `-` give `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`, also across tables. | Rows are Toolbox `NamedList` rows; `fetch()` materializes them, `iterfetch()` reads them in chunks. Composed queries are read-only; the tests verify them on PostgreSQL and SQLite only. |
 | Relations | To-one paths such as `@customer_id.name`; inverse paths declared with `relation_name` as LEFT JOIN; `@invoices.aggr(...)` for aggregates over related rows, also through a `virtualRelation`. | A to-many path cannot continue past the to-many step. |
 | Formulas | SQL formula columns, table formula methods, `formulaColumn_<x>()` dynamic columns, `select`/`exists` dictionaries, named `select_*`/`exists_*` subqueries, compositeColumn read as a value, `subQueryColumn` with `aggr=`, `#ENV` in `sql_formula`, `#BAG`/`#BAGCOLS` in the query columns. | Formulas are read-only. JSON/XML `subQueryColumn` modes and `aggr(to_xml(...))` need PostgreSQL; `aggr(to_json(...))` runs on both. |
 | Alias columns | `aliasColumn` through to-one paths, with inherited metadata, `originalColumn` and the declared `relation_path`. | Read-only: an alias key in a write mapping is skipped. |
@@ -23,6 +23,8 @@ step below on both databases.
 | Keys | A key left empty is generated: `max(key)+1` for integer keys, a 22-character UUID for text keys with size 22 or no size, or `newPkeyValue()` overridden by the table. | `max(key)+1` is not safe under concurrent inserts; use a `serial` column or your own generator. |
 | Transactions | Implicit start, explicit `db.commit()` / `db.rollback()`, one `SessionDb` per call with named sessions, `deferToCommit`, `deferAfterCommit`, `deferredRaise`. | No async API, no savepoints, no automatic retry. |
 | Row policies | Partition, draft and logical-deletion filters on reads; physical partition guards on writes. | Draft/logical-deletion exclusions remain read filters. |
+
+The [DuckDB adapter](duckdb.md) supports embedded reads and writes on existing schemas. It requires explicit DuckDB DDL and refuses row/table locking.
 
 ## What the write cycle refuses
 
@@ -47,11 +49,8 @@ Other operations a project may expect and that are missing or fail:
 
 Known defects with an open issue: logical deletion ignores the deletion
 timestamp in read filters ([#16](https://github.com/asqueel-org/asqueel/issues/16));
-a `%` in a physical name is not escaped for psycopg ([#19](https://github.com/asqueel-org/asqueel/issues/19));
 quoted logical names `$"..."` are not supported ([#20](https://github.com/asqueel-org/asqueel/issues/20));
-the write compiler does not check the adapter capabilities ([#21](https://github.com/asqueel-org/asqueel/issues/21));
 `pkey='a,b'` is accepted on schema-level tables, the form the database reader produces; package tables raise ([#23](https://github.com/asqueel-org/asqueel/issues/23));
-a record key named `__pkey__N` is overwritten without error ([#24](https://github.com/asqueel-org/asqueel/issues/24));
 a schema-tag model cannot set a table prefix ([#25](https://github.com/asqueel-org/asqueel/issues/25)).
 
 ## Write cycle boundaries

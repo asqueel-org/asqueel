@@ -382,7 +382,7 @@ reports every conflicting relation together.
 | onDelete | `str \| None` | `None` | semantic | Python action on delete of the target row: `raise`, `cascade`, `setnull`, `ignore`, optionally followed by `:message`. |
 | onUpdate | `str \| None` | `None` | semantic | Python action on update, same values. |
 | onDelete_sql | `str \| None` | `None` | physical | SQL action of the foreign key on delete: `cascade`, `restrict`, `no action`, `setnull`, `setdefault` (any case; `set null`/`set default` too), or the legacy abbreviations `C`, `R`, `N`, `SN`, `SD`. |
-| onUpdate_sql | `str \| None` | `None` | physical | SQL action of the foreign key on update, same values; `cascade` when absent. |
+| onUpdate_sql | `str \| None` | `None` | physical | SQL action of the foreign key on update, same values; when absent, the default of the backend adapter: `cascade`, no action on DuckDB. |
 | deferred | `bool` | `False` | physical | DEFERRABLE INITIALLY DEFERRED. True by default when `onDelete` or `onDelete_sql` is `setnull`. |
 | deferrable | `bool` | `False` | physical | make the foreign key DEFERRABLE. Without `initially_deferred` it is initially immediate. |
 | initially_deferred | `bool` | `False` | physical | start a deferrable foreign key deferred. |

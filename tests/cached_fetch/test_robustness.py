@@ -117,8 +117,11 @@ def test_two_concurrent_creates_of_one_key_both_succeed(db):
 
     def create():
         try:
-            with shared.session() as session:
+            session = shared.session()
+            try:
                 session.table('app.item').query(columns='$id').fetch(destinationName='w:same')
+            finally:
+                session.close()
         except Exception as error:
             errors.append(error)
 

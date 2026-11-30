@@ -39,8 +39,9 @@ Un errore del driver durante commit/rollback può lasciare un esito incerto:
 non ripetere automaticamente le scritture. La connessione viene scartata.
 `closeConnection()` fa rollback e chiude la connessione della sessione; la
 sessione resta utilizzabile e l'istruzione successiva apre una nuova
-connessione. `with db.session() as s:` apre la sessione principale della
-chiamata con un `currentEnv` nuovo e la chiude all'uscita. La conclusione durante hook o callback
+connessione. `db.session()` apre la sessione principale della chiamata con un
+`currentEnv` nuovo; `close()` la chiude. In una richiesta l'host apre la sessione
+alla prima lettura della property `db` e la chiude a fine chiamata. La conclusione durante hook o callback
 è protetta dai controlli di rientranza.
 
 ## Thread, ambiente e driver

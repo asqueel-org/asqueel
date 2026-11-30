@@ -254,7 +254,8 @@ see [standalone behaviors](hooks.md#standalone-table-behaviors).
 
 ### Application and SQL update actions
 
-`onUpdate_sql` defaults to `cascade`. The database applies that action during
+`onUpdate_sql` takes its default from the backend adapter: `cascade`, and no
+action on DuckDB, which has no foreign key actions. The database applies that action during
 UPDATE, before the application calls `updateRelated`: matching child rows may
 already have moved, so their application hooks need not run. When application
 propagation and child hooks are required, explicitly use `onUpdate='cascade'`,

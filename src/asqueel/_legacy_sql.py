@@ -32,7 +32,12 @@ def projection_columns(columns, quote_alias):
             alias = quote_alias(name)
             column = '%s AS %s' % (column, alias)
         else:
-            alias = quote_alias(' AS '.join(parts[1:]).strip())
+            written = ' AS '.join(parts[1:]).strip()
+            alias = quote_alias(written)
+            if re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', written) and written != written.lower():
+                # Quote a written alias with capitals, so every backend keeps its case.
+                # A lowercase alias is the same name quoted or not.
+                column = '%s AS %s' % (parts[0].strip(), alias)
         result[alias] = column
     return tuple(result.values())
 

@@ -6,6 +6,7 @@ Backend modules override what differs.
 """
 from __future__ import annotations
 
+from ..compiler import QueryCompiler
 from ..contracts import CompiledQuery, UnsupportedFeatureError
 from ..environment import environment_arguments
 from .._sql_parameters import parameter_matches, substitute_parameters
@@ -52,6 +53,11 @@ class SqlDbAdapter:
     dialect = ''
     binding = ''
     capabilities: frozenset[str] = frozenset()
+    #: ``onUpdate_sql`` of a relation that does not declare one, as legacy.
+    on_update_sql_default: str | None = 'cascade'
+
+    def read_compiler(self, model, db):
+        return QueryCompiler(model, self, _db=db)
 
     def __init__(self, dbroot, **options):
         self.dbroot = dbroot
@@ -159,6 +165,10 @@ class SqlDbAdapter:
         sql = sql.replace(chr(1), ':')
         return CompiledQuery(sql, params, dialect=self.dialect, binding=self.binding,
                              environment_keys=tuple(sorted(keys)), input_parameters=tuple(sorted(used)))
+
+    def parameter_name(self, name):
+        """Key of an Asqueel binding in the prepared driver parameter mapping."""
+        return name
 
     def prepareSqlText(self, sql, kwargs):
         """Legacy prepareSqlText: backend syntax and parameters; returns (sql, kwargs)."""

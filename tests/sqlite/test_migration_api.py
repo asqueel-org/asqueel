@@ -75,7 +75,8 @@ def test_a_change_sqlite_cannot_apply_is_refused_before_any_ddl(tmp_path):
         first.migrate()
     finally:
         first.closeConnection()
-    changed = AsqueelDb(recipe(path, name_dtype='L'))
+    # SQLite converts among T/A/C/I/L/R/N only: a date has no conversion.
+    changed = AsqueelDb(recipe(path, name_dtype='D'))
     try:
         plan = changed.migration_plan()
         assert plan['skipped']
@@ -153,7 +154,7 @@ def test_the_cli_refuses_a_skipped_change_and_names_it(tmp_path, capsys):
     assert main(['db', 'apply', '--config', str(recipe_file)]) == 0
     # A second file: rewriting the first one in the same second can reuse its cached bytecode.
     changed_file = tmp_path / 'changed.py'
-    changed_file.write_text(CONFIGURE.format(path=str(path), dtype='L'))
+    changed_file.write_text(CONFIGURE.format(path=str(path), dtype='D'))
     capsys.readouterr()
     assert main(['db', 'plan', '--config', str(changed_file)]) == 0
     assert "Warning: unsupported 'alter_column_type'" in capsys.readouterr().err
