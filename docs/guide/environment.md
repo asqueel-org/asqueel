@@ -77,9 +77,10 @@ and locale context are available to queries without requiring a web page.
 
 Defaults do not populate `currentEnv`. `tempEnv` restores overridden values,
 including after exceptions, using the scope rules above. Each `SessionDb` owns its
-values. Compiled environment bindings capture the effective date/locale and
-reject execution when those values change, including a default date crossing
-midnight. Explicit query parameters take precedence over environment values.
+values. Each execution reads the `:env_*` values again, `:env_workdate` and
+`:env_locale` included (see the compilation rules below). A value that changed
+after the compilation does not raise an error. Explicit query parameters take
+precedence over environment values.
 
 ## Bind explicit values or fall back to context
 
