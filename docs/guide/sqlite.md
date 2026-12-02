@@ -87,6 +87,14 @@ values do not carry PostgreSQL's decimal precision guarantees. Decimal
 parameters are passed as strings for SQLite affinity handling; dates and times
 as ISO strings.
 
+An `N` column has NUMERIC affinity on SQLite. SQLite stores a whole number in it
+as INTEGER and a value with a fraction as REAL. Arithmetic follows the stored
+type, so a division of two whole `N` values truncates: `60 / 100` gives `0`,
+where PostgreSQL gives `0.6`. A formula result has no declared type, so it comes
+back as `int` or `float`, not as `Decimal`. When a result must keep its
+fraction, write the cast in the formula, for example
+`CAST($quantity AS REAL) / @parent_id.quantity`.
+
 The migration adapter's limitations still apply, including unsupported foreign
 key DDL and table alterations. SQLite cannot enforce foreign keys across attached
 schemas. Logical relationships can still be used for queries; do not interpret
