@@ -18,6 +18,7 @@ from genro_bag import Bag
 
 from .bag_column import bag_column_xml
 from .common import split_names, sql_attribute_declared
+from ._sql_parameters import substitute_parameters
 from .contracts import UnsupportedFeatureError
 
 #: Physical types whose value the database assigns on insert.
@@ -233,6 +234,27 @@ class WriteCompiler:
         data[parameter] = data[name]
         return ':' + parameter
 
+    def _sql_value(self, sql_value, data):
+        """``sql_value`` with each binding of a record value moved to a parameter of its own.
+
+        PostgreSQL gives one type to each server-side parameter. A record value
+        bound both to its column and inside ``sql_value`` can get two types
+        (varchar and text) and fail with SQLSTATE 42P08. A separate parameter
+        with the same value prevents this. Bindings that are not record values,
+        such as ``env_*``, stay as they are. The newline ends a line comment
+        inside ``sql_value`` before the next token.
+        """
+        def replace(match):
+            name = match['parameter']
+            if name not in data:
+                return match[0]
+            parameter = '__sql_value_' + str(len(data))
+            while parameter in data:
+                parameter += '_'
+            data[parameter] = data[name]
+            return ':' + parameter
+        return substitute_parameters(sql_value, replace, self.adapter.dialect) + '\n'
+
     def _insert_sql(self, table, data):
         quote = self.adapter.adaptSqlName
         names, values = [], []
@@ -243,8 +265,7 @@ class WriteCompiler:
             sql_value = column.attributes.get('sql_value')
             if value is not None or sql_value is not None:
                 names.append(quote(column.sqlname))
-                # A newline ends a line comment inside sql_value before the next token.
-                values.append(f'{sql_value}\n' if sql_value else self._binding(key, data))
+                values.append(self._sql_value(sql_value, data) if sql_value else self._binding(key, data))
         target = self.sql_fullname(table)
         if names:
             return f'INSERT INTO {target}({",".join(names)}) VALUES ({",".join(values)})'
@@ -266,7 +287,7 @@ class WriteCompiler:
             if column is None:
                 continue
             sql_value = column.attributes.get('sql_value')
-            assignments.append(f'{quote(column.sqlname)}=' + (f'{sql_value}\n' if sql_value else self._binding(key, data)))
+            assignments.append(f'{quote(column.sqlname)}=' + (self._sql_value(sql_value, data) if sql_value else self._binding(key, data)))
         if not assignments:
             raise ValueError(f'{table.fullname}: UPDATE requires at least one column')
         keys = self.pkeys(table)
@@ -306,7 +327,7 @@ class WriteCompiler:
             if column is None:
                 continue
             sql_value = column.attributes.get('sql_value')
-            assignments.append(f'{quote(column.sqlname)}=' + (f'{sql_value}\n' if sql_value else self._binding(key, data)))
+            assignments.append(f'{quote(column.sqlname)}=' + (self._sql_value(sql_value, data) if sql_value else self._binding(key, data)))
         if not assignments:
             raise ValueError(f'{table.fullname}: UPDATE requires at least one column')
         where = self._selection_where(table, plan, data)

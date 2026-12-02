@@ -69,6 +69,17 @@ def test_insert_omits_none_and_emits_sql_value(db):
     assert params_of(compiled)['name'] == 'x'
 
 
+def test_sql_value_binds_record_values_to_parameters_of_its_own(db):
+    # asqueel#89: one parameter in two contexts can get two types on PostgreSQL.
+    item = model(db, 'sales.item')
+    for compiled in (writer(db).insert(item, {'id': 'a', 'name': 'x'}, {}),
+                     writer(db).update(item, {'id': 'a', 'name': 'x'}, {}, pkey='a')):
+        params = params_of(compiled)
+        copies = [key for key in params if key.startswith('__sql_value_')]
+        assert len(copies) == 1 and params[copies[0]] == 'x' and params['name'] == 'x'
+        assert copies[0] in compiled.sql and 'upper(' in compiled.sql
+
+
 def test_insert_returns_only_database_decided_columns(db):
     compiled = writer(db).insert(model(db, 'sales.item'), {'id': 'a', 'name': 'x'}, {})
     assert compiled.sql.endswith('RETURNING "state" AS "state","code" AS "code"')
