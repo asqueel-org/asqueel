@@ -157,11 +157,20 @@ physical-column list. For an aggregate that should include deleted rows, use
 
 ## Writes and policies
 
-Partition, draft and logical-deletion policies filter reads only.
-`insert` does not fill the partition column from the environment, and `update`
-and `delete` do not check that the row belongs to the current or allowed
-partition ([#15](https://github.com/asqueel-org/asqueel/issues/15) proposes it).
-Set the partition column in the record yourself.
+Draft and logical-deletion policies filter reads only. A table partition also
+applies to writes when the environment sets `current_<path>` or `allowed_<path>`:
+
+- `insert` fills a missing partition column with the current value. Without a
+  current value, it raises `ValueError` (`insert requires partition value <field>`).
+- `insert` and `update` raise `ValueError` (`value is outside the active partition`)
+  when the partition value is not the current value or not one of the allowed values.
+- `update` and `delete` check the stored row and add the partition condition to
+  their `WHERE` clause. A row of another partition raises the same `ValueError`.
+- `query(...).sql_update()` and `query(...).sql_delete()` add the partition
+  condition, so they do not change rows of another partition.
+
+Pass `ignore_partition=True` to a write to skip these checks. A write partition
+must use a physical column; otherwise the write raises `ValueError`.
 
 ## Logical deletion and restoration
 
