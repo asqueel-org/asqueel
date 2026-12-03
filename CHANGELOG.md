@@ -6,12 +6,20 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-03
+
 ### Added
 
 - `SqlQuery.union()`, `unionAll()`, `intersect()` and `except_()` give the set
   operations a name (#93). The operators `+`, `|`, `&` and `-` are their short
   form. A wrapper that forwards attributes by name can now forward the set
   operations.
+
+### Fixed
+
+- PostgreSQL rejected an insert or update when a `sql_value` used a varchar
+  record value in a concatenation (#89). The error was SQLSTATE 42P08. Each use
+  of a record value inside `sql_value` now has a parameter of its own.
 
 ## [0.10.0] — 2026-11-30
 
