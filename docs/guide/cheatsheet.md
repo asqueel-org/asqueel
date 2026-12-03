@@ -21,7 +21,7 @@ exist. Calls below are alternatives, not one script to execute in sequence.
 | Read keys, dicts, groups | `query.fetchPkeys()`, `fetchAsDict()`, `fetchGrouped()`, `fetchAsBag()`, `fetchAsJson()` | Executes; legacy fetch terminals. |
 | Read in chunks | `query.iterfetch(arraysize=30)` | Executes on a server-side cursor; yields lists of rows. |
 | Select from a query | `query.query(columns='$total', where=...)` | Lazy; the outer query reads the output names of the inner one. |
-| Combine queries | `a + b`, `a \| b`, `a & b`, `a - b` | Lazy; `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`; read-only. |
+| Combine queries | `a.union(b)`, `a.unionAll(b)`, `a.intersect(b)`, `a.except_(b)`; short form `a + b`, `a \| b`, `a & b`, `a - b` | Lazy; `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`; read-only. |
 
 ## Query options
 

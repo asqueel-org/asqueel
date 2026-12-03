@@ -1,5 +1,12 @@
 # Asqueel moderno — dossier di analisi e progettazione
 
+**Decisioni 29 ottobre 2026 — computedColumn e hook della fetch:**
+[Rapporto 113](113-computed-columns-fetch-hook.md). Contratto concordato per
+dipendenze, alias, metodi, limiti SQL, cached fetch e hook sui risultati.
+Documento di progettazione: funzionalità da implementare; dettagli dell'API
+dell'hook ancora da definire. Nessuna compatibilità `pyColumn` nel nuovo core;
+l'eventuale traduzione resta a un adapter Genropy.
+
 **16 ottobre 2026 — percorso unico delle letture nel worktree dedicato:**
 [Rapporto 98](98-single-read-path.md). Gli ingressi operativi usano DbModel e
 QueryCompiler gerarchico; eliminati il vecchio compilatore, QueryPlan/Fragment e
