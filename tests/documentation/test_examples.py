@@ -44,7 +44,7 @@ def test_downloadable_tutorial(dialect):
 def test_application_query_guide_against_tutorial_data():
     tutorial = runpy.run_path(str(GUIDE / '_examples' / 'shop_tutorial.py'))
     schema = 'genro_doc_queries_' + uuid4().hex
-    db = tutorial['open_shop'](postgres_dsn(), schema).session()
+    db = tutorial['open_shop'](postgres_dsn(), schema).open()
     try:
         tutorial['create_tables'](db)
         try:
@@ -76,7 +76,7 @@ def test_quickstart_as_published(monkeypatch):
 def test_application_environment_examples():
     tutorial = runpy.run_path(str(GUIDE / '_examples' / 'shop_tutorial.py'))
     schema = 'genro_doc_env_' + uuid4().hex
-    db = tutorial['open_shop'](postgres_dsn(), schema).session()
+    db = tutorial['open_shop'](postgres_dsn(), schema).open()
     try:
         tutorial['create_tables'](db)
         try:

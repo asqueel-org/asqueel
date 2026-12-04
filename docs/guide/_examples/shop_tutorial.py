@@ -188,23 +188,25 @@ def run_flow(db):
 def run(dsn=None):
     if dsn is None:
         with TemporaryDirectory() as folder:
-            db = open_sqlite_shop(Path(folder) / "shop.db").session()
+            db = open_sqlite_shop(Path(folder) / "shop.db")
             try:
-                return run_flow(db)
+                with db.open() as mydb:
+                    return run_flow(mydb)
             finally:
-                db.shared.close()
+                db.close()
     schema = "genro_tutorial_" + uuid4().hex
-    db = open_shop(dsn, schema).session()
+    db = open_shop(dsn, schema)
     try:
-        try:
-            return run_flow(db)
-        finally:
-            db.rollback()
-            # schema is generated above from uuid4().hex, never supplied by a user.
-            db.execute(CompiledQuery(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-            db.commit()
+        with db.open() as mydb:
+            try:
+                return run_flow(mydb)
+            finally:
+                mydb.rollback()
+                # schema is generated above from uuid4().hex, never supplied by a user.
+                mydb.execute(CompiledQuery(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+                mydb.commit()
     finally:
-        db.shared.close()
+        db.close()
 
 
 if __name__ == "__main__":

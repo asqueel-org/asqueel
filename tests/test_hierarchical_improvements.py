@@ -74,7 +74,7 @@ def test_concurrent_inserts_under_one_parent_get_distinct_positions():
         source = SqlDatabaseConfig()
         root = source.source.db('options', implementation='postgres', conninfo=postgres_dsn())
         ranked_category(root.packages().package('app', sqlschema=schema, sqlprefix=False))
-        return AsqueelDb(source).session()
+        return AsqueelDb(source).open()
 
     first, second = open_db(), open_db()
     try:

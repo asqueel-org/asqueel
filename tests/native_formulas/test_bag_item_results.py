@@ -24,7 +24,7 @@ def db():
     root.packages().package('app', sqlschema=schema)
     root.connection('main', dsn=postgres_dsn())
     shared = AsqueelDb(config)
-    database = shared.session()
+    database = shared.open()
     try:
         quote = database.adapter.adaptSqlName
         target = quote(schema) + '.app_item'

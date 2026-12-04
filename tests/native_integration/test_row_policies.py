@@ -41,7 +41,7 @@ def policy_database():
                 columns.column(name, dtype=dtype)
             shared = AsqueelDb(builder)
             try:
-                yield shared.session()
+                yield shared.open()
             finally:
                 shared.close()
         finally:

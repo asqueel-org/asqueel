@@ -23,7 +23,7 @@ def test_explicit_pipeline(native_database):
     writer = WriteCompiler(adapter)
 
     def scenario():
-        db = empty_database(implementation='postgres', connect_kwargs=params).session()
+        db = empty_database(implementation='postgres', connect_kwargs=params).open()
         try:
             db.execute(writer.insert(model.table('crm.customer'), {'id': 1, 'name': "L'impresa 50%"},
                                      db.environment_snapshot()))

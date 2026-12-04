@@ -71,7 +71,7 @@ def test_custom_type_method_supplies_the_column_attributes(tmp_path):
 
 
 def test_the_table_class_is_the_runtime_table(tmp_path):
-    db = database(tmp_path, customer=CUSTOMER).session()
+    db = database(tmp_path, customer=CUSTOMER).open()
     try:
         db.migrate()
         record = db.table('sales.customer').insert({'name': 'ada'})

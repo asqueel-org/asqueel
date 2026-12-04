@@ -101,12 +101,14 @@ def test_the_shared_database_refuses_the_cached_fetch(db):
 
 
 def test_an_open_session_of_the_reserved_name_raises(db):
-    reserved = db.session('_asql_cached_fetch')
+    # A channel of the reserved name, opened on the call of db as tempEnv(connectionName=...) opens it.
+    with db._as_current():
+        reserved = db.shared._session('_asql_cached_fetch', target=db._target)
     try:
         with pytest.raises(TransactionStateError, match='reserved'):
             db.table('app.item').query(columns='$id').fetch(destinationName='u:x')
     finally:
-        reserved.close()
+        reserved._close(warn=True)
 
 
 def test_two_concurrent_creates_of_one_key_both_succeed(db):
@@ -117,7 +119,7 @@ def test_two_concurrent_creates_of_one_key_both_succeed(db):
 
     def create():
         try:
-            session = shared.session()
+            session = shared.open()
             try:
                 session.table('app.item').query(columns='$id').fetch(destinationName='w:same')
             finally:

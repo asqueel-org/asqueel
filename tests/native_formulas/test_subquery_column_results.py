@@ -28,7 +28,7 @@ def db(request, tmp_path_factory):
             else {'database': str(tmp_path_factory.mktemp('sq_columns') / 'test.db')}
         ),
     )
-    db = AsqueelDb(config, environment={'current_owner': 99}).session()
+    db = AsqueelDb(config, environment={'current_owner': 99}).open()
     try:
         quote = db.adapter.adaptSqlName
         try:

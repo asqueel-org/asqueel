@@ -108,11 +108,6 @@ class SqlCursor:
             yield row
 
 
-def session(db, **env: Any):
-    """Deprecated alias of ``db.session(**env)``, kept for one release."""
-    return db.session(**env)
-
-
 def connection_settings(config, connection_name='main'):
     """Read standard config attributes, resolving EnvResolver via ConfigHandler."""
     prefix = 'connection'

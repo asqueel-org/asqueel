@@ -35,7 +35,7 @@ its folder is created. Two databases in the same folder share the files of the
 schemas with the same name: give each database its own folder,
 and do not name a main file after one of its schemas. Physical
 schema overrides are honored. Attached schema names currently require simple
-identifiers; `temp` is reserved. `:memory:` is supported for isolated tests, used by one session at a
+identifiers; `temp` is reserved. `:memory:` is supported for isolated tests, used by one `ContextDb` at a
 time; see [SQLite `:memory:`](transactions.md#sqlite-memory).
 
 ```console

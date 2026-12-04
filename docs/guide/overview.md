@@ -117,8 +117,9 @@ except Exception:
     raise
 ```
 
-Each call works on its own `SessionDb` (`db.session()`), and a named session of
-the call has its own connection and transaction. Environment values also provide context
+Each call works on its own `ContextDb`: `self.db` in a request, or
+`db.open()` in a script. A channel of the call, selected with
+`tempEnv(connectionName=...)`, has its own connection and transaction. Environment values also provide context
 for queries and policies, such as the current business date or organization.
 Partition scope, draft visibility and logical deletion are model concerns;
 database constraints and application authorization retain their own roles.

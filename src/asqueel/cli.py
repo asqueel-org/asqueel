@@ -88,7 +88,7 @@ def run(options):
         raise CliError('Choose either a target or --config')
     source = options.config or options.target or '.'
     shared = AsqueelDb(source)
-    db = shared.session()
+    db = shared.open()
     try:
         if options.command == 'check':
             # Read through the handler to validate resolvers without database I/O.

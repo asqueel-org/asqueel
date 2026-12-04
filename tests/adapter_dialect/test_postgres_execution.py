@@ -17,7 +17,7 @@ def test_manual_assignment_line_comment_cannot_remove_update_guard():
     table = pkg.table(name, pkey='id')
     table.column('id', dtype='I')
     table.column('value', dtype='I', sql_value='99 -- trailing comment')
-    db = AsqueelDb(source).session()
+    db = AsqueelDb(source).open()
     try:
         db.execute(f'CREATE TEMP TABLE "{name}" (id integer PRIMARY KEY, value integer)')
         db.execute(f'INSERT INTO "{name}" VALUES (1, 10)')

@@ -59,7 +59,7 @@ def test_incompatible_statement_is_rejected_before_connection(field, value, monk
     monkeypatch.setattr(PostgresAdapter, 'connect', connect)
 
     def scenario():
-        db = empty_database(implementation='postgres').session()
+        db = empty_database(implementation='postgres').open()
         try:
             query = CompiledQuery('SELECT 1', **{field: value})
             with pytest.raises(ValueError):

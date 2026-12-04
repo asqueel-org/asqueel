@@ -80,7 +80,7 @@ def formula_database(request):
                     columns.column('invoice_id', dtype='I').relation('app.invoice.id', foreign_key=True)
                     receipt.virtual_columns().aliasColumn('invoice_total', relation_path='@invoice_id.total')
 
-            db = AsqueelDb(Recipe).session()
+            db = AsqueelDb(Recipe).open()
             try:
                 yield db
             finally:

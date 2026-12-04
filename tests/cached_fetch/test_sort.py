@@ -80,7 +80,7 @@ def test_sorting_leaves_the_result_table_unchanged(db):
 
 def test_a_sort_is_seen_by_another_process(db):
     db.table('app.item').cached('u:s').sort('grp, value desc')
-    other = AsqueelDb(db.shared.config.builder).session()
+    other = AsqueelDb(db.shared.config.builder).open()
     try:
         assert page_ids(other.table('app.item').cached('u:s'), 0, ROWS) == expected_order(db, '$grp, $value desc')
     finally:

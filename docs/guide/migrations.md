@@ -19,14 +19,15 @@ and PostgreSQL, with two methods:
 ```python
 from asqueel import AsqueelDb, MigrationError
 
-db = AsqueelDb(ChatArchive).session()
+db = AsqueelDb(ChatArchive)
 
-plan = db.migration_plan()       # compares the model with the live database; changes nothing
-print(plan['sql'])               # the DDL that migrate() would run
-print(plan['warnings'])          # backend warnings, including skipped changes
-print(plan['skipped'])           # changes the backend cannot apply
+with db.open() as mydb:
+    plan = mydb.migration_plan()   # compares the model with the live database; changes nothing
+    print(plan['sql'])             # the DDL that migrate() would run
+    print(plan['warnings'])        # backend warnings, including skipped changes
+    print(plan['skipped'])         # changes the backend cannot apply
 
-db.migrate()                     # applies the plan and returns the result
+    mydb.migrate()                 # applies the plan and returns the result
 ```
 
 The plan is the dict of `asqueel_migration.plan_migration()`; the result of
@@ -63,7 +64,7 @@ Three more options take the same keywords on both methods:
   has a warning for it.
 
 ```python
-result = db.migrate(backup=True)
+result = mydb.migrate(backup=True)
 for warning in result['warnings']:
     print(warning)   # app.event.happened: 1 value(s) not converted, kept in backup column happened_bck
 ```
@@ -108,14 +109,15 @@ product = root.packages().package("shop", sqlschema="shop").table("product", pke
 product.column("code", size=":10")
 product.column("name", size=":60")
 
-db = AsqueelDb(model).session()
-print(db.migrate()['sql'])
-products = db.table("shop.product")
+db = AsqueelDb(model)
+mydb = db.open()
+print(mydb.migrate()['sql'])
+products = mydb.table("shop.product")
 products.insert({"code": "TEA", "name": "Tea"})
-db.commit()
+mydb.commit()
 products.query(columns="$code, $name").fetch()
 products.update({"name": "Green tea"}, pkey="TEA")
-db.commit()
+mydb.commit()
 ```
 
 The builder and the running model are separate snapshots. Add columns to the
@@ -124,14 +126,14 @@ builder, explicitly reload the model, then migrate the same database:
 ```python
 product.column("category", size=":30")
 product.column("stock", dtype="I")
-db.reloadModel(model)
-print(db.migrate()['sql'])
+mydb.reloadModel(model)
+print(mydb.migrate()['sql'])
 
-products = db.table("shop.product")  # Fresh handle for the new model.
+products = mydb.table("shop.product")  # Fresh handle for the new model.
 products.update({"category": "Drinks", "stock": 8}, pkey="TEA")
-db.commit()
+mydb.commit()
 products.query(columns="$name, $stock").fetch()
-db.commit()
+mydb.commit()
 ```
 
 Even the CSV can be held in memory for a short demonstration:
@@ -144,7 +146,7 @@ data = StringIO("code,name,category,stock\nCOF,Coffee,Drinks,24\nMUG,Mug,Kitchen
 for row in csv.DictReader(data):
     row["stock"] = int(row["stock"])
     products.insert(row)
-db.commit()
+mydb.commit()
 products.query(
     columns="$name, $stock",
     where="$category = :category", category="Drinks",
@@ -152,18 +154,19 @@ products.query(
 ).fetch()
 # [[name=Coffee,stock=24], [name=Green tea,stock=8]]
 
+mydb.close()
 db.close()  # Discards this in-memory database.
 ```
 
-The in-memory path opens the session's connection and never closes it during
-planning, applying or verifying a migration. Attached SQL schemas are also in
-memory. There are no database files to persist between processes: exiting
-Python, closing the session or its connection, or constructing a different
-`AsqueelDb` creates a different database. See
+The in-memory path keeps one connection open during the plan, the apply and
+the check of a migration. Attached SQL schemas are also in memory. There are
+no database files that persist between processes. The end of a `ContextDb`
+keeps the data. `AsqueelDb.close()`, the exit from Python or a different
+`AsqueelDb` gives a different database. See
 [SQLite `:memory:`](transactions.md#sqlite-memory).
 
 `reloadModel(source, parents=None)` is for a SQLite `:memory:` database used by its
-only open session. It validates the replacement
+only open `ContextDb`. It validates the replacement
 before swapping models, keeps the connection, and refuses changes to connection
 settings or SQL schemas. It changes the model only; `migrate()` applies the DDL.
 Obtain fresh table and query handles after reloading: old handles are invalid.
@@ -175,7 +178,7 @@ table, so the migration creates the column and its index without the
 constraint. The relation works in queries (`@category_code.name`) because
 joins come from the model.
 
-Both in-memory migration methods and model reload require an idle session.
+Both in-memory migration methods and model reload require an idle `ContextDb`.
 Commit or roll back pending work first, including after reads, and finish any
 deferred callbacks. They refuse unfinished work rather than committing or
 discarding it. A failed DDL transaction is rolled back without closing the
@@ -197,10 +200,8 @@ from asqueel import AsqueelDb
 from examples.test_invoice_pg import source
 
 db = AsqueelDb(source())
-try:
-    migration_data = db.config.builder.render(mode='migration')
-finally:
-    db.closeConnection()
+migration_data = db.config.builder.render(mode='migration')
+db.close()
 ```
 
 This example requires the repository checkout. To write the JSON artifacts,

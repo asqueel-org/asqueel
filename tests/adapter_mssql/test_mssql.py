@@ -40,7 +40,7 @@ def prepare(sql, params=None):
 
 
 def test_implementation_name_loads_the_adapter():
-    db = empty_database(implementation='mssql').session()
+    db = empty_database(implementation='mssql').open()
     try:
         assert db.implementation == 'mssql'
         assert type(db.adapter) is MssqlAdapter

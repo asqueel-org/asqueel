@@ -1,10 +1,10 @@
 # Work with a current environment
 
 An environment is a scoped mapping of application context: current organization,
-request language or a value used by several query predicates. `AsqueelDb`
-owns the environment; its compiler and its named connections read it.
-Changing `connectionName` selects a separate connection lazily; other context
-changes do not select a different database. Store selection and tenant routing
+request language or a value used by several query predicates. Each
+`ContextDb` owns its environment. Its compiler and its channels read it.
+`connectionName` selects a channel, which opens at its first use. Other
+context changes do not select a different database. Store selection and tenant routing
 are separate application/database concerns.
 
 ## Set context for an operation
@@ -26,25 +26,24 @@ was constructed before entering the scope, but compiles inside it at `.fetch()`.
 `currentEnv` exposes the live mutable mapping; `db.environment_snapshot()`
 returns a detached copy.
 
-For defaults, supply a mapping when building your database:
+For defaults, supply a mapping when you build the `AsqueelDb`. Each new
+`ContextDb` starts from these defaults. This example is a separate script:
 
 ```python
 from asqueel import AsqueelDb
 
 # Shop is the application recipe from the tutorial.
-configured_db = AsqueelDb(Shop, environment={"language": "en"})
-try:
-    assert configured_db.currentEnv["language"] == "en"
-    with configured_db.tempEnv(language="it", organization=10):
-        assert configured_db.currentEnv["language"] == "it"
-        with configured_db.tempEnv(organization=20):
-            assert configured_db.currentEnv["organization"] == 20
-        assert configured_db.currentEnv["organization"] == 10
-    assert configured_db.currentEnv["language"] == "en"
-    assert "organization" not in configured_db.currentEnv
-finally:
-    configured_db.closeConnection()
-
+db = AsqueelDb(Shop, environment={"language": "en"})
+with db.open() as mydb:
+    assert mydb.currentEnv["language"] == "en"
+    with mydb.tempEnv(language="it", organization=10):
+        assert mydb.currentEnv["language"] == "it"
+        with mydb.tempEnv(organization=20):
+            assert mydb.currentEnv["organization"] == 20
+        assert mydb.currentEnv["organization"] == 10
+    assert mydb.currentEnv["language"] == "en"
+    assert "organization" not in mydb.currentEnv
+db.close()
 ```
 
 Application scopes follow legacy `tempEnv`: keys that existed on entry are
@@ -76,7 +75,7 @@ Localization services belong to the application-linked layer; business-date
 and locale context are available to queries without requiring a web page.
 
 Defaults do not populate `currentEnv`. `tempEnv` restores overridden values,
-including after exceptions, using the scope rules above. Each `SessionDb` owns its
+also after exceptions, with the scope rules above. Each `ContextDb` owns its
 values. Each execution reads the `:env_*` values again, `:env_workdate` and
 `:env_locale` included (see the compilation rules below). A value that changed
 after the compilation does not raise an error. Explicit query parameters take
@@ -114,8 +113,8 @@ mapping. The snapshot also resolves the workdate/locale defaults for
 compilation. Snapshot nested values are copied.
 
 Custom values used in snapshots must support `deepcopy`. The mutable application
-mapping and its temporary scopes belong to one `SessionDb`. Each session gets
-its own mapping; do not pass that mutable mapping to another session.
+mapping and its temporary scopes belong to one `ContextDb`. Each `ContextDb`
+gets its own mapping. Do not pass that mutable mapping to another `ContextDb`.
 
 ## Reuse a query in another environment
 
@@ -164,47 +163,41 @@ except Exception:
 
 Both operations share one transaction. Their partition columns are filled using
 their respective current organization. Switching context does not switch databases.
-The model graph is shared; mutable application environments and named connections
-belong to each `SessionDb`.
+The model graph is shared. Mutable application environments and channels
+belong to each `ContextDb`.
 
 ## Compile without a database
 
 `QueryCompiler(model, adapter, environment={...})` compiles against a plain
-mapping of defaults. Execution needs a `SessionDb`: its compiler reads the
-session's own `currentEnv`.
+mapping of defaults. Execution needs a `ContextDb`: its compiler reads the
+`currentEnv` of that `ContextDb`.
 
 ## Application-owned request boundary
 
-A web request, network handler or job instance can expose a `db` property which
-returns the main `SessionDb` of the call, opened on first access with the
-request's values:
+A host mixes in `AsqueelDbMixin` to give the `ContextDb` of each call. In a
+page, a request or a routing class, `self.db` is that `ContextDb`:
 
 ```python
-class Request:
-    def __init__(self, shared_db, user, workdate, locale):
-        self.shared_db = shared_db
-        self.values = dict(user=user, workdate=workdate, locale=locale)
-        self._db = None
-
-    @property
-    def db(self):
-        if self._db is None:
-            self._db = self.shared_db.session(**self.values)
-        return self._db
-
-    def cleanup(self):
-        if self._db is not None:
-            self._db.close()
+def save(self, name):
+    db = self.db
+    with db.tempEnv(organization=10):
+        db.table("app.document").insert({"id": 102, "title": name})
+    db.commit()
 ```
 
-The request dispatcher must call cleanup on success and failure. Business code
-commits explicitly; cleanup rolls back pending work and closes the session's
-connection. It does not undo a successful commit. Preserve the original
-application exception if cleanup also fails. Repeated `request.db` access
-returns the same session. A session opened by
-`tempEnv(connectionName=...)` closes with the session that opened it.
+- The first read of `self.db` in a call opens the `ContextDb`, with a new
+  `currentEnv` from the defaults. Later reads in the same call give the same
+  object.
+- Business code commits explicitly.
+- At the end of the call the host ends the `ContextDb`. It rolls back the work
+  that is not committed, with a warning. It does not undo a commit.
+- A channel of `tempEnv(connectionName=...)` ends with the `ContextDb` that
+  opened it.
+- Code in the call cannot end the `ContextDb`: it has no `close()`, no
+  `abort()` and no `with`.
 
-This is an application pattern; `AsqueelDbMixin` implements it for hosts. See
+A dispatcher that is not a host calls `db.open()` for each request and ends
+the object with `close()` or `abort()`. See
 [sessions](transactions.md#sessions).
 `clearCurrentEnv()` alone does not roll back work; it drops the pending
 deferred callbacks, which live in `currentEnv`.

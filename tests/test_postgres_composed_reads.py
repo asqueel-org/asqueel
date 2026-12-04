@@ -25,7 +25,7 @@ def sales():
     sale.column('label', dtype='T')
     sale.column('amount', dtype='I')
     owner = AsqueelDb(config)
-    db = owner.session()
+    db = owner.open()
     try:
         db.execute('CREATE TEMP TABLE customer(id integer PRIMARY KEY, name text)').close()
         db.execute('CREATE TEMP TABLE sale(id integer PRIMARY KEY, customer_id integer, label text, amount integer)').close()

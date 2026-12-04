@@ -1,6 +1,6 @@
 # SQL Server
 
-SQL Server uses the same `AsqueelDb`, `SessionDb`, table commands and
+SQL Server uses the same `AsqueelDb`, `ContextDb`, table commands and
 migrations as SQLite and PostgreSQL, with the limits listed below. Its tests
 need a SQL Server and run on demand, not in the automatic test run.
 

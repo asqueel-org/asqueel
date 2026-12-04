@@ -24,7 +24,7 @@ def test_locale_fallback_without_validation(monkeypatch, configured, system, exp
         monkeypatch.delenv('GNR_LOCALE', raising=False)
     else:
         monkeypatch.setenv('GNR_LOCALE', configured)
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     try:
         assert db.locale == expected
         assert db.currentEnv == {}  # Reading defaults does not populate the live mapping.
@@ -49,7 +49,7 @@ def test_workdate_defaults_are_dynamic_and_values_are_not_coerced(monkeypatch):
             return cls.today_value
 
     monkeypatch.setattr(datetime, 'date', Clock)
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     try:
         assert db.workdate == date(2026, 9, 30)
         query = db.table('app.item').query(columns=':env_workdate AS day').compiled
@@ -68,7 +68,7 @@ def test_workdate_defaults_are_dynamic_and_values_are_not_coerced(monkeypatch):
 
 
 def test_nested_scopes_restore_context_after_error_and_reused_query_reads_the_outer_scope():
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     db.workdate, db.locale = date(2024, 1, 1), 'outer'
     try:
         with pytest.raises(RuntimeError, match='cancel'):
@@ -96,12 +96,12 @@ def test_nested_scopes_restore_context_after_error_and_reused_query_reads_the_ou
 
 def test_dates_and_locales_are_isolated_between_live_calls():
     shared = AsqueelDb(Recipe)
-    db = shared.session()
+    db = shared.open()
     db.workdate, db.locale = date(2024, 1, 1), 'main'
     barrier = Barrier(2)
 
     def worker(day, language):
-        session = shared.session()
+        session = shared.open()
         try:
             assert session is not db
             assert session.currentEnv == {}
@@ -133,7 +133,7 @@ def test_context_binding_on_real_database(backend):
             else:
                 root.db(implementation='postgres', conninfo=postgres_dsn())
 
-    db = AsqueelDb(Configuration).session()
+    db = AsqueelDb(Configuration).open()
     try:
         with db.tempEnv(workdate=date(2024, 6, 1), locale="custom'locale"):
             row = db.execute('SELECT :env_workdate AS day, :env_locale AS lang').fetchall()[0]

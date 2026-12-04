@@ -67,7 +67,7 @@ def alias_database(tmp_path):
                     virtual.formulaColumn('loud_name', sql_formula='upper($name)', dtype='T')
                     virtual.aliasColumn('country_name', relation_path='@country_id.name')
 
-            db = AsqueelDb(Recipe).session()
+            db = AsqueelDb(Recipe).open()
             try:
                 yield db
             finally:

@@ -17,7 +17,8 @@ def test_simultaneous_calls_isolate_names_environment_hooks_and_completion():
     def worker(name, fail):
         connections = []
         for connection_name in (None, 'other'):
-            db = shared.session(connection_name, user=name)
+            # The call mechanism of the hosts: each Context is a call of its own.
+            db = shared._session(connection_name, user=name)
             sessions.append(db)
             try:
                 db.currentEnv['options'].append(name)
@@ -38,7 +39,7 @@ def test_simultaneous_calls_isolate_names_environment_hooks_and_completion():
                 else:
                     db.commit()
             finally:
-                db.close()
+                db._close(warn=True)
         return connections
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -58,24 +59,24 @@ def test_simultaneous_calls_isolate_names_environment_hooks_and_completion():
 
 
 def test_named_session_changes_selection_without_completion():
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     driver = db.adapter
     assert not hasattr(db, 'transaction')
     assert not hasattr(db, 'connection')
     db.execute(CompiledQuery('main'))
-    other = db.session('other')
-    other.execute(CompiledQuery('other'))
+    with db.tempEnv(connectionName='other'):
+        db.execute(CompiledQuery('other'))
     assert driver.persisted == []
     db.commit()
     assert driver.persisted == ['main']
-    assert other.adapter.persisted == []
-    other.rollback()
-    other.close()
-    db.closeConnection()
+    with db.tempEnv(connectionName='other'):
+        db.rollback()
+    assert driver.persisted == ['main']
+    db.close()
 
 
 def test_internal_connection_is_usable_from_another_thread_of_the_call():
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     driver = db.adapter
     db.execute(CompiledQuery('pending'))
     state = db._connection_state
@@ -88,7 +89,7 @@ def test_internal_connection_is_usable_from_another_thread_of_the_call():
 
 
 def test_explicit_commit_preserves_deferred_hook_and_pending_work():
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     driver = db.adapter
     db.execute(CompiledQuery('before'))
     db.deferToCommit(lambda: db.execute(CompiledQuery('hook')))
@@ -104,7 +105,7 @@ def test_new_call_does_not_inherit_environment():
     shared = AsqueelDb(Recipe)
 
     def call():
-        db = shared.session()
+        db = shared.open()
         assert db.currentEnv == {}
         db.updateEnv(user='previous')
         db.close()

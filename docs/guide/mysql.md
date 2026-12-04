@@ -1,6 +1,6 @@
 # MySQL
 
-MySQL uses the same `AsqueelDb`, `SessionDb`, table commands and migrations as
+MySQL uses the same `AsqueelDb`, `ContextDb`, table commands and migrations as
 SQLite and PostgreSQL, with the limits listed below. Its tests need a MySQL
 server and run on demand, not in the automatic test run.
 

@@ -6,6 +6,29 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.2] — 2026-12-04
+
+### Fixed
+
+- Breaking: the database of a call has a new API (#103). In 0.10.0 a script had
+  no block form, and code inside a request could close the database of the
+  request. Change your code as follows:
+  - Replace `SessionDb` with `ContextDb`.
+  - In a script, replace `db.session()` with `mydb = db.open()`. Call
+    `mydb.commit()`, then `mydb.close()`. You can also write
+    `with db.open() as mydb:`.
+  - Replace `db.session('log')` with a `with db.tempEnv(connectionName='log'):`
+    block.
+  - Remove the calls to the function `asqueel.session(db)`.
+- `close()` on a `ContextDb` from `open()` raises `TransactionStateError` when
+  work is not committed. Call `commit()` first, or `abort()`. `abort()` rolls
+  back the work and ends the object. A `with` block calls `close()` on a normal
+  exit and `abort()` on an exception.
+- The `ContextDb` that a host gives (`self.db`, `get_db(...)`) has no `close()`,
+  no `abort()` and no `with`. The host ends it at the end of the call, with a
+  rollback of the work not committed and a warning.
+- `get_db()` without a name gives the same object as `db`.
+
 ## [0.10.1] — 2026-12-03
 
 ### Added

@@ -43,7 +43,7 @@ def policy_database():
                                         ('deleted_at', 'DHZ'), ('label', 'T')]:
                         columns.column(name, dtype=dtype)
 
-            db = AsqueelDb(Recipe).session()
+            db = AsqueelDb(Recipe).open()
             try:
                 yield db, observer, schema
             finally:

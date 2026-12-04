@@ -15,7 +15,7 @@ IMPLEMENTATIONS = ['sqlite', pytest.param('postgres', marks=pytest.mark.postgres
 
 @contextmanager
 def migrated_db(implementation, tmp_path, declare=None, path=None, declare_db=None):
-    """A SessionDb on an AsqueelDb whose package ``app`` is filled by ``declare(package)`` and migrated.
+    """A ContextDb on an AsqueelDb whose package ``app`` is filled by ``declare(package)`` and migrated.
 
     ``path`` is the package folder whose ``model/<table>.py`` declare tables with their ``Table`` class.
     ``declare_db(db)`` declares on the root ``db`` node; on PostgreSQL it gets a database of its own,
@@ -44,7 +44,7 @@ def migrated_db(implementation, tmp_path, declare=None, path=None, declare_db=No
         'app', sqlschema=sqlschema, sqlprefix=False, **({} if path is None else {'path': path}))
     if declare is not None:
         declare(package)
-    db = AsqueelDb(source).session()
+    db = AsqueelDb(source).open()
     try:
         db.migrate()
         db.commit()

@@ -1,5 +1,11 @@
 # Asqueel moderno — dossier di analisi e progettazione
 
+**Decisioni 2 dicembre 2026 — ContextDb, open/close/abort:**
+[Rapporto 114](114-session-open-close.md). `SessionDb` diventa `ContextDb`;
+`open()` dà un nuovo ContextDb che termina con `close()` o `abort()`; il
+ContextDb dell'host non ha né `close()` né `with`; canali e store solo con
+`tempEnv`. Implementato.
+
 **Decisioni 29 ottobre 2026 — computedColumn e hook della fetch:**
 [Rapporto 113](113-computed-columns-fetch-hook.md). Contratto concordato per
 dipendenze, alias, metodi, limiti SQL, cached fetch e hook sui risultati.

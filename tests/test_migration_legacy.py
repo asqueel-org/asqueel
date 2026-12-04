@@ -186,7 +186,7 @@ def _rows(db, statement):
 
 
 def test_foreign_keys_false_migrates_without_constraints_and_keeps_the_relation_index(tmp_path):
-    db = AsqueelDb(_sqlite_recipe(tmp_path / 'sample.db')).session()
+    db = AsqueelDb(_sqlite_recipe(tmp_path / 'sample.db')).open()
     try:
         plan = db.migration_plan(foreignKeys=False)
         assert 'REFERENCES' not in plan['sql']
@@ -205,7 +205,7 @@ def test_foreign_keys_false_migrates_without_constraints_and_keeps_the_relation_
 
 
 def test_foreign_keys_default_creates_the_constraint(tmp_path):
-    db = AsqueelDb(_sqlite_recipe(tmp_path / 'sample.db')).session()
+    db = AsqueelDb(_sqlite_recipe(tmp_path / 'sample.db')).open()
     try:
         db.migrate()
         assert [row[2] for row in _rows(db, "PRAGMA app.foreign_key_list('invoice')")] == ['customer']
@@ -259,7 +259,7 @@ def pg_schema():
 
 
 def _filled(dsn, schema, values):
-    runtime = AsqueelDb(_pg_recipe(dsn, schema, 'T')).session()
+    runtime = AsqueelDb(_pg_recipe(dsn, schema, 'T')).open()
     try:
         runtime.migrate()
         for index, value in enumerate(values, 1):

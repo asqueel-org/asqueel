@@ -1,8 +1,8 @@
-"""Connection lifecycle: session(db) as alias of db.session(), close/with only on a SessionDb, no acquire/outcome, deferred calls in currentEnv (Macro 6, Phase 1)."""
+"""Connection lifecycle: open() with close(), abort() and the with, no acquire/outcome, deferred calls in currentEnv (Macro 6, Phase 1)."""
 import pytest
 
 import asqueel
-from asqueel import AsqueelDb, SessionDb, TransactionStateError, session
+from asqueel import AsqueelDb, ContextDb, TransactionStateError
 from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
 DEFER_KEY = 'to_commit_defer_calls__main_db__main_connection'
@@ -25,79 +25,137 @@ def count(db):
     return db.table('app.note').query(columns='$id').count()
 
 
-def test_the_connection_api_has_no_acquire_or_outcome_and_no_context_manager():
+def test_the_connection_api_has_no_acquire_or_outcome_and_close_only_on_open(db):
     for name in ('acquire', 'outcome', '__enter__', '__exit__'):
         assert not hasattr(AsqueelDb, name), name
-        assert not hasattr(SessionDb, name), name
-    assert hasattr(SessionDb, 'close')
+        assert not hasattr(ContextDb, name), name
+    assert not hasattr(ContextDb, 'close')
+    assert not hasattr(ContextDb, 'abort')
+    for name in ('close', 'abort', '__enter__', '__exit__'):
+        assert hasattr(db, name), name
+    assert not hasattr(asqueel, 'session')
+    assert not hasattr(asqueel, 'SessionDb')
     assert not hasattr(asqueel, 'DatabaseClosedError')
 
 
-def test_session_clears_the_environment_and_applies_the_initial_values(db):
+def test_open_clears_the_environment_and_applies_the_initial_values(db):
     db.updateEnv(user='old', tenant='t1')
     db.close()
-    opened = session(db.shared, user='ada')
-    try:
+    with db.shared.open(user='ada') as opened:
         assert opened is not db and opened.shared is db.shared
         assert opened.currentEnv == {'user': 'ada'}
-    finally:
-        opened.close()
-    opened = session(db.shared)
-    try:
+    with db.shared.open() as opened:
         assert opened.currentEnv == {}
-    finally:
-        opened.close()
 
 
-def test_session_close_closes_the_connection_and_drops_uncommitted_work(db):
+def test_abort_closes_the_connection_and_drops_uncommitted_work(db):
     db.close()
-    opened = session(db.shared)
-    try:
-        opened.table('app.note').insert({'id': 'kept', 'text': 'a'})
-        opened.commit()
-        opened.table('app.note').insert({'id': 'lost', 'text': 'b'})
-    finally:
-        opened.close()
-    opened = session(db.shared)
-    try:
+    opened = db.shared.open()
+    opened.table('app.note').insert({'id': 'kept', 'text': 'a'})
+    opened.commit()
+    opened.table('app.note').insert({'id': 'lost', 'text': 'b'})
+    opened.abort()
+    with db.shared.open() as opened:
         assert opened.table('app.note').query(columns='$id').fetchPkeys() == ['kept']
-    finally:
+
+
+def test_close_with_uncommitted_work_raises_and_changes_nothing(db):
+    db.close()
+    opened = db.shared.open()
+    opened.table('app.note').insert({'id': 'n1', 'text': 'a'})
+    with pytest.raises(TransactionStateError, match='not committed'):
         opened.close()
+    assert count(opened) == 1
+    opened.commit()
+    opened.close()
+    with db.shared.open() as opened:
+        assert count(opened) == 1
 
 
-def test_session_close_after_a_failed_body_drops_uncommitted_work(db):
+def test_close_with_work_pending_only_on_a_channel_raises(db):
+    db.close()
+    opened = db.shared.open()
+    # The channel 'main' is a second connection on the configured connection 'main'.
+    with opened.tempEnv(connectionName='main'):
+        opened.table('app.note').insert({'id': 'n1', 'text': 'a'})
+    with pytest.raises(TransactionStateError, match='not committed'):
+        opened.close()
+    with opened.tempEnv(connectionName='main'):
+        opened.commit()
+    opened.close()
+    with db.shared.open() as opened:
+        assert count(opened) == 1
+
+
+def test_close_with_a_deferred_call_pending_raises(db):
+    db.close()
+    opened = db.shared.open()
+    opened.deferToCommit(lambda: None)
+    with pytest.raises(TransactionStateError, match='not committed'):
+        opened.close()
+    opened.abort()
+
+
+def test_with_exit_by_exception_aborts_and_the_exception_continues(db):
     db.close()
     with pytest.raises(RuntimeError, match='boom'):
-        opened = session(db.shared)
-        try:
+        with db.shared.open() as opened:
             opened.table('app.note').insert({'id': 'lost', 'text': 'b'})
             raise RuntimeError('boom')
-        finally:
-            opened.close()
-    opened = session(db.shared)
-    try:
+    with pytest.raises(TransactionStateError):
+        count(opened)
+    with db.shared.open() as opened:
         assert count(opened) == 0
-    finally:
-        opened.close()
 
 
-def test_a_nested_session_of_the_same_call_is_the_open_one_and_refuses_new_values(db):
+def test_with_normal_exit_raises_on_uncommitted_work(db):
     db.close()
-    opened = session(db.shared)
-    try:
+    with pytest.raises(TransactionStateError, match='not committed'):
+        with db.shared.open() as opened:
+            opened.table('app.note').insert({'id': 'n1', 'text': 'a'})
+    opened.abort()
+
+
+def test_with_after_a_manual_close_or_abort_does_nothing(db):
+    db.close()
+    with db.shared.open() as opened:
         opened.table('app.note').insert({'id': 'n1', 'text': 'a'})
-        with pytest.raises(TransactionStateError, match='session'):
-            session(db.shared, user='nested')
-        assert session(db.shared) is opened
-        assert count(opened) == 1
         opened.commit()
-    finally:
         opened.close()
-    opened = session(db.shared)
+    with db.shared.open() as opened:
+        opened.table('app.note').insert({'id': 'n2', 'text': 'b'})
+        opened.abort()
+    with db.shared.open() as opened:
+        assert opened.table('app.note').query(columns='$id').fetchPkeys() == ['n1']
+
+
+def test_any_use_after_close_or_abort_raises(db):
+    db.close()
+    for end in ('close', 'abort'):
+        opened = db.shared.open()
+        getattr(opened, end)()
+        with pytest.raises(TransactionStateError):
+            opened.table('app.note')
+        with pytest.raises(TransactionStateError):
+            opened.commit()
+        with pytest.raises(TransactionStateError):
+            opened.close()
+        with pytest.raises(TransactionStateError):
+            opened.abort()
+
+
+def test_open_never_reuses_an_open_object(db):
+    first = db.shared.open()
+    second = db.shared.open(user='other')
     try:
-        assert count(opened) == 1
+        assert first is not second and first is not db and second is not db
+        first.table('app.note').insert({'id': 'n1', 'text': 'a'})
+        assert second.currentEnv == {'user': 'other'}
+        first.commit()
+        assert count(second) == 1
     finally:
-        opened.close()
+        first.close()
+        second.close()
 
 
 def test_close_connection_rolls_back_and_the_database_stays_usable(db):

@@ -78,9 +78,9 @@ main.options().driver(connect_timeout=5)
 db.connection("reporting", database="gestionale_replica", host="replica")
 ```
 
-Inside a call, `db.tempEnv(connectionName="reporting")` runs a block on the
-declared connection; `db.session("reporting", target="reporting")` opens that
-session explicitly. When declaring connections by logical
+Inside a call, `mydb.tempEnv(connectionName="reporting")` runs a block on the
+declared connection. A script opens a new `ContextDb` on it with
+`db.open(target="reporting")`. When declaring connections by logical
 name, include `main`, which is also used by CLI migration commands. All named
 connections use the database's dialect; they can target different physical
 databases. See [transactions](transactions.md) for connection lifecycle and
@@ -159,9 +159,10 @@ db.commit()
 ```
 
 Use `db.rollback()` to discard pending changes or recover after a failed domain
-operation. `db` is the session of the console. Leaving the console, including
-`exit()`/EOF, closes the database: it rolls back uncommitted work and closes
-the connections. It never commits implicitly on exit. Console code
+operation. `db` in the console is a `ContextDb` that `open()` gives. Leaving
+the console, also with `exit()` or EOF, closes the `AsqueelDb`. That close
+rolls back work that is not committed, with a warning, and closes the
+connections. It never commits implicitly on exit. Console code
 has normal Python access to the database object and its configuration; no
 persistent console history file is installed by this command.
 
@@ -170,18 +171,15 @@ The same symbolic name works in an ordinary Python terminal:
 ```python
 from asqueel import AsqueelDb
 
-shared = AsqueelDb("gestionale")
-db = shared.session()
-try:
-    rows = db.table("sales.customer").query().fetch()
-    db.commit()
-finally:
-    db.close()
-shared.close()
+db = AsqueelDb("gestionale")
+with db.open() as mydb:
+    rows = mydb.table("sales.customer").query().fetch()
+    mydb.commit()
+db.close()
 ```
 
-Close the session when finished; closing rolls back pending work and closes
-the connection. This constructor
+The `with` block ends the `ContextDb` and closes its connection. At an
+exception it rolls back pending work. This constructor
 loads the SQL configuration directly; it does not instantiate an
 application or load GUI/services.
 

@@ -37,7 +37,7 @@ def people():
         "one", dtype="I", select=dict(table="app.fact", columns="$amount", where="$cid=#THIS.id")
     )
     owner = AsqueelDb(config)
-    db = owner.session()
+    db = owner.open()
     try:
         for statement in [
             "CREATE TEMP TABLE parent(id integer,alt integer)",
