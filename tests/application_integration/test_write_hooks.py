@@ -87,7 +87,7 @@ def hooked_database(tmp_path):
                     audit.column('id', dtype='serial')
                     audit.column('event', dtype='T')
 
-            db = AsqueelDb(Recipe).session()
+            db = AsqueelDb(Recipe).open()
             try:
                 with db.tempEnv(current_org=0):
                     db.table('app.item').events = []

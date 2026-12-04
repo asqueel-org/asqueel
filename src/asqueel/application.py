@@ -51,8 +51,9 @@ class AsqueelDb(WriteMixin):
 
     Construction validates the model without connecting. The database holds the
     model and the configuration shared by every call; it executes nothing.
-    ``session()`` returns the :class:`SessionDb` of the current call, which holds
-    the connection, ``currentEnv`` and the transaction state.
+    ``open()`` gives a new :class:`ContextDb`, the database of one call: it
+    holds the connection, ``currentEnv`` and the transaction state. A host
+    gives the :class:`ContextDb` of its call as ``db`` and ends it.
 
     A subclass may declare ``main(self, root)``: it writes the source as the
     ``main`` of a recipe, and the subclass is then called without a source.
@@ -117,11 +118,13 @@ class AsqueelDb(WriteMixin):
         self._trigger_stack = TriggerStack()
         # Guards the session registry and the :memory: lend across threads.
         self._lock = Lock()
-        self._current_session: ContextVar[SessionDb | None] = ContextVar(f'asqueel_session_{id(self)}', default=None)
-        self._open_sessions: WeakSet[SessionDb] = WeakSet()
-        # A subclass's methods (execute, write hooks, helpers) reach its sessions.
-        self._session_class = SessionDb if type(self) is AsqueelDb else type(
-            type(self).__name__, (SessionDb, type(self)), {})
+        self._current_session: ContextVar[ContextDb | None] = ContextVar(f'asqueel_session_{id(self)}', default=None)
+        self._open_sessions: WeakSet[ContextDb] = WeakSet()
+        # A subclass's methods (execute, write hooks, helpers) reach its ContextDb objects.
+        self._session_class = ContextDb if type(self) is AsqueelDb else type(
+            type(self).__name__, (ContextDb, type(self)), {})
+        # The class of the ContextDb that open() gives: it adds close(), abort() and the with.
+        self._opened_class = type(self._session_class.__name__, (_OpenedMixin, self._session_class), {})
         self._memory_connection = None
         self._in_memory = (implementation.partition(':')[0] in ('sqlite', 'duckdb')
                            and ((kwargs or {}).get('dbname') or conninfo) == ':memory:')
@@ -226,13 +229,29 @@ class AsqueelDb(WriteMixin):
         """The adapter of the database implementation."""
         return self.adapters[self.implementation]
 
-    def session(self, name=None, *, target='main', **env):
-        """The SessionDb of the current call: the main one, or the one called ``name``.
+    def open(self, *, target='main', **env) -> ContextDb:
+        """A new ContextDb, ended by its ``close()`` or ``abort()``; it is never the ContextDb of a host.
 
-        A call reuses its sessions by name until they are closed; once its
-        current session is closed, the next ``session()`` starts a new call.
-        ``target`` is the configured connection the session connects to;
-        ``env`` is applied to the ``currentEnv`` of a new session.
+        ``target`` is the configured connection it connects to; ``env`` is
+        applied to its ``currentEnv``. The ContextDb is a call of its own: its
+        channels (``tempEnv(connectionName=...)``) end with it.
+        """
+        self._check_open()
+        calls: dict[str, ContextDb] = {}
+        with self._lock:
+            if self._in_memory and any(not session._closed for session in self._open_sessions):
+                raise TransactionStateError('a :memory: database lends its connection to one session at a time')
+            opened = calls['_main_connection'] = self._opened_class(self, '_main_connection', target, env, calls)
+            self._open_sessions.add(opened)
+        return opened
+
+    def _session(self, name=None, *, target='main', **env):
+        """The ContextDb of the current call: the main one, or the channel called ``name``.
+
+        Hosts and channels use it. A call reuses its ContextDb objects by name
+        until they end; once its current one has ended, the next call to this
+        method starts a new call. ``target`` is the configured connection;
+        ``env`` is applied to the ``currentEnv`` of a new ContextDb.
         """
         self._check_open()
         name = name or '_main_connection'
@@ -254,16 +273,16 @@ class AsqueelDb(WriteMixin):
         return found
 
     def close(self) -> None:
-        """Close every open session of this database, then the :memory: connection.
+        """End every open ContextDb of this database with a rollback, then close the :memory: connection.
 
-        When a session refuses to close, the :memory: connection stays open and the error is raised.
+        When a ContextDb refuses to end, the :memory: connection stays open and the error is raised.
         """
         with self._lock:
             sessions = list(self._open_sessions)
         error = None
         for session in sessions:
             try:
-                session.close()
+                session._close(warn=True)
             except BaseException as failure:
                 if error is None:
                     error = failure
@@ -305,7 +324,7 @@ class AsqueelDb(WriteMixin):
 
     @property
     def _connection_state(self) -> _ConnectionState:
-        raise TransactionStateError('The shared AsqueelDb holds no connection; use db.session()')
+        raise TransactionStateError('The shared AsqueelDb holds no connection; use db.open()')
 
     def _new_connection_state(self) -> _ConnectionState:
         self._check_open()
@@ -871,14 +890,28 @@ class AsqueelDb(WriteMixin):
         return conninfo, kwargs
 
 
-class SessionDb(AsqueelDb):
-    """One call on a shared :class:`AsqueelDb`: its connection, ``currentEnv`` and transaction.
+class _Absent:
+    """An attribute that a class does not offer: reading it raises ``AttributeError``."""
 
-    Built by :meth:`AsqueelDb.session`. The model and the configuration are
-    those of the shared database. The host gives the main session of a call
-    as ``db`` and closes it at the end of the call. :meth:`close` rolls back
-    uncommitted work and logs a warning when there was some.
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, obj, objtype=None):
+        raise AttributeError(f'{self.name!r}: the host ends the ContextDb of a call; '
+                             'only a ContextDb given by open() has close(), abort() and the with')
+
+
+class ContextDb(AsqueelDb):
+    """The database of one call on a shared :class:`AsqueelDb`: its connection, ``currentEnv`` and transaction.
+
+    The model and the configuration are those of the shared database. A host
+    gives the ContextDb of its call as ``db`` and ends it at the end of the
+    call, with a rollback of the work not committed and a warning. This
+    ContextDb has no ``close()``, no ``abort()`` and no ``with``: only the
+    ContextDb that :meth:`AsqueelDb.open` gives has them.
     """
+
+    close = _Absent()
 
     def __init__(self, shared, name, target, env, call_sessions):
         self._shared = shared
@@ -891,8 +924,8 @@ class SessionDb(AsqueelDb):
         self._connection_name = name
         self._target = target
         self._call_sessions = call_sessions
-        # Sessions of the call opened by tempEnv(connectionName=...) on this one; they close with it.
-        self._routed_sessions: list[SessionDb] = []
+        # Channels of the call opened by tempEnv(connectionName=...) on this one; they end with it.
+        self._routed_sessions: list[ContextDb] = []
         self._connections = {}
         self._trigger_stack = TriggerStack()
         self._env_defaults = shared._env_defaults
@@ -914,9 +947,6 @@ class SessionDb(AsqueelDb):
     @property
     def config(self):
         return self.shared.config
-
-    def session(self, name=None, *, target='main', **env):
-        return self.shared.session(name, target=target, **env)
 
     def _check_open(self) -> None:
         if self._closed:
@@ -977,7 +1007,7 @@ class SessionDb(AsqueelDb):
         found = self._call_sessions.get(name)
         if found is None or found._closed:
             with self._as_current():
-                found = self.shared.session(name, target=name)
+                found = self.shared._session(name, target=name)
             self._routed_sessions.append(found)
         return found
 
@@ -1040,11 +1070,15 @@ class SessionDb(AsqueelDb):
                 table.hierarchicalHandler = HierarchicalHandler(table)
         return table
 
-    def close(self) -> None:
-        """Roll back what is not committed, close the connection; the session refuses any later use."""
-        self._close(warn=True)
+    def _has_pending_work(self) -> bool:
+        """True when this ContextDb or one of its channels wrote or queued work not committed."""
+        queues = ('to_commit_defer_calls', 'after_commit_defer_calls', '_pendingExceptions')
+        sessions = [self, *(routed for routed in self._routed_sessions if not routed._closed)]
+        return any(state['wrote'] or any(session._env.get(session._deferred_key(state, queue)) for queue in queues)
+                   for session in sessions for state in session._connections.values())
 
     def _close(self, warn):
+        """Roll back what is not committed and close the connections; the ContextDb refuses any later use."""
         if self._closed:
             return
         sessions = [self, *(routed for routed in self._routed_sessions if not routed._closed)]
@@ -1076,3 +1110,31 @@ class SessionDb(AsqueelDb):
             logging.getLogger(__name__).warning(
                 'database %s, session %s: closed with uncommitted work, rolled back',
                 self.model.name, self._connection_name)
+
+
+class _OpenedMixin:
+    """``close()``, ``abort()`` and the ``with`` of the ContextDb that :meth:`AsqueelDb.open` gives."""
+
+    def close(self) -> None:
+        """End this ContextDb; with work not committed it raises and changes nothing."""
+        self._check_open()
+        if self._has_pending_work():
+            raise TransactionStateError('work not committed: call commit() or abort() first')
+        self._close(warn=False)
+
+    def abort(self) -> None:
+        """Roll back the work not committed and end this ContextDb."""
+        self._check_open()
+        self._close(warn=False)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        if self._closed:
+            # The block already ended it with close() or abort().
+            return
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()

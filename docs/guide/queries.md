@@ -155,8 +155,8 @@ billed.except_(buyers).fetch()    # contact 2
 
 These rules apply:
 
-- Both queries belong to the same session instance. Queries of two sessions
-  raise `ValueError`.
+- Both queries belong to the same `ContextDb`. Queries of two `ContextDb`
+  objects raise `ValueError`.
 - The branches expose the same number of columns. Columns match by position,
   and the left branch gives the names.
 - The compiler refuses types that the model shows as incompatible, such as

@@ -56,7 +56,7 @@ def test_driver_preparation_collects_environment_keys():
 def test_reused_query_reads_the_environment_of_every_execution():
     env = {'company': 1}
     query = CompiledQuery('select', {'env_company': 1}, environment_keys=('company',))
-    db = empty_database(implementation=FAKE, environment=env).session()
+    db = empty_database(implementation=FAKE, environment=env).open()
     try:
         with db.tempEnv(company=2):
             assert db.execute(query).fetchone()['env_company'] == 2
@@ -68,7 +68,7 @@ def test_reused_query_reads_the_environment_of_every_execution():
 
 def test_runtime_aliases_use_current_context_on_the_calling_thread():
     env = {'company': 1}
-    db = empty_database(implementation=FAKE, environment=env).session()
+    db = empty_database(implementation=FAKE, environment=env).open()
     try:
         driver = db.adapter
         with db.tempEnv(company=2):

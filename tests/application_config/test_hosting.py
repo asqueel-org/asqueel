@@ -56,7 +56,7 @@ def host(tmp_path):
     plain = App(server, 'plain')
     for owner, name in ((server, 'default'), (server, 'alfadb'), (chat, 'default'), (chat, 'alfadb')):
         shared = owner.set_asqueel_db(name, recipe(tmp_path / f'{owner.asqueel_owner_name or "server"}_{name}' / 'main.db'))
-        db = shared.session()
+        db = shared.open()
         try:
             db.migrate()
             db.execute('INSERT INTO app.item (id, owner) VALUES (:id, :owner)',
@@ -162,17 +162,17 @@ def test_release_closes_the_others_and_then_reports_a_failure(host, tmp_path):
     first, second = chat.get_db('chat:extra'), chat.get_db('chat:alfadb')
     owner_of(second)
 
-    def failing_close():
+    def failing_close(warn):
         raise RuntimeError('connection already closed')
 
-    # Set on the instance and removed here: the host fixture closes every
-    # database at teardown, after the monkeypatch fixture of conftest.
-    first.close = failing_close
+    # The host ends a ContextDb with _close(). Set on the instance and removed here:
+    # the host fixture closes every database at teardown, after the monkeypatch fixture of conftest.
+    first._close = failing_close
     try:
         with pytest.raises(RuntimeError, match='closed'):
             chat.release_databases()
     finally:
-        del first.close
+        del first._close
     assert not second._connections
     # The session that refused stays tracked: the next release closes it.
     assert chat.taken_databases == [first]

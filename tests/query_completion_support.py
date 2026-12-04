@@ -108,7 +108,7 @@ def shop(request, tmp_path):
                 db.connection(name=str(path), implementation='sqlite')
                 declare_tables(db.packages().package('sales', sqlschema='sales', sqlprefix=False))
 
-        db = AsqueelDb(SqliteRecipe).session()
+        db = AsqueelDb(SqliteRecipe).open()
         try:
             for statement in SQLITE_DDL:
                 db.execute(statement)
@@ -126,7 +126,7 @@ def shop(request, tmp_path):
             declare_tables(root.db('shop', implementation='postgres', conninfo=dsn).packages().package(
                 'sales', sqlschema=schema, sqlprefix=False))
 
-    db = AsqueelDb(PostgresRecipe).session()
+    db = AsqueelDb(PostgresRecipe).open()
     try:
         for statement in PG_DDL:
             db.execute(CompiledQuery(statement.format(schema=schema)))

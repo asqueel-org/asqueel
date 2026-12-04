@@ -55,7 +55,7 @@ def database(request, tmp_path):
             t = tables.table('audit', pkey='id').columns()
             t.column('id', dtype='I')
             t.column('name', dtype='T')
-    db = IntegrationDb(Recipe).session()
+    db = IntegrationDb(Recipe).open()
     if dsn:
         db.execute(f'CREATE SCHEMA "{physical_schema}"')
     for table in ('item', 'audit'):

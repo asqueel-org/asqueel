@@ -23,7 +23,7 @@ def test_varchar_values_reused_in_concatenating_sql_value():
     table.column('first_code', size=':4')
     table.column('second_code', size=':4')
     table.column('combined', size=':10', sql_value=':first_code||:second_code')
-    db = AsqueelDb(source).session()
+    db = AsqueelDb(source).open()
     try:
         db.execute(f'CREATE TEMP TABLE "{name}" (id integer PRIMARY KEY, first_code varchar(4), '
                    'second_code varchar(4), combined varchar(10))')

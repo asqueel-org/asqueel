@@ -40,7 +40,7 @@ def recipe(path):
 @pytest.fixture
 def database(tmp_path):
     path = tmp_path / 'sample.db'
-    db = AsqueelDb(recipe(path)).session()
+    db = AsqueelDb(recipe(path)).open()
     db.execute('CREATE TABLE app.item (id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
     db.commit()
     try:
@@ -105,7 +105,7 @@ def test_threads_and_named_connections_use_same_files_with_independent_state(dat
     db, path = database
     def worker():
         # A thread starts a call of its own: it takes its session from the shared database.
-        session = db.shared.session()
+        session = db.shared.open()
         try:
             assert session.currentEnv == {}
             with session.tempEnv(connectionName='worker', user='worker'):
@@ -125,7 +125,7 @@ def test_threads_and_named_connections_use_same_files_with_independent_state(dat
 
 def test_sqlite_cli_reuses_existing_migrator_and_file_layout(tmp_path):
     path = tmp_path / 'sample.db'
-    db = AsqueelDb(recipe(path)).session()
+    db = AsqueelDb(recipe(path)).open()
     try:
         assert run_migration(db, 'apply') == 0
         db.table('app.item').insert({'id': 1, 'name': 'migrated'})
@@ -140,7 +140,7 @@ def test_sqlite_cli_reuses_existing_migrator_and_file_layout(tmp_path):
 def test_two_schema_example_migration_and_relationship_query(tmp_path, monkeypatch):
     from pathlib import Path
     monkeypatch.setenv('ASQUEEL_SQLITE_FILE', str(tmp_path / 'example.db'))
-    db = AsqueelDb(Path(__file__).parents[2] / 'examples/sqlite/configure.py').session()
+    db = AsqueelDb(Path(__file__).parents[2] / 'examples/sqlite/configure.py').open()
     try:
         assert run_migration(db, 'apply') == 0
         db.table('contacts.customer').insert({'id': 1, 'name': 'Ada'})
@@ -182,7 +182,7 @@ def partitioned(path):
             for name in ('id', 'organization', 'quantity'):
                 columns.column(name, dtype='I')
             table.virtual_columns().formulaColumn('doubled', sql_formula='$quantity * 2', dtype='I')
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     db.execute('CREATE TABLE app.item (id INTEGER PRIMARY KEY, organization INTEGER, quantity INTEGER)')
     db.commit()
     return db

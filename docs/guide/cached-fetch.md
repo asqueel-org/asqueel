@@ -42,12 +42,12 @@ count = customers.query(
   other than letters, digits and `_` become `_`; beyond 63 bytes the name part
   becomes the first 12 hex characters of its SHA-256. Two names that give the
   same table raise.
-- The work runs on the separate session `'_asql_cached_fetch'`, on the target
-  of the caller's session, and is committed there. The caller's session is
-  never committed. On SQLite `:memory:` the separate session cannot open, and
-  the fetch raises; the shared `AsqueelDb`, which has no `currentEnv` of a
-  call, raises too.
-- The separate session sees only committed data: rows the caller wrote and
+- The work runs on the separate channel `'_asql_cached_fetch'` of the call,
+  on the target of the caller's `ContextDb`, and is committed there. The
+  caller's `ContextDb` is never committed. On SQLite `:memory:` the separate
+  channel cannot open, and the fetch raises. The shared `AsqueelDb`, which has
+  no `currentEnv` of a call, raises too.
+- The separate channel sees only committed data: rows the caller wrote and
   has not committed yet are not in the result.
 - A second fetch of the same `owner:name` from another process waits for the
   first and then replaces it.
@@ -128,5 +128,5 @@ db.cleanup_cached_tables(owner="!(page42,page43)")  # every owner except these
 ```
 
 A missing or empty owner, `'!()'`, and `!` or parentheses outside the
-`!(...)` form raise. The cleanup runs on the separate session and is
+`!(...)` form raise. The cleanup runs on the separate channel and is
 committed there.

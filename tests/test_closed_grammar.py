@@ -88,7 +88,7 @@ def database(tmp_path, method=None):
             db = root.db(implementation='sqlite')
             db.connection(name=str(tmp_path / 'closed.db'))
             db.packages().package('main', sqlschema='main', sqlprefix=False, path=path)
-    return AsqueelDb(Config).session()
+    return AsqueelDb(Config).open()
 
 
 @pytest.mark.parametrize('method', ['trigger_onInserted_mypkg'])

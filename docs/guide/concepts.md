@@ -94,27 +94,31 @@ when you need a different configuration.
 - **Connection configuration** says which PostgreSQL database to contact.
 - **Transaction** says which executed operations commit or roll back together.
 - **Environment** provides scoped values, such as the current organization, used
-  by queries and declared row policies. `connectionName` selects an independent
-  named connection; ordinary policy context does not change the database.
+  by queries and declared row policies. `connectionName` selects a channel: an
+  independent connection of the call. Ordinary policy context does not change
+  the database.
 
 Operations start a transaction implicitly. Finish the unit of work with
 `db.commit()` or `db.rollback()`. Use `db.tempEnv(...)` to select context and,
-when needed, a named connection. An environment scope does not conclude a
+when needed, a channel. An environment scope does not conclude a
 transaction.
 
-`shared = AsqueelDb(Recipe)` creates the database object shared by every call:
-model and configuration. The `SessionDb` of one call holds its connection,
-environment and transaction, and behaves as the database.
+`db = AsqueelDb(Recipe)` creates the database object shared by every call:
+model and configuration. A `ContextDb` is the database of one call. It holds
+the connection, environment and transaction of that call, and has the same
+database methods. A session is the unit of work of one call, from start to
+end. An asqueel session is not a PostgreSQL session.
 
-Application code reaches it as `self.db`. The host gives it through a `db`
-property: the first access opens the session with the values of the call, and
-the end of the call closes it. Write `self.db.table('sales.customer').query()`
-and `self.db.commit()`. Closing rolls back pending work and never commits; see
+Application code in a request reaches the `ContextDb` as `self.db`. The host
+gives it through a `db` property. The first read opens it, and the end of the
+call ends it with a rollback of pending work. Write
+`self.db.table('sales.customer').query()` and `self.db.commit()`; see
 [application-owned request boundary](environment.md#application-owned-request-boundary).
 
-A script outside a request opens the session with `db = shared.session()` and
-calls `db.close()` when it ends. The API is synchronous. Each thread and each
-`contextvars` context is a separate call with its own sessions.
+A script outside a request calls `mydb = db.open()` and ends the object with
+`mydb.close()` or `mydb.abort()`. `close()` raises when work is not committed.
+The block form `with db.open() as mydb:` does the same. The API is
+synchronous. Each `contextvars` context is a separate call.
 
 ## A model is not a migration
 

@@ -210,7 +210,7 @@ def test_concurrent_allocations_serialize(implementation, tmp_path, declare):
         db.commit()
         barrier = Barrier(2)
         def insert_one():
-            own = db.shared.session()
+            own = db.shared.open()
             try:
                 barrier.wait(timeout=10)
                 item = own.table('app.item').insert(dict(values))
@@ -231,7 +231,7 @@ def test_concurrent_opposing_moves_cannot_create_cycle(implementation, tmp_path)
         barrier = Barrier(2)
         def move(pair):
             child, parent = pair
-            own = db.shared.session()
+            own = db.shared.open()
             try:
                 try:
                     barrier.wait(timeout=10)
@@ -311,7 +311,7 @@ def test_generated_columns_on_sqlite_memory():
     root = source.source.db('memory', implementation='sqlite')
     root.connection('main', database=':memory:')
     generated(root.packages().package('app', sqlschema='main', sqlprefix=False))
-    db = AsqueelDb(source).session()
+    db = AsqueelDb(source).open()
     try:
         db.migrate()
         assert db.table('app.item').insert({'value': 3})['computed'] == 6

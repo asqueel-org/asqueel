@@ -100,20 +100,20 @@ def _separate_session(db):
     of that name would be committed and closed by the cached fetch: both raise.
     """
     if db is db.shared:
-        raise TransactionStateError('The shared AsqueelDb holds no connection; use db.session()')
-    current = db.shared._current_session.get()
-    if current is not None and not current._closed:
-        found = current._call_sessions.get(SESSION)
-        if found is not None and not found._closed:
-            raise TransactionStateError(f'session {SESSION!r} is reserved to the cached fetch')
-    session = db.session(SESSION, target=db._target)
+        raise TransactionStateError('The shared AsqueelDb holds no connection; use db.open()')
+    found = db._call_sessions.get(SESSION)
+    if found is not None and not found._closed:
+        raise TransactionStateError(f'session {SESSION!r} is reserved to the cached fetch')
+    # The channel belongs to the call of db, also when db is not the current ContextDb.
+    with db._as_current():
+        session = db.shared._session(SESSION, target=db._target)
     try:
         yield session
     except BaseException:
         # The block failed: the rollback is the expected outcome, not a warning.
         session._close(warn=False)
         raise
-    session.close()
+    session._close(warn=True)
 
 
 def _qualified(db, table):

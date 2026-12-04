@@ -51,7 +51,7 @@ def make_db(request, tmp_path):
                 else:
                     db = root.db(implementation='postgres', conninfo=postgres_dsn())
                 db.packages().package(schema, sqlschema=schema, sqlprefix=False, path=path)
-        db = (SharedHooks if db_hooks else AsqueelDb)(Config).session()
+        db = (SharedHooks if db_hooks else AsqueelDb)(Config).open()
         db.item = f'{schema}.item'
         databases.append((db, schema))
         if request.param == 'postgres':

@@ -9,14 +9,15 @@ from tests.application_connections.test_deferred import database
 def test_sql_error_on_another_connection_cannot_commit_incomplete_outer_write(hook, tmp_path):
     db = database(tmp_path / 'app', f'''
         def {hook}(self, record):
-            self.db.session('B').execute(CompiledQuery('fail'))
+            with self.db.tempEnv(connectionName='B'):
+                self.db.execute(CompiledQuery('fail'))
     ''')
     try:
         events = []
         db.execute(CompiledQuery('earlier A'))
         db.deferAfterCommit(lambda: events.append('A committed'))
-        c = db.session('C')
-        c.execute(CompiledQuery('independent C'))
+        with db.tempEnv(connectionName='C'):
+            db.execute(CompiledQuery('independent C'))
         with pytest.raises(LookupError, match='statement failed'):
             db.table('app.item').insert({'id': 1})
         assert db.currentTrigger is None
@@ -26,17 +27,17 @@ def test_sql_error_on_another_connection_cannot_commit_incomplete_outer_write(ho
         assert events == []
         # A failed domain operation on A must not poison independent C or the
         # already rolled-back B. Both can still complete their own work.
-        c.commit()
-        b = db.session('B')
-        b.execute(CompiledQuery('recovered B'))
-        b.commit()
+        with db.tempEnv(connectionName='C'):
+            db.commit()
+        with db.tempEnv(connectionName='B'):
+            db.execute(CompiledQuery('recovered B'))
+            db.commit()
         db.rollback()
-        assert db.adapter.persisted == []
-        assert c.adapter.persisted == ['independent C']
-        assert b.adapter.persisted == ['recovered B']
+        # The adapter of db runs the statements of A, B and C: nothing of A is committed.
+        assert db.adapter.persisted == ['independent C', 'recovered B']
         assert events == []
     finally:
-        db.closeConnection()
+        db.abort()
 
 
 def test_reused_exception_from_an_earlier_sql_attempt_is_a_new_hook_failure(tmp_path):

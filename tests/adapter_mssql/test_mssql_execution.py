@@ -38,7 +38,7 @@ def recipe(params):
 
 @pytest.fixture
 def database(mssql_database):
-    db = AsqueelDb(recipe(mssql_database)).session()
+    db = AsqueelDb(recipe(mssql_database)).open()
     try:
         db.migrate()
         db.commit()

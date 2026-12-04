@@ -11,8 +11,9 @@ migration commands and a Python console with `db` available. The older root
 connection attributes shown below remain supported.
 
 `AsqueelDb("gestionale")` loads a registered configuration and returns the
-database shared by every call. `db.session()` returns the `SessionDb` of one
-call; use its `commit()`, `rollback()` and `close()` explicitly.
+database shared by every call. `db.open()` gives a new `ContextDb`, the
+database of one call. Call its `commit()`, `rollback()`, `close()` and
+`abort()` explicitly.
 
 ## Construct a database or render a recipe
 
@@ -34,11 +35,11 @@ class Shop(SqlDatabaseConfig):
 db = AsqueelDb(Shop)
 assert db.table("sales.customer").model is db.model.table("sales.customer")
 assert db.table("sales.customer").attributes["name_long"] == "Customers"
-db.closeConnection()
+db.close()
 
 db = AsqueelDb(Shop())
 print(db.table("sales.customer").query(columns="$id, $name").sqltext)
-db.closeConnection()
+db.close()
 ```
 
 The default renderer is an object renderer: `AsqueelDb` renders the composed
@@ -72,11 +73,9 @@ class Deployment(SqlDatabaseConfig):
 
 
 db = AsqueelDb(Deployment, parents=[Shop])
-try:
-    assert db.config("conninfo") == "host=localhost dbname=shop_test"
-    assert db.table("sales.customer").config("pkey") == "id"
-finally:
-    db.closeConnection()
+assert db.config("conninfo") == "host=localhost dbname=shop_test"
+assert db.table("sales.customer").config("pkey") == "id"
+db.close()
 
 ```
 
@@ -87,14 +86,12 @@ a default raises `KeyError`. Explicit nullable SQL attributes retain `None`;
 
 ```python
 db = AsqueelDb(Shop)
-try:
-    assert db.config("implementation") == "postgres"
-    customer = db.table("sales.customer")
-    assert customer.config("pkey") == "id"
-    assert customer.column("name").config("dtype") == "T"
-    assert customer.config("optional_hint", default=False) is False
-finally:
-    db.closeConnection()
+assert db.config("implementation") == "postgres"
+customer = db.table("sales.customer")
+assert customer.config("pkey") == "id"
+assert customer.column("name").config("dtype") == "T"
+assert customer.config("optional_hint", default=False) is False
+db.close()
 
 ```
 
@@ -123,17 +120,14 @@ and grammar selection are separate choices.
 Against an existing database with the example table:
 
 ```python
-shared = AsqueelDb(Shop)
-db = shared.session()
-try:
-    customer = db.table("sales.customer")
+db = AsqueelDb(Shop)
+with db.open() as mydb:
+    customer = mydb.table("sales.customer")
     customer.insert({"id": 1, "name": "Ada"})
     rows = customer.query(where="$id = :wanted", wanted=1).fetch()
     assert rows[0]["name"] == "Ada"
-    db.commit()
-finally:
-    db.close()
-shared.close()
+    mydb.commit()
+db.close()
 
 ```
 
@@ -220,8 +214,8 @@ read, so the layout files must be there too.
 ## Ownership and advanced integration
 
 An `AsqueelDb` shares its model and configuration with every call. Connections,
-environment and mutable execution state belong to each `SessionDb`. Repeated
-table lookup within one session preserves identity; custom table classes must not store per-request state
+environment and mutable execution state belong to each `ContextDb`. Repeated
+table lookup within one `ContextDb` preserves identity; custom table classes must not store per-request state
 on shared attributes. Table and column nodes expose the completed model through `.attributes`;
 editing the source or `db.config.builder` does not alter their structural values.
 `db.config` retains administrative connection configuration. Editing it does not
@@ -243,8 +237,9 @@ root.db("demo", implementation="sqlite").connection("main", database="app.db")
 
 Use `database` for the physical database and `name` for the logical connection.
 Additional connections may target other databases of the same dialect. Reach
-one with `db.tempEnv(connectionName="reporting")` or open it with
-`db.session("reporting", target="reporting")`; `main` must be declared.
+one with `mydb.tempEnv(connectionName="reporting")` inside a call. A script
+opens a new `ContextDb` on it with `db.open(target="reporting")`. The `main`
+connection must be declared.
 For PostgreSQL, `dsn` is an alternative to the individual connection fields.
 Driver options belong to `connection.options().driver(...)`. On SQLite they are
 `timeout`, `cached_statements` and `foreignKeys` (default `True`; `False` runs

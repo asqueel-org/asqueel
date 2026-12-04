@@ -73,8 +73,8 @@ Changing `values` alone schedules nothing. `update()` executes SQL and
 modified rows and no automatic persistence of related objects. Query fetches
 execute again.
 
-An Asqueel named connection owns an independent transaction, not an identity map.
-Choosing another connection does not merge object state or coordinate commits.
+An Asqueel channel (`tempEnv(connectionName=...)`) owns an independent
+transaction, not an identity map. Choosing another channel does not merge object state or coordinate commits.
 Both libraries require deliberate transaction boundaries, but Session lifecycle
 rules are not a substitute for Asqueel's [transaction contract](transactions.md).
 See SQLAlchemy's [Session basics](https://docs.sqlalchemy.org/en/20/orm/session_basics.html).

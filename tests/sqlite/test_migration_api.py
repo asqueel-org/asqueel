@@ -29,7 +29,7 @@ def item_columns(path):
 
 def test_plan_changes_nothing_and_migrate_creates_the_tables(tmp_path):
     path = tmp_path / 'sample.db'
-    db = AsqueelDb(recipe(path)).session()
+    db = AsqueelDb(recipe(path)).open()
     try:
         plan = db.migration_plan()
         assert 'CREATE TABLE' in plan['sql']
@@ -57,7 +57,7 @@ def test_migrate_on_an_up_to_date_database_returns_an_empty_plan(tmp_path):
 
 def test_a_database_declared_in_a_host_configuration_migrates(tmp_path):
     path = tmp_path / 'chat.db'
-    db = AsqueelDb(mounted_node(path)).session()
+    db = AsqueelDb(mounted_node(path)).open()
     try:
         db.migrate()
         db.table('chat.message').insert({'id': 1, 'text': 'ciao'})
@@ -90,7 +90,7 @@ def test_a_change_sqlite_cannot_apply_is_refused_before_any_ddl(tmp_path):
 
 def test_an_in_memory_sqlite_database_can_be_migrated_without_files(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    db = AsqueelDb(recipe(':memory:')).session()
+    db = AsqueelDb(recipe(':memory:')).open()
     try:
         plan = db.migration_plan()
         assert 'CREATE TABLE' in plan['sql']

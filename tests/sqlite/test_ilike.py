@@ -19,7 +19,7 @@ def database(tmp_path):
     table.column('id', dtype='L')
     table.column('name', dtype='T')
     table.column('ilike_label', dtype='T')
-    db = AsqueelDb(config).session()
+    db = AsqueelDb(config).open()
     try:
         yield db
     finally:

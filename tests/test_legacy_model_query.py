@@ -37,7 +37,7 @@ def sqlite_db(path):
     root.connection('main', database=str(path))
     table = root.packages().package('app', sqlschema='main', sqlprefix=False).table('item', pkey='id')
     table.column('id', dtype='L')
-    db = AsqueelDb(source).session()
+    db = AsqueelDb(source).open()
     db.execute('CREATE TABLE item (id INTEGER PRIMARY KEY)')
     for key in (1, 2, 3):
         db.execute('INSERT INTO item VALUES (:id)', {'id': key})

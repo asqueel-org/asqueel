@@ -135,7 +135,7 @@ def _pg_recipe(dsn, schema, dtype, notnull=False):
 
 
 def _filled(dsn, schema, values):
-    runtime = AsqueelDb(_pg_recipe(dsn, schema, 'T')).session()
+    runtime = AsqueelDb(_pg_recipe(dsn, schema, 'T')).open()
     try:
         runtime.migrate()
         for index, value in enumerate(values, 1):

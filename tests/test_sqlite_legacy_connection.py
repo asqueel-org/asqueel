@@ -48,7 +48,7 @@ def _rows(db, statement):
 
 
 def _migrated(path, options=None):
-    db = AsqueelDb(_recipe(path, options)).session()
+    db = AsqueelDb(_recipe(path, options)).open()
     db.migrate()
     return db
 
@@ -98,7 +98,7 @@ def test_foreign_keys_are_on_by_default(tmp_path):
 def test_the_foreign_keys_connection_option_switches_them_off(tmp_path):
     path = tmp_path / 'sample.db'
     _migrated(path).shared.close()
-    db = AsqueelDb(_recipe(path, options={'foreignKeys': False})).session()
+    db = AsqueelDb(_recipe(path, options={'foreignKeys': False})).open()
     try:
         assert _rows(db, 'PRAGMA foreign_keys') == [(0,)]
         db.table('app.invoice').insert({'id': 1, 'customer_id': 99})
@@ -119,7 +119,7 @@ def test_the_foreign_keys_option_is_refused_on_postgresql_before_connecting():
     db = None
     try:
         with pytest.raises(ValueError, match='foreignKeys'):
-            db = AsqueelDb(WithOption).session()
+            db = AsqueelDb(WithOption).open()
             db.execute('SELECT 1').close()
     finally:
         if db is not None:

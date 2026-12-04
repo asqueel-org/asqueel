@@ -8,7 +8,7 @@ import sqlite3
 import psycopg
 import pytest
 
-from asqueel import TransactionStateError, session
+from asqueel import TransactionStateError
 from asqueel.errors import DeferredCommitError
 from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
@@ -135,9 +135,9 @@ def failing_close(connection):
     raise RuntimeError('cleanup')
 
 
-def test_session_propagates_a_cleanup_failure_after_a_successful_body(db):
+def test_close_propagates_a_cleanup_failure_after_a_successful_body(db):
     with pytest.raises(RuntimeError, match='cleanup'):
-        opened = session(db)
+        opened = db.shared.open()
         try:
             opened.execute('SELECT 1').close()
             opened.adapter.close = failing_close

@@ -135,14 +135,20 @@ then takes them:
 | `app.get_db("betadb")` | the server's `betadb` |
 | `app.get_db("chat:alfadb")` | the `alfadb` of application `chat` |
 
-Each take returns the main [`SessionDb`](transactions.md#sessions) of the
-call: `shared.session()` on the shared `AsqueelDb`. A new session starts from
-the environment defaults, so a call never sees the context left by a previous
-call. A session already open in the call, taken through another owner, is used
-as it is. At the end of the call the host calls `release_databases()` on the
-owner the call used: it closes the sessions opened through that owner, which
-rolls back what was not committed and closes the connections. Each call,
-whether a thread or a `contextvars` context, releases only its own takes.
+Each take returns the [`ContextDb`](transactions.md#sessions) of the call on
+that database. Every take in the same call returns the same object, held in a
+`ContextVar`. `app.get_db()` without a name returns the same object as
+`app.db`. The first take of a call opens the `ContextDb` with the environment
+defaults, so a call never sees the context left by a previous call. A
+`ContextDb` already open in the call, taken through another owner, is used as
+it is.
+
+At the end of the call the host calls `release_databases()` on the owner that
+the call used. It ends the `ContextDb` objects opened through that owner, with
+their channels. It rolls back what was not committed, with a warning, and
+closes the connections. Each `contextvars` context releases only its own
+takes. These objects have no `close()`, no `abort()` and no `with`: only the
+host ends them.
 
 ## Boundaries of customization
 

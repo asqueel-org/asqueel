@@ -21,7 +21,7 @@ step below on both databases.
 | Alias columns | `aliasColumn` through to-one paths, with inherited metadata, `originalColumn` and the declared `relation_path`. | Read-only: an alias key in a write mapping is skipped. |
 | Writes | `insert`, `update`, `delete` with the legacy write cycle: table triggers, column triggers, `protect_*`, `onDelete`/`onUpdate` of the related records. `insertOrUpdate`, `lock`. `query(...).update()` / `.delete()` write the selected rows record by record; an update changing the logical-deletion field cascades to the children. `sql_insert`, `sql_update`, `sql_delete` write without triggers; `query(...).sql_update()` / `.sql_delete()` write the rows a query selects. | See the refusals below. |
 | Keys | A key left empty is generated: `max(key)+1` for integer keys, a 22-character UUID for text keys with size 22 or no size, or `newPkeyValue()` overridden by the table. | `max(key)+1` is not safe under concurrent inserts; use a `serial` column or your own generator. |
-| Transactions | Implicit start, explicit `db.commit()` / `db.rollback()`, one `SessionDb` per call with named sessions, `deferToCommit`, `deferAfterCommit`, `deferredRaise`. | No async API, no savepoints, no automatic retry. |
+| Transactions | Implicit start, explicit `db.commit()` / `db.rollback()`, one `ContextDb` per call with channels through `tempEnv(connectionName=...)`, `deferToCommit`, `deferAfterCommit`, `deferredRaise`. | No async API, no savepoints, no automatic retry. |
 | Row policies | Partition, draft and logical-deletion filters on reads; physical partition guards on writes. | Draft/logical-deletion exclusions remain read filters. |
 
 The [DuckDB adapter](duckdb.md) supports embedded reads and writes on existing schemas. It requires explicit DuckDB DDL and refuses row/table locking.
@@ -106,8 +106,8 @@ execution.
 
 The `formulaColumn_<x>()` methods of a table run once and their columns are
 kept in `currentEnv`: they are evaluated again only after
-`clearCurrentEnv()`. A new `SessionDb` starts from a fresh environment, so each call evaluates
-them again; within one session, an application that wants fresh dynamic
+`clearCurrentEnv()`. A new `ContextDb` starts from a fresh environment, so each call evaluates
+them again. Within one `ContextDb`, an application that wants fresh dynamic
 columns clears the environment itself.
 
 ## Policy boundaries
@@ -136,13 +136,13 @@ authorization.
 
 ## Transaction and value boundaries
 
-`AsqueelDb` holds the shared model and configuration; `SessionDb` is the one
-call, with one execution implementation. Table operations and `db.execute()`
-of a session use its selected connection until explicit commit or rollback.
-Connections open lazily and are retained for reuse. `execute()` never commits
-automatically; there is no public transaction object. `close()` rolls back
-pending work and closes the session; `closeConnection()` rolls back and closes
-the connection, and the session stays usable. pgbouncer `transaction` pool
+`AsqueelDb` holds the shared model and configuration. `ContextDb` is the
+database of one call, with one execution implementation. Table operations and
+`execute()` of a `ContextDb` use its selected connection until explicit commit
+or rollback. Connections open at first use and are kept for reuse.
+`execute()` never commits automatically. There is no public transaction
+object. `close()` of an object from `open()` raises when work is not
+committed. `abort()` rolls back that work and ends the object. pgbouncer `transaction` pool
 mode is not supported; see [sessions](transactions.md#pgbouncer).
 
 An SQL execution error automatically rolls back the selected named connection.

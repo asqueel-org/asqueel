@@ -51,7 +51,7 @@ def test_external_module_supplies_the_adapter():
 
 
 def test_current_implementation_selects_the_adapter_on_demand():
-    db = empty_database(implementation='sqlite').session()
+    db = empty_database(implementation='sqlite').open()
     try:
         main = db.adapter
         assert list(db.adapters) == ['sqlite']

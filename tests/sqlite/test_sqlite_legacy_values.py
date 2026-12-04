@@ -23,7 +23,7 @@ def recipe(path):
 @pytest.fixture
 def database(tmp_path):
     path = tmp_path / 'values.db'
-    db = AsqueelDb(recipe(path)).session()
+    db = AsqueelDb(recipe(path)).open()
     # Declared types as asqueel-migration's SQLite writer emits them (legacy revTypesDict).
     db.execute('CREATE TABLE app.item (id integer PRIMARY KEY, day date, '
                'moment timestamp, stamp timestamp with time zone, '

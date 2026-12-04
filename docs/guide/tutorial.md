@@ -192,7 +192,7 @@ record holds only the key, so the table reads the full row with a lock before
 running the delete cycle. The invoice's `line_total` then drops to 100.00.
 
 SQL execution errors automatically roll back the selected connection. A Python
-exception requires explicit rollback, as above. Named connections and deferred
+exception requires explicit rollback, as above. Channels and deferred
 callbacks are described in the transaction guide.
 
 ## 7. Own the lifecycle and clean up

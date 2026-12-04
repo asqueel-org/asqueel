@@ -21,13 +21,13 @@ def pgbouncer_db():
 
 def test_repeated_queries_work_in_one_session_and_in_a_second_one():
     # wf:contract: with conninfo = GNR_TEST_PGBOUNCER_DSN (skipped when unset), the same
-    # wf:contract: parametrized query run ten times in one SessionDb returns the same rows
+    # wf:contract: parametrized query run ten times in one ContextDb returns the same rows
     # wf:contract: each time, past psycopg's prepare_threshold of 5; the same ten runs in a
-    # wf:contract: second SessionDb, opened after the first is closed, return the same rows.
+    # wf:contract: second ContextDb, opened after the first is closed, return the same rows.
     db = pgbouncer_db()
     try:
         for _ in range(2):
-            session = db.session()
+            session = db.open()
             try:
                 for _ in range(10):
                     rows = session.execute(QUERY, {'count': 3}).fetchall()
@@ -40,11 +40,11 @@ def test_repeated_queries_work_in_one_session_and_in_a_second_one():
 
 
 def test_a_named_cursor_is_read_inside_its_transaction():
-    # wf:contract: a query read through a cursorname (server-side) cursor in a SessionDb
+    # wf:contract: a query read through a cursorname (server-side) cursor in a ContextDb
     # wf:contract: behind pgbouncer returns all its rows before the commit.
     db = pgbouncer_db()
     try:
-        session = db.session()
+        session = db.open()
         try:
             cursor = session.execute(QUERY, {'count': 3}, cursorname='*')
             assert [tuple(row) for row in cursor.fetchall()] == [(1,), (2,), (3,)]
@@ -61,7 +61,7 @@ def test_a_named_cursor_read_after_commit_raises_the_driver_error():
     # wf:contract: class, so a later WITH HOLD change is a visible decision.
     db = pgbouncer_db()
     try:
-        session = db.session()
+        session = db.open()
         try:
             cursor = session.execute(QUERY, {'count': 3}, cursorname='*')
             session.commit()

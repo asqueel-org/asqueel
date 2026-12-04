@@ -3,19 +3,18 @@
 A host mixes in :class:`AsqueelDbMixin` on its server and on its applications.
 Names follow one rule: ``<owner>:<db>`` is a database of the owner named
 ``<owner>`` (an application), a name without a colon is a database of the
-server. Taking a database hands the main :class:`~asqueel.SessionDb` of the
-current call (``AsqueelDb.session()``); the first take of a call opens it, with
-a fresh ``currentEnv``. A session already open in the call, taken through
-another owner, is used as it is. :meth:`AsqueelDbMixin.release_databases`
-closes every session of the calls this owner opened: the main one and the
-named ones of the same call.
+server. Taking a database hands the :class:`~asqueel.ContextDb` of the
+current call; the first take of a call opens it, with a fresh ``currentEnv``.
+A ContextDb already open in the call, taken through another owner, is used as
+it is. :meth:`AsqueelDbMixin.release_databases` ends every ContextDb of the
+calls this owner opened, with their channels.
 """
 from __future__ import annotations
 
 from threading import Lock
 from weakref import WeakSet
 
-from .application import AsqueelDb, SessionDb
+from .application import AsqueelDb, ContextDb
 
 #: Name of the database ``db`` returns.
 DEFAULT_DB = 'default'
@@ -36,8 +35,8 @@ class AsqueelDbMixin:
         # Owner state, not call state: the call is found through each database's
         # current session. Taken = reached through this owner; opened = this owner opened it.
         self._asqueel_reached: dict[AsqueelDb, None] = {}
-        self._asqueel_taken_sessions: WeakSet[SessionDb] = WeakSet()
-        self._asqueel_opened_sessions: WeakSet[SessionDb] = WeakSet()
+        self._asqueel_taken_sessions: WeakSet[ContextDb] = WeakSet()
+        self._asqueel_opened_sessions: WeakSet[ContextDb] = WeakSet()
         self._asqueel_lock = Lock()
         super().__init__(*args, **kwargs)
 
@@ -54,7 +53,7 @@ class AsqueelDbMixin:
         return self._asqueel_dbs
 
     @staticmethod
-    def _call_main(shared: AsqueelDb) -> SessionDb | None:
+    def _call_main(shared: AsqueelDb) -> ContextDb | None:
         """The open main session of the current call on ``shared``, if any."""
         current = shared._current_session.get()
         if current is None or current._closed:
@@ -63,7 +62,7 @@ class AsqueelDbMixin:
         return None if main is None or main._closed else main
 
     @property
-    def taken_databases(self) -> list[SessionDb]:
+    def taken_databases(self) -> list[ContextDb]:
         """The sessions taken through this owner in the current call, in order."""
         with self._asqueel_lock:
             reached = list(self._asqueel_reached)
@@ -85,22 +84,29 @@ class AsqueelDbMixin:
         return db
 
     @property
-    def db(self) -> SessionDb:
-        """The main session of this owner's ``default`` database, or of the server's when it has none."""
-        owner = self if DEFAULT_DB in self.asqueel_dbs else self.asqueel_owner('')
-        return self._take(owner, DEFAULT_DB)
+    def db(self) -> ContextDb:
+        """The ContextDb of the current call on the default database: the same object as ``get_db()``."""
+        return self.get_db()
 
-    def get_db(self, name: str) -> SessionDb:
-        """``chat:alfadb`` is a database of application ``chat``; ``betadb`` one of the server."""
+    def get_db(self, name: str | None = None) -> ContextDb:
+        """The ContextDb of the current call on the database ``name``.
+
+        Without a name: this owner's ``default`` database, or the server's when
+        it has none. ``chat:alfadb`` is a database of application ``chat``;
+        ``betadb`` one of the server.
+        """
+        if name is None:
+            owner = self if DEFAULT_DB in self.asqueel_dbs else self.asqueel_owner('')
+            return self._take(owner, DEFAULT_DB)
         owner_name, _, db_name = name.rpartition(':')
         return self._take(self.asqueel_owner(owner_name), db_name)
 
     def release_databases(self) -> None:
-        """Close the sessions of the current call opened through this owner, the named ones of the call included.
+        """End the ContextDb objects of the current call opened through this owner, with their channels.
 
-        The call is reached through each database's current session, also when the
-        application already closed the main one. A session that refuses to close
-        stays tracked: a later release tries it again.
+        Work not committed is rolled back with a warning. The call is reached
+        through each database's current ContextDb. A ContextDb that refuses to
+        end stays tracked: a later release tries it again.
         """
         with self._asqueel_lock:
             reached = list(self._asqueel_reached)
@@ -121,7 +127,7 @@ class AsqueelDbMixin:
                     if session._closed:
                         continue
                     try:
-                        session.close()
+                        session._close(warn=True)
                     except BaseException as failure:
                         closed = False
                         if error is None:
@@ -133,13 +139,13 @@ class AsqueelDbMixin:
         if error is not None:
             raise error
 
-    def _take(self, owner: AsqueelDbMixin, db_name: str) -> SessionDb:
+    def _take(self, owner: AsqueelDbMixin, db_name: str) -> ContextDb:
         shared = owner.asqueel_dbs.get(db_name)
         if shared is None:
             prefix = f'{owner.asqueel_owner_name}:' if owner.asqueel_owner_name else ''
             raise KeyError(f'no database {prefix}{db_name}')
         opened = self._call_main(shared) is None
-        db = shared.session()
+        db = shared._session()
         with self._asqueel_lock:
             self._asqueel_reached.setdefault(shared)
             self._asqueel_taken_sessions.add(db)

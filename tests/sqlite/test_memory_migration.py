@@ -23,7 +23,7 @@ def source(filename=':memory:', schema='shop'):
 def session(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model, table = source()
-    db = AsqueelDb(model).session()
+    db = AsqueelDb(model).open()
     try:
         db.migrate()
         yield db, model, table
@@ -192,7 +192,7 @@ def test_secondary_connections_cannot_be_migrated_or_reloaded(session):
         with pytest.raises(TransactionStateError, match='one session at a time'):
             db.execute('SELECT 1')
     with pytest.raises(TransactionStateError, match='one session at a time'):
-        db.session('secondary')
+        db.shared.open()
     db.reloadModel(model)
     assert db.migration_plan()['empty']
 
@@ -212,7 +212,7 @@ def test_two_memory_handles_are_independent_and_keep_data_until_the_database_clo
     db, model, _ = session
     db.table('shop.product').insert({'code': 'TEA', 'name': 'Tea'})
     db.commit()
-    other = AsqueelDb(model).session()
+    other = AsqueelDb(model).open()
     try:
         assert not other.migration_plan()['empty']
         other.migrate()
@@ -230,7 +230,7 @@ def test_two_memory_handles_are_independent_and_keep_data_until_the_database_clo
 def test_main_schema_uses_memory_too(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model, _ = source(schema='main')
-    db = AsqueelDb(model).session()
+    db = AsqueelDb(model).open()
     try:
         db.migrate()
         db.table('shop.product').insert({'code': 'TEA', 'name': 'Tea'})

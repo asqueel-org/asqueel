@@ -16,7 +16,7 @@ def db(mysql_server):
     params, _ = mysql_server
     database = empty_database(implementation='mysql', connect_kwargs=params)
     try:
-        yield database.session()
+        yield database.open()
     finally:
         database.close()
 
