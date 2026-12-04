@@ -53,11 +53,9 @@ class Accounting(SqlDatabaseConfig):
 
 
 db = AsqueelDb(Accounting)
-try:
-    # Compiles without connecting. Physical tables must exist before fetch().
-    print(db.table('app.invoice').query(columns='$id, $total, $has_lines').sqltext)
-finally:
-    db.closeConnection()
+# Compiles without connecting. Physical tables must exist before fetch().
+print(db.table('app.invoice').query(columns='$id, $total, $has_lines').sqltext)
+db.close()
 
 ```
 

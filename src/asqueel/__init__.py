@@ -12,7 +12,7 @@ from __future__ import annotations
 from importlib import import_module
 
 from .builder import SqlBuilder
-from .application import AsqueelDb, SessionDb
+from .application import AsqueelDb, ContextDb
 from .application_table import (
     SqlTable, SqlQuery,
     RecordNotFoundError, RecordMultipleRowsError,
@@ -27,7 +27,7 @@ from .contracts import (
 from .object_tree import DbModel
 from .runtime import (
     SqlCursor,
-    TransactionStateError, session,
+    TransactionStateError,
 )
 from .errors import DeferredCommitError, MigrationError
 from .hosting import AsqueelDbMixin
@@ -36,13 +36,13 @@ from .triggers import TriggerStack, TriggerStackItem
 __version__ = "0.10.1"
 
 __all__ = [
-    "AsqueelDb", "SessionDb", "AsqueelDbMixin", "SqlDatabaseConfig",
+    "AsqueelDb", "ContextDb", "AsqueelDbMixin", "SqlDatabaseConfig",
     "SqlTable", "SqlQuery",
     "RecordNotFoundError", "RecordMultipleRowsError",
     "SqlBuilder", "SqlPythonEmitter",
     "CompiledQuery",
     "ResultColumn", "UnsupportedFeatureError",
-    "SqlCursor", "session",
+    "SqlCursor",
     "TransactionStateError", "DbModel",
     "QueryCompiler",
     "UnusedQueryParameterWarning", "RowPolicies",

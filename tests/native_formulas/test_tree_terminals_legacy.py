@@ -21,7 +21,7 @@ def live_database(executor, state=None):
         implementation, conninfo, connect_kwargs = connection_settings(executor.config)
         config.source['db'].attr.update(implementation=implementation, conninfo=conninfo,
                                         connect_kwargs=connect_kwargs)
-        tree = AsqueelDb(config).session()
+        tree = AsqueelDb(config).open()
         try:
             tree.currentEnv.update(dict(executor.currentEnv))
             yield tree

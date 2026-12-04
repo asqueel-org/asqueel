@@ -116,7 +116,7 @@ def layout_database(tmp_path):
     root = config.source.db('layout', implementation='sqlite')
     root.connection('main', database=str(tmp_path / 'layout.sqlite'))
     root.packages().package('sales', path=str(folder))
-    return folder, AsqueelDb(config).session()
+    return folder, AsqueelDb(config).open()
 
 
 def test_the_package_keeps_its_path_in_the_source(tmp_path):

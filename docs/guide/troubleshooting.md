@@ -56,16 +56,18 @@ or its physical-name mapping differs from the existing database.
 
 | Symptom | Explanation and recovery |
 |---|---|
-| Writes disappear after closing a session or after `closeConnection()` | Both roll back pending work. Call `db.commit()` before the end of the session. |
+| Writes disappear at the end of a request | The host rolls back the work that is not committed, with a warning. Call `self.db.commit()` before the end of the call. |
+| `TransactionStateError` at `close()`: work not committed | `close()` on an object from `open()` refuses work that is not committed. Call `commit()` or `abort()` first. |
 | Connection is rollback-only | A table/shared write hook failed or rollback failed. Roll back explicitly; ordinary SQL execution errors already trigger automatic rollback. |
 | `UnusedQueryParameterWarning` | A query keyword is not used by the query (often a misspelled parameter name). The query still runs; the warning names the keyword and the parameters the query uses. |
 | `RecordNotFoundError` | No visible record matched, or a hooked write failed to identify its row. Review the selector and scope. |
 | `RecordMultipleRowsError` | A record read or hooked update/delete matched more than one row. Fix the selector; do not hide matches with a limit. |
-| `TransactionStateError`: the shared AsqueelDb holds no connection | Statements run on a `SessionDb`: call `db.session()` and work on the session it returns. |
-| `TransactionStateError`: session closed | A closed `SessionDb` refuses any use. Open a new one with `shared.session()`. |
-| `TransactionStateError`: already executing | One `SessionDb` was used by two threads at once. Give each concurrent worker its own call and session. |
-| `TransactionStateError` on a `:memory:` database | A `:memory:` database lends its connection to one session at a time. Close the open session first. |
-| Warning `closed with uncommitted work, rolled back` | A session closed cleanly with uncommitted work. Commit or roll back before closing; see [sessions](transactions.md#close-with-uncommitted-work). |
+| `TransactionStateError`: the shared AsqueelDb holds no connection | Statements run on a `ContextDb`. In a request use `self.db`. In a script use `mydb = db.open()`. |
+| `TransactionStateError`: session closed | A `ContextDb` after `close()` or `abort()` refuses any use. Open a new one with `db.open()`. |
+| `AttributeError` on `self.db.close()`, or `TypeError` on `with self.db:` | The host ends the `ContextDb` of a request. Only an object from `db.open()` has `close()`, `abort()` and the `with`. |
+| `TransactionStateError`: already executing | Two threads used one `ContextDb` at the same time. Give each concurrent worker its own `db.open()`. |
+| `TransactionStateError` on a `:memory:` database | A `:memory:` database lends its connection to one `ContextDb` at a time. End the open `ContextDb` first. |
+| Warning `closed with uncommitted work, rolled back` | The host or `AsqueelDb.close()` ended a `ContextDb` with work not committed. Commit or roll back before the end of the call; see [sessions](transactions.md#close-with-uncommitted-work). |
 | Commit raised a driver error | The server outcome was not confirmed. Reconcile using application identifiers before retrying. |
 
 Driver exceptions such as `psycopg.errors.UniqueViolation` propagate unchanged.

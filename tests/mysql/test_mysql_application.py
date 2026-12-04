@@ -29,7 +29,7 @@ def application(mysql_server):
             ticket.column('id', dtype='serial')
             ticket.column('note', dtype='T')
 
-    db = AsqueelDb(Recipe).session()
+    db = AsqueelDb(Recipe).open()
     try:
         db.migrate()
         db.commit()

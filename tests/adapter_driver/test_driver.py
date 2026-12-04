@@ -57,7 +57,7 @@ class SqlDbAdapter(SqlDbBaseAdapter):
 
 def test_generic_runtime_injected_driver_affinity_and_original_errors():
     def scenario():
-        db = empty_database(implementation=FAKE).session()
+        db = empty_database(implementation=FAKE).open()
         try:
             driver = db.adapter
             result = db.execute(CompiledQuery('ok', dialect='fake', binding='fake'))
@@ -75,7 +75,7 @@ def test_generic_runtime_injected_driver_affinity_and_original_errors():
 
 def test_runtime_rejects_profile_before_connect_or_execute():
     def scenario():
-        db = empty_database(implementation=FAKE).session()
+        db = empty_database(implementation=FAKE).open()
         try:
             driver = db.adapter
             with pytest.raises(ValueError, match='profile'):
@@ -123,7 +123,7 @@ class SqlDbAdapter(SqlDbBaseAdapter):
     def rollback(self, conn): pass
     def close(self, conn): pass
 def main():
-    db = empty_database(implementation='fake:__main__').session()
+    db = empty_database(implementation='fake:__main__').open()
     try:
         db.execute(CompiledQuery('x', dialect='fake', binding='fake'))
     finally:

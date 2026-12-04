@@ -51,7 +51,7 @@ def application(tmp_path):
                 audit.column('id', dtype='I')
                 audit.column('item_id', dtype='I').relation('app.item.id', foreign_key=True)
 
-        db = AsqueelDb(Recipe).session()
+        db = AsqueelDb(Recipe).open()
 
         def rows(table):
             return observer.execute(sql.SQL('SELECT * FROM {}.{} ORDER BY id').format(
@@ -213,7 +213,7 @@ def test_shared_database_threads_have_independent_postgres_connections(applicati
     barrier = Barrier(2)
 
     def worker(key, commit):
-        session = db.shared.session()
+        session = db.shared.open()
         try:
             session.updateEnv(worker=key)
             with session.tempEnv(connectionName='worker'):

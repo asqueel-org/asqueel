@@ -2,7 +2,7 @@
 
 `Database(driver=...)` possiede il lifecycle delle connessioni.
 `PostgresDatabase` seleziona `PsycopgDriver`; `AsqueelDb` usa la configurazione
-applicativa. Le operazioni eseguono su una `SessionDb`, una per chiamata.
+applicativa. Le operazioni eseguono su una `ContextDb`, una per chiamata.
 
 ```python
 from asqueel import PostgresDatabase, CompiledQuery
@@ -37,21 +37,21 @@ fallita ha aperto nuovo lavoro SQL, quel lavoro richiede rollback.
 
 Un errore del driver durante commit/rollback può lasciare un esito incerto:
 non ripetere automaticamente le scritture. La connessione viene scartata.
-`closeConnection()` fa rollback e chiude la connessione della sessione; la
-sessione resta utilizzabile e l'istruzione successiva apre una nuova
-connessione. `db.session()` apre la sessione principale della chiamata con un
-`currentEnv` nuovo; `close()` la chiude. In una richiesta l'host apre la sessione
-alla prima lettura della property `db` e la chiude a fine chiamata. La conclusione durante hook o callback
+`db.open()` dà una nuova `ContextDb` con un `currentEnv` nuovo. `close()` la
+chiude e solleva un errore se c'è lavoro non committato; `abort()` fa rollback
+e la chiude. In una richiesta l'host apre la `ContextDb` alla prima lettura
+della property `db` e la chiude a fine chiamata, con rollback e warning. La conclusione durante hook o callback
 è protetta dai controlli di rientranza.
 
 ## Thread, ambiente e driver
 
 Modello e configurazione stanno nell'`AsqueelDb` condiviso da tutte le
 chiamate. Connessioni, callback, ambiente e trigger stack stanno nella
-`SessionDb` della chiamata; la sessione corrente sta in un `ContextVar`
-dell'`AsqueelDb`, quindi ogni contesto `contextvars` è una chiamata separata.
-Una sessione può passare tra thread della sua chiamata; l'uso concorrente
-solleva `TransactionStateError`. Ogni chiamata deve chiudere le proprie sessioni. Non condividere i record interni delle connessioni.
+`ContextDb` della chiamata; nell'host la `ContextDb` corrente sta in un
+`ContextVar` dell'`AsqueelDb`, quindi ogni contesto `contextvars` è una
+chiamata separata. Una `ContextDb` può passare tra thread della sua chiamata;
+l'uso concorrente solleva `TransactionStateError`. Ogni `ContextDb` data da
+`open()` va chiusa con `close()` o `abort()`. Non condividere i record interni delle connessioni.
 Le classi applicative condivise non devono conservare stato di richiesta negli
 attributi. Questo contratto non rende thread-safe oggetti Bag condivisi e mutati
 manualmente, né rende il runtime async-safe.
@@ -73,7 +73,7 @@ async è analizzata nel [documento 26](design/26-async-portability.md).
 
 ## Verifiche
 
-Le suite runtime verificano isolamento per chiamata, sessioni nominate,
+Le suite runtime verificano isolamento per chiamata, canali (`connectionName`),
 CRUD, callback, rollback, cleanup ed errori di completamento. PostgreSQL e SQLite
 sono esercitati su connessioni reali. `scripts/demo_native.py` verifica il
 percorso PostgreSQL con commit/rollback espliciti e uno schema temporaneo.

@@ -76,7 +76,7 @@ def test_a_search_keeps_the_active_sort_and_a_sort_keeps_the_active_seed(db):
     assert ids(cached) == [1, 5, 0, 4, 6]
     assert cached.sort(None) is None
     assert ids(cached) == [0, 1, 4, 5, 6]
-    other = AsqueelDb(db.shared.config.builder).session()
+    other = AsqueelDb(db.shared.config.builder).open()
     try:
         assert [row['id'] for row in other.table('app.item').cached('u:q').query(columns='id').fetch()] == [0, 1, 4, 5, 6]
     finally:

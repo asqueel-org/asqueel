@@ -182,7 +182,7 @@ def live(request, tmp_path):
         schema = 'wc_' + uuid4().hex[:8]
         source, prefix = recipe('postgres', conninfo=postgres_dsn(), schema=schema), f'"{schema}".'
     shared = bind(source)
-    database = shared.session()
+    database = shared.open()
     try:
         if prefix:
             database.execute(f'CREATE SCHEMA {prefix[:-1]}')

@@ -8,7 +8,7 @@ from tests.unit_of_work import empty_database
 
 
 def test_adapter_is_loaded_into_the_same_runtime():
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     try:
         db.execute('CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT)')
         db.commit()
@@ -27,7 +27,7 @@ def test_adapter_is_loaded_into_the_same_runtime():
                                'SELECT :value AS `:identifier`',
                                'SELECT :value AS [:identifier]'])
 def test_binding_protects_sqlite_literals_and_identifiers(sql):
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     try:
         result = db.execute(sql, {'value': "O'Reilly"})
         assert "O'Reilly" in result.fetchall()[0].values()
@@ -37,7 +37,7 @@ def test_binding_protects_sqlite_literals_and_identifiers(sql):
 
 
 def test_invalid_profile_does_not_connect_and_missing_binding_becomes_null():
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     driver = db.adapter
     with pytest.raises(ValueError, match='profile'):
         db.execute(CompiledQuery('SELECT 1'))
@@ -59,7 +59,7 @@ def test_invalid_profile_does_not_connect_and_missing_binding_becomes_null():
     ('CREATE TABLE item (id integer)', (ResultColumn('id'),), 'without a result set'),
 ])
 def test_result_metadata_failures_roll_back(sql, columns, message):
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     try:
         with pytest.raises(ValueError, match=message):
             db.execute(CompiledQuery(sql, columns=columns, dialect='sqlite', binding='sqlite_named'))
@@ -70,7 +70,7 @@ def test_result_metadata_failures_roll_back(sql, columns, message):
 
 
 def test_native_foreign_key_failure_rolls_back_prior_work():
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     try:
         db.execute('CREATE TABLE parent (id integer primary key)')
         db.execute('CREATE TABLE child (id integer primary key, parent_id integer references parent(id))')
@@ -85,7 +85,7 @@ def test_native_foreign_key_failure_rolls_back_prior_work():
 
 
 def test_direct_prepared_query_preserves_parameters_and_checks_metadata():
-    db = empty_database(':memory:', implementation='sqlite').session()
+    db = empty_database(':memory:', implementation='sqlite').open()
     driver = db.adapter
     metadata = (ResultColumn('value', 'T', 'app.item.value'),)
     from dataclasses import replace

@@ -21,7 +21,7 @@ def db():
     ticket.column('id', dtype='serial')
     database = AsqueelDb(source)
     try:
-        yield database.session()
+        yield database.open()
     finally:
         database.close()
 

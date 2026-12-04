@@ -25,7 +25,7 @@ def db(request, tmp_path_factory):
             else {'database': str(tmp_path_factory.mktemp('sq_methods') / 'test.db')}
         ),
     )
-    db = AsqueelDb(config).session()
+    db = AsqueelDb(config).open()
     try:
         install(db)
         quote = db.adapter.adaptSqlName

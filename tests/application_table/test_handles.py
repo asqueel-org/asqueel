@@ -48,7 +48,7 @@ def make_db(tmp_path):
 
     def make(customer_methods=''):
         source = recipe(tmp_path / f'handles{len(opened)}.db', tmp_path / f'app{len(opened)}', customer_methods)
-        database = AsqueelDb(source).session()
+        database = AsqueelDb(source).open()
         opened.append(database)
         for statement in DDL:
             database.execute(statement)

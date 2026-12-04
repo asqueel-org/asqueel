@@ -34,8 +34,9 @@ class Request:
 
     def cleanup(self):
         try:
-            # tempEnv(connectionName='auxiliary') runs on the call's session of that name.
-            self.shared_db.session('auxiliary').closeConnection()
+            # closeConnection() closes only the main connection: the channel 'auxiliary' rolls back here.
+            with self.shared_db.tempEnv(connectionName='auxiliary'):
+                self.shared_db.rollback()
             self.shared_db.closeConnection()
         finally:
             self.shared_db.clearCurrentEnv()
@@ -56,7 +57,7 @@ def test_next_request_inherits_no_pending_work_or_context(tmp_path, backend, fai
                 database = root.db(implementation='postgres', conninfo=postgres_dsn())
             database.packages().package(schema, sqlschema=schema, sqlprefix=False, path=path)
 
-    db = AsqueelDb(Configuration).session()
+    db = AsqueelDb(Configuration).open()
     trace = []
 
     def fail():

@@ -87,7 +87,7 @@ def database(request):
     config, _ = source(implementation=backend, schema=schema,
                        conninfo=':memory:' if backend == 'sqlite' else postgres_dsn(), explicit=explicit)
     shared = AsqueelDb(config)
-    db = shared.session()
+    db = shared.open()
     prefix = f'"{schema}".'
     created = False
     try:

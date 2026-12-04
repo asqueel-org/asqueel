@@ -31,7 +31,7 @@ def application(filename, key_dtype='serial', **relation_options):
 def db(request, tmp_path):
     filename = tmp_path / 'sales.duckdb' if request.param == 'file' else ':memory:'
     shared = application(filename)
-    session = shared.session()
+    session = shared.open()
     try:
         session.execute('CREATE SEQUENCE item_seq').close()
         session.execute('CREATE TABLE customer (id BIGINT PRIMARY KEY, name VARCHAR)').close()
@@ -96,7 +96,7 @@ def test_error_rolls_back_and_session_reopens(db):
     db.commit()
     shared = db.shared
     db.close()
-    assert shared.session().table('sales.customer').query().fetchPkeys() == [2]
+    assert shared.open().table('sales.customer').query().fetchPkeys() == [2]
 
 
 def test_unavailable_capabilities_are_explicit(db):
@@ -112,7 +112,7 @@ def test_memory_database_is_not_migrated():
     shared = application(':memory:')
     try:
         with pytest.raises(MigrationError, match='not :memory:'):
-            shared.session().migration_plan()
+            shared.open().migration_plan()
     finally:
         shared.close()
 
@@ -124,7 +124,7 @@ def test_migrate_creates_then_extends_a_file(tmp_path):
     filename = tmp_path / 'fresh.duckdb'
     shared = application(filename)
     try:
-        db = shared.session()
+        db = shared.open()
         db.migrate()
         db.table('sales.customer').insert({'id': 1, 'name': 'Ada'})
         db.table('sales.item').insert({'id': 10, 'customer_id': 1, 'amount': Decimal('2.50')})
@@ -161,7 +161,7 @@ def test_explicit_cascade_is_refused(tmp_path):
     shared = application(tmp_path / 'sales.duckdb', onUpdate_sql='cascade')
     try:
         with pytest.raises(MigrationError):
-            shared.session().migrate()
+            shared.open().migrate()
     finally:
         shared.close()
 

@@ -135,7 +135,7 @@ def db(request):
             admin.cursor().execute(f"CREATE DATABASE {dbname}")
         server = dict(params, dbname=dbname)
     owner = AsqueelDb(model(dialect, server))
-    session = owner.session()
+    session = owner.open()
     create = "CREATE TEMP TABLE" if dialect == "postgres" else "CREATE TABLE"
     try:
         for name, columns in TABLES.items():

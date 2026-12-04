@@ -62,23 +62,29 @@ logical names without `$`. `delete` must remove exactly one row. See
 ## Lifecycle and context
 
 ```python
-shared = AsqueelDb(Recipe)
-db = shared.session()                     # In a request: self.db, given by the host.
-try:
-    with db.tempEnv(organization=10):     # Context only; does not open a connection.
-        db.table("app.document").insert({"id": 100, "title": "Example"})
-        db.commit()
-finally:
-    db.close()                            # Rolls back what was not committed.
-shared.close()
+db = AsqueelDb(Recipe)                    # One for each process.
+
+with db.open(user="scheduler") as mydb:    # In a request: self.db, given by the host.
+    with mydb.tempEnv(organization=10):    # Context only; does not open a connection.
+        mydb.table("app.document").insert({"id": 100, "title": "Example"})
+    mydb.commit()                          # close() raises when work is not committed.
+
+db.close()                                 # Shutdown: ends every open ContextDb.
 
 ```
 
-Use `db.commit()` / `db.rollback()` for explicit completion.
-`AsqueelDb` is shared by every call; `shared.session(**env)` returns the
-`SessionDb` of the current call, with its own connection and environment.
-Closing a session rolls back what was not committed.
-Even reads open transactions. Nested tempEnv scopes are supported; savepoints are not.
+| Need | Code |
+|---|---|
+| The database of a request | `self.db`, or `self.get_db('foo')` for another database |
+| A new database of one call, in a script | `mydb = db.open(**env)` |
+| End it | `mydb.close()` after `mydb.commit()`, or `mydb.abort()` |
+| Explicit completion | `mydb.commit()` / `mydb.rollback()` |
+| A separate transaction in the call | `with mydb.tempEnv(connectionName='log'):` |
+
+`AsqueelDb` is shared by every call. A `ContextDb` is the database of one
+call, with its own connection and environment. The host ends the `ContextDb`
+of a request and rolls back what was not committed. Even reads open
+transactions. Nested tempEnv scopes are supported; savepoints are not.
 See [sessions](transactions.md#sessions).
 
 ## Defaults that matter

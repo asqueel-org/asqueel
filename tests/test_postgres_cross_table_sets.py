@@ -57,7 +57,7 @@ def model():
 @pytest.fixture(scope="module")
 def app():
     dbroot = AsqueelDb(model())
-    db = dbroot.session()
+    db = dbroot.open()
     statements = [
         "CREATE TEMP TABLE region(id integer, name text)",
         "INSERT INTO region VALUES (1,'West'),(2,'East')",
@@ -187,7 +187,7 @@ def test_composite_navigation_requires_matching_positional_physical_members(app)
 
 def test_same_database_owner_different_sessions_rejected_before_execution(app):
     owner, db = app
-    other = owner.session("different_call_session")
+    other = owner.open()
     try:
         a = db.table("app.invoice").query("$who")
         b = other.table("app.payment").query("$payer")
@@ -195,7 +195,7 @@ def test_same_database_owner_different_sessions_rejected_before_execution(app):
             a + b
         assert not other._connections
     finally:
-        other.closeConnection()
+        other.close()
 
 
 @pytest.mark.parametrize(

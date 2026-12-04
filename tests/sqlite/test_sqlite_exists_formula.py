@@ -20,7 +20,7 @@ def recipe(path):
 
 
 def test_an_exists_formula_runs_on_sqlite(tmp_path):
-    db = AsqueelDb(recipe(tmp_path / 'sample.db')).session()
+    db = AsqueelDb(recipe(tmp_path / 'sample.db')).open()
     try:
         db.migrate()
         db.table('app.invoice').insert({'id': 1})

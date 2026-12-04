@@ -179,7 +179,7 @@ def memory_model(implementation, enabled=True, **connection):
     if enabled:
         root.options().cachedFetch()
     declare(root.packages().package('app', sqlschema='app', sqlprefix=False))
-    return AsqueelDb(config).session()
+    return AsqueelDb(config).open()
 
 
 def test_sqlite_memory_raises_at_the_separate_session():

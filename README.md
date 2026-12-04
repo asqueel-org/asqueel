@@ -72,24 +72,27 @@ class Shop(SqlDatabaseConfig):
         columns.column("name", dtype="T", name_long="Customer name")
 
 
-db = AsqueelDb(Shop).session()
-customer = db.table("sales.customer")
-query = customer.query(
-    columns="$id, $name", where="$id >= :minimum_id",
-    minimum_id=1, order_by="$id",
-)
-print(query.sqltext)  # Compiles without opening a connection.
+db = AsqueelDb(Shop)
+with db.open() as mydb:
+    customer = mydb.table("sales.customer")
+    query = customer.query(
+        columns="$id, $name", where="$id >= :minimum_id",
+        minimum_id=1, order_by="$id",
+    )
+    print(query.sqltext)  # Compiles without opening a connection.
 db.close()
 
 ```
 
 Against an existing `sales.customer` table, call `query.fetch()` to get a list
-of mutable Toolbox `NamedList` rows (name and position access). `AsqueelDb` holds the model and configuration shared by every call;
-`db.session()` returns the `SessionDb` of one call, which holds its connection,
-environment and transaction. Table writes and reads share the session's
-connection, opened lazily. Use `db.commit()` and `db.rollback()`.
-`db.close()` rolls back pending work and closes the session. In a request the
-host gives the session as `self.db` and closes it at the end of the call.
+of mutable Toolbox `NamedList` rows (name and position access). `AsqueelDb` holds
+the model and configuration shared by every call. `db.open()` gives a new
+`ContextDb`: the database of one call, with its connection, environment and
+transaction. Table writes and reads share the connection of the `ContextDb`,
+which opens at the first statement. Use `mydb.commit()` and `mydb.rollback()`.
+`mydb.close()` ends the `ContextDb` and raises when work is not committed;
+`mydb.abort()` rolls back that work and ends it. In a request the host gives
+the `ContextDb` of the call as `self.db` and ends it at the end of the call.
 
 Construction does not connect or create tables. The
 [runnable quickstart](docs/guide/quickstart.md) includes explicit disposable

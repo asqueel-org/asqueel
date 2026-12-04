@@ -12,7 +12,7 @@ Application configuration and objects
    :members: SqlDatabaseConfig
 
 .. automodule:: asqueel.application
-   :members: AsqueelDb, SessionDb
+   :members: AsqueelDb, ContextDb
 
 .. automodule:: asqueel.hosting
    :members: AsqueelDbMixin
@@ -36,7 +36,7 @@ Synchronous runtime
 -------------------
 
 .. automodule:: asqueel.runtime
-   :members: SqlCursor, session, TransactionStateError
+   :members: SqlCursor, TransactionStateError
 
 Model and query contracts
 -------------------------

@@ -111,7 +111,7 @@ def db(request, tmp_path):
         schema = 'wcy_' + uuid4().hex[:8]
         source, prefix = recipe('postgres', tmp_path / 'sales', conninfo=postgres_dsn(), schema=schema), f'"{schema}".'
     shared = AsqueelDb(source)
-    database = shared.session()
+    database = shared.open()
     try:
         if prefix:
             database.execute(f'CREATE SCHEMA {prefix[:-1]}')
