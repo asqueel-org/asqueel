@@ -236,14 +236,41 @@ class AsqueelDb(WriteMixin):
         applied to its ``currentEnv``. The ContextDb is a call of its own: its
         channels (``tempEnv(connectionName=...)``) end with it.
         """
+        return self._new_main(self._opened_class, target, env)
+
+    def open_call(self) -> ContextDb:
+        """Give a host a fresh main context independent of any surrounding call.
+
+        The host stores it once per database on the call and passes it back
+        to release_call, including when a worker first accessed the database.
+        """
+        return self._new_main(self._session_class, 'main', {})
+
+    def _new_main(self, session_class: type[ContextDb], target, env) -> ContextDb:
         self._check_open()
         calls: dict[str, ContextDb] = {}
         with self._lock:
             if self._in_memory and any(not session._closed for session in self._open_sessions):
                 raise TransactionStateError('a :memory: database lends its connection to one session at a time')
-            opened = calls['_main_connection'] = self._opened_class(self, '_main_connection', target, env, calls)
+            opened = calls['_main_connection'] = session_class(self, '_main_connection', target, env, calls)
             self._open_sessions.add(opened)
         return opened
+
+    def release_call(self, main: ContextDb) -> None:
+        """End only the explicit main returned to this host, including its channels."""
+        if (not isinstance(main, ContextDb) or main.shared is not self
+                or main._call_sessions.get('_main_connection') is not main
+                or isinstance(main, self._opened_class)):
+            raise ValueError('expected a host main of this database')
+        error = None
+        for session in reversed(list(main._call_sessions.values())):
+            if not session._closed:
+                try:
+                    session._close(warn=True)
+                except BaseException as failure:
+                    error = error or failure
+        if error is not None:
+            raise error
 
     def _session(self, name=None, *, target='main', **env):
         """The ContextDb of the current call: the main one, or the channel called ``name``.
@@ -897,6 +924,8 @@ class _Absent:
         self.name = name
 
     def __get__(self, obj, objtype=None):
+        if self.name in ('open_call', 'release_call'):
+            raise AttributeError(f'{self.name!r} belongs to the shared database')
         raise AttributeError(f'{self.name!r}: the host ends the ContextDb of a call; '
                              'only a ContextDb given by open() has close(), abort() and the with')
 
@@ -912,6 +941,8 @@ class ContextDb(AsqueelDb):
     """
 
     close = _Absent()
+    open_call = _Absent()
+    release_call = _Absent()
 
     def __init__(self, shared, name, target, env, call_sessions):
         self._shared = shared
