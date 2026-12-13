@@ -122,16 +122,12 @@ class AsqueelDbMixin:
         for main in reversed(mains):
             closed = True
             if main in opened:
-                # Named sessions first, the main one last.
-                for session in reversed(list(main._call_sessions.values())):
-                    if session._closed:
-                        continue
-                    try:
-                        session._close(warn=True)
-                    except BaseException as failure:
-                        closed = False
-                        if error is None:
-                            error = failure
+                try:
+                    main.shared.release_call(main)
+                except BaseException as failure:
+                    closed = False
+                    if error is None:
+                        error = failure
             if closed:
                 with self._asqueel_lock:
                     self._asqueel_taken_sessions.discard(main)

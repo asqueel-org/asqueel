@@ -6,6 +6,13 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Hosts with a request registry can use `AsqueelDb.open_call()` and
+  `AsqueelDb.release_call(main)` to own each call's context explicitly.
+  A nested call can finish without closing the outer transaction, even when
+  acquisition and cleanup run on different workers.
+
 ## [0.10.2] — 2026-12-04
 
 ### Fixed
