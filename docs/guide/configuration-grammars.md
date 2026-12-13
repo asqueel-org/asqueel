@@ -150,6 +150,28 @@ closes the connections. Each `contextvars` context releases only its own
 takes. These objects have no `close()`, no `abort()` and no `with`: only the
 host ends them.
 
+## Hosts with a request registry
+
+A host that tracks calls explicitly can use the shared `AsqueelDb` directly.
+For each database, store the result of `open_call()` on the registered call
+at first access. Reuse it for that call across synchronous and async handlers.
+A nested call with its own registration gets a fresh context even when it
+inherits the parent's Python context.
+
+```python
+main = shared.open_call()
+try:
+    handle_request(main)
+finally:
+    shared.release_call(main)
+```
+
+Release after the last worker finishes. The host can release from a different
+worker because it passes the main context explicitly. Release closes the
+channels before the main context, rolls back uncommitted writes with a warning
+and raises the first error after attempting all closes. A context opened by
+`shared.open()` follows the standalone protocol instead.
+
 ## Boundaries of customization
 
 - The effective model is built from a private copy; resolving defaults does not
