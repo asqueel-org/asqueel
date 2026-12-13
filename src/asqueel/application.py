@@ -246,7 +246,7 @@ class AsqueelDb(WriteMixin):
         """
         return self._new_main(self._session_class, 'main', {})
 
-    def _new_main(self, session_class, target, env):
+    def _new_main(self, session_class: type[ContextDb], target, env) -> ContextDb:
         self._check_open()
         calls: dict[str, ContextDb] = {}
         with self._lock:
