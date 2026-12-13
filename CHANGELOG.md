@@ -6,6 +6,8 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.3] — 2026-12-13
+
 ### Added
 
 - Hosts with a request registry can use `AsqueelDb.open_call()` and
