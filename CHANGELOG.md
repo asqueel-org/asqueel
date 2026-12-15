@@ -6,6 +6,14 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.4] — 2026-12-15
+
+### Added
+
+- Read `query.columns` before fetching rows, even when a query returns no
+  records. Each column describes its result name, data type, source and
+  display labels in result order. Explicit aliases are preserved (#113).
+
 ## [0.10.3] — 2026-12-13
 
 ### Added

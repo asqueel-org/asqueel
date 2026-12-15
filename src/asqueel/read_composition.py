@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from ._legacy_sql import embed_field_parameters, split_sql
 from ._sql_parameters import substitute_parameters
-from .compiler import _TreeContext, column_ui
+from .compiler import _TreeContext, model_result_column
 from .projected_relations import ColumnOrigin, common_relation, forward_edge
 from .contracts import ResultColumn, UnsupportedFeatureError
 
@@ -133,7 +133,7 @@ class _DerivedContext(_TreeContext):
             return replace(self.exposed[path], name=name)
         head, _, tail = path.partition(".")
         column = self.model.table(self._relation(head[1:]).target).column(tail)
-        return ResultColumn(name, column.dtype, column.fullname, column_ui(column.fullname, None))
+        return model_result_column(column, name)
 
     def expand_many_operations(self, expression, *, curr=None, projection=False):
         if expression and re.search(r"@\w+\.(?:aggr|order_by)\s*\(", expression):
