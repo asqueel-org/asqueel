@@ -292,6 +292,9 @@ def test_each_branch_keeps_its_order_limit_and_parameters(db):
 
 def test_written_names_keep_their_case_on_every_backend(db):
     named = db.table("app.invoice").query("$who AS Contact", where="$id=:i", i=10)
+    expected = [dict(name="Contact", dtype="I", source="app.invoice.who", name_long=None, name_short=None)]
+    assert named.columns == expected
+    assert db.table("app.invoice").query('$who AS "Contact"').columns == expected
     assert [row["Contact"] for row in named.fetch()] == [1]
     assert fetched(named.query("$Contact")) == [(1,)]
     assert fetched(db.table("app.invoice").query('$who AS "Contact"', where="$id=10").query("$Contact")) == [(1,)]

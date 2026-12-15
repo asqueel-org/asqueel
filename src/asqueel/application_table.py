@@ -180,6 +180,13 @@ class SqlQuery:
             self._compiled = self._compile(self.db.compiler.select)
         return self._compiled
 
+    @property
+    def columns(self):
+        """Ordered result descriptors, available without executing the SELECT."""
+        return [dict(name=field.name, dtype=field.dtype, source=field.source,
+                     name_long=field.ui.get('name_long'), name_short=field.ui.get('name_short'))
+                for field in self.compiled.columns]
+
     def _compile(self, terminal, options=None):
         self.table.db
         self.db._check_open()

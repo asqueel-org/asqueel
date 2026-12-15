@@ -34,6 +34,13 @@ def column_ui(path: str, ui: Mapping[str, Mapping[str, Any]] | None) -> dict[str
     return result
 
 
+def model_result_column(column, name):
+    """Keep declared labels, including alias overrides, before resolving to the source name."""
+    labels = {key: column.attributes[key] for key in ('name_long', 'name_short')
+              if column.attributes.get(key) is not None}
+    return ResultColumn(name, column.dtype, column.fullname, labels)
+
+
 def _subquery_definition(value, label):
     if isinstance(value, str):
         if not value.strip():
@@ -817,7 +824,7 @@ class _TreeContext:
             return ResultColumn(name)
         path = self.references.paths[field]
         column = self.table.column(path)
-        return ResultColumn(name, column.dtype, column.fullname, column_ui(column.fullname, None))
+        return model_result_column(column, name)
 
     def projection(self, columns):
         result, metadata = [], []

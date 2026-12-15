@@ -80,13 +80,25 @@ with db.open() as mydb:
         minimum_id=1, order_by="$id",
     )
     print(query.sqltext)  # Compiles without opening a connection.
+    print(query.columns)
 db.close()
 
 ```
 
-Against an existing `sales.customer` table, call `query.fetch()` to get a list
-of mutable Toolbox `NamedList` rows (name and position access). `AsqueelDb` holds
-the model and configuration shared by every call. `db.open()` gives a new
+For a native `table.query(...)`, `query.columns` describes the result in
+projection order without executing SQL, even when no rows match. Each entry
+has five keys. `name` is the actual row key, `dtype` the model type, `source`
+the fully qualified model column, and `name_long` and `name_short` the declared
+labels. Unavailable attributes are `None`. For a computed SQL expression
+such as `$price * 2 AS doubled`, only `name` is guaranteed.
+
+The compiler names `@state.name` as `_state_name`. With `@state.name AS StateName`,
+the key is `StateName` instead. Use distinct aliases for unambiguous row access.
+`query.fetch()` returns a list of mutable Toolbox `NamedList` records with
+name and position access, or `[]`.
+A null value keeps its key.
+
+`AsqueelDb` holds the model and configuration shared by every call. `db.open()` gives a new
 `ContextDb`: the database of one call, with its connection, environment and
 transaction. Table writes and reads share the connection of the `ContextDb`,
 which opens at the first statement. Use `mydb.commit()` and `mydb.rollback()`.
