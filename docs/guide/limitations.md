@@ -170,6 +170,36 @@ contributions. General dynamic grammar mounting is not a supported round-trip
 contract for emitted Python. A recipe emitter preserves supported model content,
 not the original source-file decomposition.
 
+## Encrypted columns
+
+Declare `column("bank_account", encrypted="R")` for reversible text,
+`encrypted="Q"` for deterministic equality searches and `encrypted="X"` for
+a one-way hash of an issued random token. Use sufficiently large text
+storage for the encoded values. Pass `encryption_key=` to `AsqueelDb` or
+set `GNR_ENCRYPTION_KEY`. A value like `env:APP_KEY` reads that environment
+variable. Keep secrets outside the recipe.
+
+```python
+customers = db.table("invc.customer")
+rows = customers.query(
+    where="$registration_id = :ref",
+    ref=db.encryptor.encrypt(reference, "Q"),
+).fetch()
+```
+
+Q reveals equality. The caller encrypts query parameters. ORM writes
+encrypt once, after Bag serialization. Direct field projections, aliases
+and related fields are decoded on fetch, including streamed exports.
+Raw SQL and arbitrary SQL expressions operate on stored values. Cached
+fetch destinations cannot retain the encryption metadata.
+
+X reads as None. Updating a record with that placeholder preserves its
+hash. Clear it explicitly with a filtered query's `sql_update` or replace
+it by writing a new token. Verify a candidate with
+`db.encryptor.verify(candidate, stored_hash)` using the raw stored value.
+For legacy compatibility unprefixed strings pass through unchanged.
+Adding the attribute does not rewrite existing data or change the DDL.
+
 ## How unsupported operations fail
 
 Native features outside the declared profile generally raise
@@ -181,8 +211,7 @@ The model grammar is closed. An attribute an element does not declare raises
 when it is written, naming the attribute and the element, for example
 `Element 'table' does not accept 'multi_tenant'`; free `x_*` keys and legacy UI
 attributes (`group_*`, `cell_*`, `template_*`, ...) are refused the
-same way. The column attribute `encrypted` raises `UnsupportedFeatureError`
-naming it. The partition filter of `partition_<field>` has no
+same way. The partition filter of `partition_<field>` has no
 fallback on an `__allowed_partition` column. `subtable()` and `options().tenant()` are not part of
 the grammar. A table class defining a package trigger (`trigger_onInserted_<pkg>`)
 raises `UnsupportedFeatureError` when the model is built; the environment keys `sql_comment`, `sql_details` and

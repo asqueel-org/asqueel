@@ -238,6 +238,7 @@ class TableElements:
                     "attribute_families": ["validate_"]})
     def column(self, name: str, dtype: DTYPE | str | None = None,
                size: str | None = None,
+               encrypted: str | None = None,
                notnull: bool = False, unique: bool | str = False,
                indexed: bool | str | dict = False, sql_default: str | None = None,
                sql_extra: str | None = None,
@@ -265,6 +266,8 @@ class TableElements:
             dtype: asqueel normalized type code. Absent, the renderer
                 defaults to ``'A'`` when ``size`` is given, else ``'T'``.
             size: ``'n'`` or ``'min:max'`` character size.
+            encrypted: semantic; Genro mode R (reversible), Q (deterministic equality)
+                or X (one-way token hash). True is shorthand for R.
             notnull: NOT NULL. Pkey members get it from their pkey
                 membership, not from this flag.
             unique: single-column UNIQUE. A redundant one on a

@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .catalog import SqlModelCatalog, _VIRTUAL_COLUMN_TAGS
-from .common import SQL_ACTIONS, split_names, unknown_indexed_keys
+from .common import SQL_ACTIONS, split_names, sql_attribute_declared, unknown_indexed_keys
 
 
 class SqlModelValidationError(ValueError):
@@ -60,6 +60,7 @@ class SqlModelValidator:
             self._check_pkey(table)
             self._check_composites(table)
             self._check_constraints(table)
+            self._check_encryption(table)
             self._check_indexes(table)
             self._check_structural_keys(table)
         for path, node in self._relations:
@@ -146,6 +147,22 @@ class SqlModelValidator:
                         f"constraint column '{column}' is not a physical "
                         "column of the table",
                     )
+
+    def _check_encryption(self, table):
+        for name, node in table["columns"].items():
+            mode = node.get_attr("encrypted")
+            if mode is None:
+                continue
+            path = self._catalog.path(node)
+            if mode not in ("R", "Q", "X"):
+                self._error(path, "encrypted must be R, Q or X")
+            if node.get_attr("dtype") not in (None, "A", "T", "C", "X"):
+                self._error(path, "encrypted columns require text or Bag storage")
+            if name in self._pkey_names(table):
+                self._error(path, "encrypted primary keys are unsupported")
+            if (node.get_attr("sql_value") is not None
+                    or any(sql_attribute_declared(node.attr, key) for key in ("default", "generatedExpression"))):
+                self._error(path, "encrypted columns cannot have database-generated values")
 
     def _check_indexes(self, table: dict) -> None:
         for name, node in table["columns"].items():

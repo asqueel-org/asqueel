@@ -38,7 +38,7 @@ def model_result_column(column, name):
     """Keep declared labels, including alias overrides, before resolving to the source name."""
     labels = {key: column.attributes[key] for key in ('name_long', 'name_short')
               if column.attributes.get(key) is not None}
-    return ResultColumn(name, column.dtype, column.fullname, labels)
+    return ResultColumn(name, column.dtype, column.fullname, labels, column.attributes.get("encrypted"))
 
 
 def _subquery_definition(value, label):
@@ -851,6 +851,8 @@ class _TreeContext:
                 # Partial metadata cannot be matched reliably to cursor positions.
                 metadata.append(None)
             result.append(self.references.substitute(column, safe=True))
+        if not all(metadata) and any(item and item.encrypted for item in metadata):
+            raise ValueError("Name every result column when selecting encrypted fields")
         self.projected_fields = tuple(metadata)
         return ',\n'.join(result), self.projected_fields if all(metadata) else ()
 

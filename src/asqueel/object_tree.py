@@ -347,6 +347,10 @@ for _name in ('rowcaption', 'newrecord_caption', 'starColumns', 'getRelation', '
 
 class DbColumnObj(DbModelObj):
     @property
+    def encrypted(self):
+        return self.attributes.get('encrypted')
+
+    @property
     def fullname(self):
         return f'{self.table.fullname}.{self.name}'
 

@@ -249,6 +249,8 @@ class SqlQuery:
             owner, name = cached_fetch.split_destination(destinationName)
             cached_fetch.check_enabled(self.db)
             compiled = self._compile(self.db.compiler.select, {**_copy(self._options), 'rowidx': True})
+            if any(field.encrypted for field in compiled.columns):
+                raise UnsupportedFeatureError("Cached fetch does not preserve encrypted column metadata")
             return cached_fetch.create(self.db, self.table.fullname, compiled, owner, name)
         if destination is None:
             if format is not None:
@@ -259,9 +261,10 @@ class SqlQuery:
     def _fetchall(self, compiled):
         self.table.db
         cursor = self.db.execute(compiled)
-        rows = cursor.fetchall()
-        cursor.close()
-        return rows
+        try:
+            return cursor.fetchall()
+        finally:
+            cursor.close()
 
     def handleBagColumns(self, rows, compiled):
         """Legacy handleBagColumns: a #BAG value becomes a Bag, #BAGCOLS spreads its leaves into columns."""

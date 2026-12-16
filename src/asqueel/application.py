@@ -18,6 +18,7 @@ from uuid import uuid4
 from weakref import WeakSet
 
 from genro_bag import Bag
+from genro_toolbox.crypto import Encryptor
 
 from . import cached_fetch
 from .application_table import SqlTable
@@ -102,7 +103,12 @@ class AsqueelDb(WriteMixin):
         return migrate(self, allow_removals=allow_removals, foreignKeys=foreignKeys,
                        force=force, backup=backup)
 
-    def __init__(self, source=None, *, parents=None, environment: Mapping[str, Any] | None = None):
+    def __init__(self, source=None, *, parents=None, environment: Mapping[str, Any] | None = None,
+                 encryption_key: str | None = None):
+        key = os.environ.get('GNR_ENCRYPTION_KEY') if encryption_key is None else encryption_key
+        if key and key.startswith('env:'):
+            key = os.environ.get(key[4:])
+        self.encryptor = Encryptor(key)
         if hasattr(self, 'main'):
             if source is not None:
                 raise TypeError(f'{type(self).__name__} writes its own source in main(); do not pass one')
@@ -946,6 +952,7 @@ class ContextDb(AsqueelDb):
 
     def __init__(self, shared, name, target, env, call_sessions):
         self._shared = shared
+        self.encryptor = shared.encryptor
         self.implementation = shared.implementation
         self.conninfo = shared.conninfo
         self.connect_kwargs = shared.connect_kwargs

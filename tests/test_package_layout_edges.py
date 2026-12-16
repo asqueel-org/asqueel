@@ -110,7 +110,7 @@ def test_custom_type_values_follow_the_column_rules(tmp_path, extra, check):
     main = MAIN.replace("format='#,###.00')", f"format='#,###.00', {extra})")
     source = config(tmp_path, write_package(tmp_path / 'sales', main=main, customer=CUSTOMER))
     if check is None:
-        with pytest.raises(UnsupportedFeatureError, match='encrypted is not available in this release'):
+        with pytest.raises(ValueError, match='encrypted columns require text or Bag storage'):
             AsqueelDb(source)
     else:
         assert check(AsqueelDb(source).model.table('sales.customer').column('balance'))
