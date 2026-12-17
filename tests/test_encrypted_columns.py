@@ -208,3 +208,16 @@ def test_structured_mixed_columns(implementation, tmp_path, monkeypatch):
         assert query.count() == 1
         assert table.query(where={'code': ['same', 'other'], 'label': '$code'}).fetchRecord()['id'] == 2
         assert table.query(where={'code': []}).count() == 0
+
+
+@pytest.mark.parametrize('mode', ['R', 'Q', 'X'])
+def test_partition_autofill_cannot_bypass_encryption(mode):
+    config = SqlDatabaseConfig()
+    pkg = config.source.db('test', implementation='sqlite').packages().package('app')
+    table = pkg.table('doc', pkey='id', partition_tenant='company')
+    table.column('id', dtype='L')
+    table.column('tenant', encrypted=mode)
+    with pytest.raises(ValueError, match='encrypted partition'):
+        config.validate_model()
+    with pytest.raises(ValueError, match='encrypted partition'):
+        AsqueelDb(config, encryption_key='fixture-key')

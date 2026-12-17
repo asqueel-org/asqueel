@@ -178,6 +178,8 @@ a one-way hash of an issued random token. Use sufficiently large text
 storage for the encoded values. Pass `encryption_key=` to `AsqueelDb` or
 set `GNR_ENCRYPTION_KEY`. A value like `env:APP_KEY` reads that environment
 variable. Keep secrets outside the recipe.
+Primary keys and partition columns cannot be encrypted. Partition filters
+and automatic partition values use the session's unencrypted environment.
 
 ```python
 customers = db.table("invc.customer")

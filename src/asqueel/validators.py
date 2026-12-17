@@ -160,6 +160,9 @@ class SqlModelValidator:
                 self._error(path, "encrypted columns require text or Bag storage")
             if name in self._pkey_names(table):
                 self._error(path, "encrypted primary keys are unsupported")
+            # Partition guards bind environment values after record encryption.
+            if f"partition_{name}" in table["node"].attr:
+                self._error(path, "encrypted partition columns are unsupported")
             if (node.get_attr("sql_value") is not None
                     or any(sql_attribute_declared(node.attr, key) for key in ("default", "generatedExpression"))):
                 self._error(path, "encrypted columns cannot have database-generated values")
