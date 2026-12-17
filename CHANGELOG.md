@@ -6,6 +6,24 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.5] — 2026-12-17
+
+### Added
+
+- Encrypt model columns on ORM writes and decode direct projections, aliases
+  and related fields on read. Use R for reversible values, Q for deterministic
+  equality searches and X for one-way token hashes. X reads as `None` (#115).
+- Pass a nonempty `where` mapping to table queries for equality, membership
+  and null checks. Q values are encrypted automatically in these filters.
+  SQL expressions still require explicitly encrypted Q parameters.
+
+### Compatibility
+
+- Requires `genro-toolbox[crypto]>=0.22.1`. Configure `encryption_key` or
+  `GNR_ENCRYPTION_KEY` before using encrypted fields. Q reveals equality.
+  Existing data and column sizes are unchanged. Convert plaintext before
+  relying on Q searches. Primary keys and partition columns cannot be encrypted.
+
 ## [0.10.4] — 2026-12-15
 
 ### Added
