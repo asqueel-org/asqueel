@@ -125,6 +125,8 @@ class SqlQuery:
 
     def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
         """Select from the exposed rows of this query."""
+        if isinstance(where, Mapping):
+            raise ValueError('Structured filters require a base table, not a projected query')
         result = self.table.query(columns, where, sqlparams, **options_or_bindings)
         result._source = self
         return result
@@ -527,6 +529,37 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors):
     sqlWhereFromBag = refused_property('sqlWhereFromBag')
     whereTranslator = refused_property('whereTranslator')
 
+    def _structured_where(self, filters):
+        """Bind literal values once, before the query is copied for count or writes."""
+        if not filters:
+            raise ValueError('An empty filter mapping would select every row')
+        conditions, params = [], {}
+        for index, (name, value) in enumerate(filters.items()):
+            if not isinstance(name, str):
+                raise ValueError('Filter keys must be column names')
+            field = name if name.startswith(('$', '@')) else _reference(name)
+            column = self.column(field)
+            if column is None or column.tag != 'column':
+                raise ValueError(f'Expected a physical filter column: {name}')
+            if value is None:
+                conditions.append(f'{field} IS NULL')
+                continue
+            mode = column.encrypted
+            if mode in ('R', 'X'):
+                raise ValueError(f'Cannot compare encrypted column {name} in mode {mode}')
+            many = isinstance(value, (list, tuple))
+            if mode == 'Q':
+                encrypt = self.db.encryptor.encrypt
+                value = [encrypt(item, 'Q') for item in value] if many else encrypt(value, 'Q')
+            elif isinstance(value, bytes) or (isinstance(value, str) and value.startswith(('$', '@'))):
+                # Legacy scalar bindings can be interpreted as field references.
+                value, many = [value], True
+            parameter = f'__filter_{index}'
+            params[parameter] = value
+            operator = 'IN' if many else '='
+            conditions.append(f'{field} {operator} :{parameter}')
+        return ' AND '.join(conditions), params
+
     def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
         self.db._check_open()
         if columns is None or columns == '':
@@ -548,11 +581,14 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors):
         if unsupported:
             name = sorted(unsupported)[0]
             raise UnsupportedFeatureError(f'query option {name!r} is not available in this release')
+        filter_params = None
+        if isinstance(where, Mapping):
+            where, filter_params = self._structured_where(where)
         options = {'columns': columns, 'where': where}
         options.update({key: incoming.pop(key) for key in list(incoming) if key in select_options})
         if options.get('for_update') and (options.get('distinct') or options.get('group_by')):
             raise UnsupportedFeatureError('for_update is incompatible with distinct or group_by')
-        bindings = _bindings(sqlparams, incoming)
+        bindings = _bindings(sqlparams, incoming, filter_params)
         return SqlQuery(self, options, bindings, keyword_bindings=incoming)
 
     def cached(self, destinationName):

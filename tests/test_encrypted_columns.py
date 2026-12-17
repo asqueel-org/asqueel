@@ -5,6 +5,7 @@ from cryptography.fernet import InvalidToken
 from genro_bag import Bag
 
 from asqueel import AsqueelDb, SqlDatabaseConfig
+from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
 
 def recipe():
@@ -22,6 +23,7 @@ def recipe():
     invoice.column('id', dtype='L')
     invoice.column('customer_id', dtype='L').relation('customer.id')
     invoice.aliasColumn('bank', relation_path='@customer_id.bank_account')
+    invoice.aliasColumn("registration", relation_path="@customer_id.registration_id")
     return config
 
 
@@ -103,6 +105,8 @@ def test_missing_key_and_invalid_mode(monkeypatch):
     try:
         with shared.open() as session:
             with pytest.raises(ValueError, match='No encryption key'):
+                session.table('app.customer').query(where={'registration_id': 'secret'})
+            with pytest.raises(ValueError, match='No encryption key'):
                 session.table('app.customer').sql_insert(dict(id=1, bank_account='sensitive'))
     finally:
         shared.close()
@@ -144,3 +148,63 @@ def test_database_generated_values_cannot_bypass_encryption(attrs):
     table.column('v', encrypted='Q', **attrs)
     with pytest.raises(ValueError, match='database-generated'):
         config.validate_model()
+
+
+def test_structured_equality_and_membership(db):
+    table = db.table('app.customer')
+    table.sql_insert([dict(id=i, registration_id=value)
+                      for i, value in enumerate(('Èsempio', '$id', 'other', None), 1)])
+    filters = {'registration_id': 'Èsempio'}
+    query = table.query(where=filters)
+    assert filters == {'registration_id': 'Èsempio'}
+    assert db.encryptor.encrypt('Èsempio', 'Q') in query.sqlparams.values()
+    assert 'Èsempio' not in query.sqltext
+    assert query.count() == 1
+    assert query.fetchRecord()['id'] == 1
+    values = ['Èsempio', '$id', None]
+    selected = table.query(where={'$registration_id': values, 'id': [2, 3, 4]})
+    assert selected.fetchRecord()['id'] == 2
+    assert selected.count() == 1
+    assert values == ['Èsempio', '$id', None]
+    assert table.query(where={'registration_id': []}).count() == 0
+    assert table.query(where={'registration_id': None}).fetchRecord()['id'] == 4
+    assert query.sql_update(dict(registration_id='updated')) == 1
+    assert table.query(where={'registration_id': 'updated'}).count() == 1
+
+
+def test_structured_related_q_and_alias(db):
+    db.table('app.customer').insert(dict(id=1, registration_id='ref'))
+    invoice = db.table('app.invoice')
+    invoice.insert(dict(id=2, customer_id=1))
+    for name in ('@customer_id.registration_id', 'registration'):
+        assert invoice.query(where={name: 'ref'}).fetchRecord()['id'] == 2
+
+
+def test_structured_filter_validation(db):
+    table = db.table('app.customer')
+    for filters in ({}, {'missing': 1}, {'id OR 1=1': 1}, {'bank_account': 'x'}, {'access_token': 'x'}):
+        with pytest.raises(ValueError):
+            table.query(where=filters)
+    with pytest.raises(ValueError, match='Duplicate'):
+        table.query(where={'registration_id': 'ref'}, sqlparams={'__filter_0': 1})
+    with pytest.raises(ValueError, match='base'):
+        table.query(columns='$id AS registration_id').query(where={'registration_id': 'ref'})
+
+
+@pytest.mark.parametrize('implementation', IMPLEMENTATIONS)
+def test_structured_mixed_columns(implementation, tmp_path, monkeypatch):
+    def declare(pkg):
+        item = pkg.table('item', pkey='id')
+        item.column('id', dtype='L')
+        item.column('code', encrypted='Q')
+        item.column('label')
+
+    monkeypatch.setenv('GNR_ENCRYPTION_KEY', 'fixture-key')
+    with migrated_db(implementation, tmp_path, declare) as session:
+        table = session.table('app.item')
+        table.sql_insert([dict(id=1, code='same', label='same'), dict(id=2, code='same', label='$code')])
+        query = table.query(where={'code': 'same', 'label': 'same'})
+        assert query.fetchRecord()['id'] == 1
+        assert query.count() == 1
+        assert table.query(where={'code': ['same', 'other'], 'label': '$code'}).fetchRecord()['id'] == 2
+        assert table.query(where={'code': []}).count() == 0

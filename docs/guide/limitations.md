@@ -181,13 +181,24 @@ variable. Keep secrets outside the recipe.
 
 ```python
 customers = db.table("invc.customer")
+rows = customers.query(where={"registration_id": reference}).fetch()
+matches = customers.query(where={"registration_id": [first, second]}).fetch()
+
+# For an SQL expression, bind the encrypted value explicitly.
 rows = customers.query(
     where="$registration_id = :ref",
     ref=db.encryptor.encrypt(reference, "Q"),
 ).fetch()
 ```
 
-Q reveals equality. The caller encrypts query parameters. ORM writes
+Q reveals equality. Pass plaintext to a table query's nonempty `where` mapping.
+The query encrypts Q values once, including each member of a list or tuple.
+Keys identify physical columns, related paths or aliases of physical columns.
+Conditions combine with AND. Scalars use equality, collections use IN, and
+None uses IS NULL. An empty collection matches no rows. R and X support
+only null checks. For queries over projected results use SQL expressions.
+
+ORM writes
 encrypt once, after Bag serialization. Direct field projections, aliases
 and related fields are decoded on fetch, including streamed exports.
 Raw SQL and arbitrary SQL expressions operate on stored values. Cached
@@ -197,7 +208,8 @@ X reads as None. Updating a record with that placeholder preserves its
 hash. Clear it explicitly with a filtered query's `sql_update` or replace
 it by writing a new token. Verify a candidate with
 `db.encryptor.verify(candidate, stored_hash)` using the raw stored value.
-For legacy compatibility unprefixed strings pass through unchanged.
+For R and Q, unprefixed strings pass through unchanged on read.
+Convert legacy plaintext before relying on Q equality searches.
 Adding the attribute does not rewrite existing data or change the DDL.
 
 ## How unsupported operations fail
