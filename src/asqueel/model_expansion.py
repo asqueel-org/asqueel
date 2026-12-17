@@ -309,6 +309,8 @@ def expand_options(builder, *, options_first=False):
     if database is not None:
         with builder.contribution('@options'):
             _cached_fetch_catalog(database)
+            from .fulltext import declare_catalog
+            declare_catalog(database)
     catalog = SqlModelCatalog(builder)
     for path, node in catalog.nodes:
         if node.node_tag in ('sysrecords', 'release') and node.get_attr('enabled', True):
@@ -320,6 +322,9 @@ def expand_options(builder, *, options_first=False):
         for owner in expansions.values():
             owner.system_columns()
             owner.local()
+        if database is not None:
+            from .fulltext import expand_search
+            expand_search(database, expansions)
         for owner in expansions.values():
             owner.hierarchy()
         for owner in expansions.values():

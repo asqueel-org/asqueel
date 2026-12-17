@@ -48,6 +48,7 @@ from asqueel_migration.structures import (
 from genro_builders.renderer import RendererBase
 
 from .runtime import connection_settings
+from .model_source import options
 from .contracts import UnsupportedFeatureError
 from .errors import MigrationError
 from .common import INDEX_OPTIONS as _INDEX_OPTIONS
@@ -229,6 +230,11 @@ class SqlMigrationRenderer(RendererBase):
                 "schema": schema_name, "name": sqlname, "item": item, "pkey": pkey_columns,
                 "names": names, "composites": {key: physical(composite["attributes"]["columns"])
                                                for key, composite in composites.items()},
+                "fts_catalog": node.attr.get('fts_catalog'),
+                "fts_links": node.attr.get('fts_links', {}),
+                "fts_sources": [opt.attributes for opt in options(node).values()
+                                if opt.name == 'fullText' and opt.enabled and opt.attributes.get('mode') == 'document'],
+                "fields": {col["name"]: col["attributes"] for col in columns},
                 "relations": relations}
 
     @staticmethod
@@ -312,6 +318,10 @@ class SqlMigrationRenderer(RendererBase):
         for extension in database["children"]:
             if extension["tag"] == "extension":
                 root["extensions"][extension["name"]] = new_extension_item(extension["name"])
+        for catalog in tables.values():
+            if catalog['fts_catalog']:
+                from .fulltext_ddl import declare_documents
+                declare_documents(root, tables, catalog)
         structure = StructureValidator().validate(structure)
         if target is None:
             return structure

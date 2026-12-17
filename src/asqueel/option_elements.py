@@ -5,7 +5,7 @@ from genro_builders.builder import element
 
 from .elements import NON_NEGATIVE_INT, POSITIVE_INT
 
-NAMED_OPTIONS = {'numbering': 'field'}
+NAMED_OPTIONS = {'numbering': 'field', 'fullText': 'field'}
 
 
 class BehaviorOptionElements:
@@ -77,4 +77,12 @@ class BehaviorOptionElements:
     @element(parent_tags='options', sub_tags='')
     def numbering(self, field: str, *, parameters: dict | None = None, enabled: bool = True):
         """Declare the parameters of a named numbering rule."""
+        ...
+
+    @element(parent_tags='options', sub_tags='')
+    def fullText(self, field: str, *, mode: str = 'local', language: str | None = None,
+                 document_type: str | None = None, name: str | None = None,
+                 preprocess: bool | str = False, maintable_pkey: str | None = None,
+                 enabled: bool = True):
+        """Index a text field locally or contribute it to the shared PostgreSQL document catalog."""
         ...

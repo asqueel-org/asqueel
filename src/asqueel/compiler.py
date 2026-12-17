@@ -16,6 +16,7 @@ from genro_toolbox import extract_kwargs
 
 from ._legacy_sql import FieldReferences, embed_field_parameters, projection_columns, split_sql, _bag_item_path, _in_range
 from .contracts import ResultColumn, RowPolicies, UnsupportedFeatureError
+from .fulltext_query import TextSearch
 from .object_tree import DbModel
 from .common import split_names
 from ._sql_bindings import SqlBindings
@@ -221,6 +222,7 @@ class _TreeContext:
 
     def __init__(self, model, table, params, adapter, snapshot, *, parent=None,
                  alias_prefix='t', bindings=None, db=None, compiler=None):
+        self.text_search = TextSearch()
         self.model, self.table = model, table
         self.db = parent.db if parent is not None else db
         self.compiler = parent.compiler if parent is not None else compiler
@@ -362,7 +364,7 @@ class _TreeContext:
         # names already belong to their own scope and must never be remangled.
         formula = expand_templates(formula, self.adapter)
         formula = self.expand_many_operations(formula, curr=curr)
-        formula = bindings.substitute(formula)
+        formula = bindings.substitute(self.text_search.expand(formula))
         for name, (definition, is_exists) in subqueries.items():
             aggregate = attrs.get('mode') if column.tag == 'subQueryColumn' else None
             query = self.subquery(definition, curr, alias, bindings,
@@ -917,6 +919,10 @@ class _TreeContext:
         if where:
             where = _IN_RANGE.sub(self.expand_in_range, where)
             where = _PERIOD.sub(self.expand_period, where)
+            if '#TSQUERY' in where and self.adapter.dialect == 'postgres':
+                where = self.text_search.predicate(self, where)
+                columns = self.text_search.expand(columns)
+                order_by = self.text_search.expand(order_by)
         columns, where = self.select_policies(columns, where,
             exclude_draft=exclude_draft, exclude_logical_deleted=exclude_logical_deleted,
             ignore_partition=ignore_partition, aggregate=aggregate or count)
@@ -1087,15 +1093,16 @@ class _TreeContext:
             raise ValueError(f'{self.table.fullname}: draft field must have boolean type')
         return field if field.startswith(('$', '@')) else '$' + field
 
-    def partition_conditions(self, ignore_partition):
+    def partition_conditions(self, ignore_partition, table=None):
         """Legacy getPartitionCondition, without the ``__allowed_partition`` fallback."""
         if ignore_partition:
             return []
-        field = next((key[len('partition_'):] for key in self.table.attributes
+        table = self.table if table is None else table
+        field = next((key[len('partition_'):] for key in table.attributes
                       if key.startswith('partition_')), None)
         if field is None:
             return []
-        path = self.table.attributes['partition_' + field]
+        path = table.attributes['partition_' + field]
         current, allowed = f'current_{path}', f'allowed_{path}'
         self.environment_keys.update((current, allowed))
         if self.snapshot.get(current):
@@ -1115,6 +1122,26 @@ class _TreeContext:
         policies = _parse_row_policies(self.table.attributes)
         conditions = [where] if where else []
         conditions.extend(self.partition_conditions(ignore_partition))
+        # Disabled sources can leave archived rows behind when removals are off.
+        if self.table.attributes.get('fts_catalog'):
+            fields = self.table.attributes['fts_fields']
+            conditions.append(' OR '.join(
+                f"($source_fkey='{fk}' AND ${fk} IS NOT NULL AND $source_column='{field}' "
+                f"AND $document_language='{lang}')" for fk, field, lang in fields
+            ) or 'FALSE')
+        # A document inherits filters from both its source and any linked parent.
+        for fk, target in self.table.attributes.get('fts_links', {}).items():
+            source = self.model.table(target)
+            rules = _parse_row_policies(source.attributes)
+            filters = self.partition_conditions(ignore_partition, source)
+            if rules.logical_deletion_field and exclude_logical_deleted is not False:
+                filters.append(f"${rules.logical_deletion_field.lstrip('$')} IS NULL")
+            if rules.draft_field and exclude_draft:
+                filters.append(f"${rules.draft_field.lstrip('$')} IS NOT TRUE")
+            if filters:
+                checks = [f'@{fk}.{source.pkey} IS NOT NULL']
+                checks.extend('(' + expr.replace('$', f'@{fk}.') + ')' for expr in filters)
+                conditions.append(f"${fk} IS NULL OR (" + ' AND '.join(checks) + ')')
         if policies.logical_deletion_field:
             field = self.policy_field(policies.logical_deletion_field)
             if exclude_logical_deleted is True:
