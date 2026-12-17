@@ -41,6 +41,7 @@ class SqlCursor:
         self._connection = state['connection']
         self._cursor = cursor
         self._index: dict[str, int] = {}
+        self._encrypted = {c.name: c.encrypted for c in columns if c.encrypted}
         if cursor.description is None:
             if columns:
                 raise ValueError('Compiled result columns supplied for a statement without a result set')
@@ -92,16 +93,22 @@ class SqlCursor:
         finally:
             state['executing'] = False
 
+    def _row(self, values) -> NamedList:
+        row = NamedList(self._index, values)
+        if self._encrypted:
+            self._db.encryptor.decrypt_row(row, self._encrypted)
+        return row
+
     def fetchone(self) -> NamedList | None:
         row = self._fetch(self._cursor.fetchone)
-        return None if row is None else NamedList(self._index, row)
+        return None if row is None else self._row(row)
 
     def fetchmany(self, size: int | None = None) -> list[NamedList]:
         rows = self._fetch(self._cursor.fetchmany, *(() if size is None else (size,)))
-        return [NamedList(self._index, row) for row in rows]
+        return [self._row(row) for row in rows]
 
     def fetchall(self) -> list[NamedList]:
-        return [NamedList(self._index, row) for row in self._fetch(self._cursor.fetchall)]
+        return [self._row(row) for row in self._fetch(self._cursor.fetchall)]
 
     def __iter__(self) -> Iterator[NamedList]:
         while (row := self.fetchone()) is not None:

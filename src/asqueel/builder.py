@@ -381,10 +381,11 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                 raise not_available(f'{self._element_path(destination, attr)}: {key}')
 
     def _legacy_column_attributes(self, destination, attr):
-        """``encrypted`` is refused; ``indexed``/``unique`` strings read as GenroPy ``str_boolean``."""
-        if 'encrypted' in attr:
-            from .contracts import not_available
-            raise not_available(f'{self._element_path(destination, attr)}: encrypted')
+        """Normalize legacy column flags before grammar validation."""
+        if attr.get('encrypted') is True:
+            attr['encrypted'] = 'R'
+        elif attr.get('encrypted') not in (None, 'R', 'Q', 'X'):
+            raise ValueError(f'{self._element_path(destination, attr)}: encrypted must be R, Q or X')
         for key in ('indexed', 'unique'):
             if isinstance(attr.get(key), str):
                 attr[key] = attr[key].lower() not in ('', 'n', 'no', 'f', 'false', '0')

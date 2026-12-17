@@ -130,6 +130,11 @@ class WriteCompiler:
                     value = bag_column_xml(value)
                 else:
                     value = value.to_xml() if value else None
+            column = table.columns.get(key)
+            if column is not None and column.encrypted and value is not None:
+                if dbroot is None:
+                    raise ValueError("Encrypted writes require a configured database")
+                value = dbroot.encryptor.encrypt(value, column.encrypted)
             data[str(key)] = value
         for name, column in table.columns.items():
             if 'sql_value' in column.attributes and name not in data:
@@ -279,6 +284,11 @@ class WriteCompiler:
         itself, as in the legacy adapter.
         """
         data = self.prepare_record_data(table, record)
+        # A fetched one-way token is always None. Saving that record must
+        # preserve the stored hash. An explicit selection update can clear it.
+        for key in list(data):
+            if data[key] is None and key in table.columns and table.columns[key].encrypted == 'X':
+                del data[key]
         self._guard_partition(table, data, snapshot, ignore_partition=ignore_partition)
         quote = self.adapter.adaptSqlName
         assignments = []

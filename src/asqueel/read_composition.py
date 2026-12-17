@@ -211,10 +211,12 @@ def _set_fields(left, right):
         left_type, right_type = _type_family(a.dtype), _type_family(b.dtype)
         if left_type and right_type and left_type != right_type:
             raise ValueError(f"Incompatible types for set column {a.name}: {a.dtype} and {b.dtype}")
+        if a.encrypted != b.encrypted:
+            raise ValueError(f"Incompatible encryption modes for set column {a.name}")
         if a.source and a.source == b.source and a.dtype == b.dtype:
             result.append(a)
         else:
-            result.append(ResultColumn(a.name, a.dtype if a.dtype == b.dtype else None))
+            result.append(ResultColumn(a.name, a.dtype if a.dtype == b.dtype else None, encrypted=a.encrypted))
     return tuple(result)
 
 

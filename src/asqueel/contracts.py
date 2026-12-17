@@ -42,6 +42,7 @@ class ResultColumn:
     dtype: str | None = None
     source: str | None = None
     ui: Mapping[str, Any] = field(default_factory=dict)
+    encrypted: str | None = None
 
 
 @dataclass(frozen=True)

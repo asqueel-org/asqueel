@@ -5,7 +5,6 @@ from datetime import datetime
 import pytest
 
 from asqueel import AsqueelDb, SqlDatabaseConfig
-from asqueel.contracts import UnsupportedFeatureError
 from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
 
@@ -116,13 +115,12 @@ def test_ui_metadata_attributes_are_accepted():
     assert column.print_width == 12
 
 
-def test_encrypted_names_the_missing_feature():
+def test_encrypted_true_normalizes_to_reversible():
     config, pkg = package()
     table = pkg.table('customer', pkey='id')
     table.column('id', dtype='L')
-    with pytest.raises(UnsupportedFeatureError, match='encrypted is not available in this release'):
-        table.column('secret', encrypted=True)
-        AsqueelDb(config)
+    table.column('secret', encrypted=True)
+    assert AsqueelDb(config).model.table('app.customer').column('secret').encrypted == 'R'
 
 
 def test_names_fall_back_as_legacy():
