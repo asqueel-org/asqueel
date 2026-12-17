@@ -16,6 +16,7 @@ OPTION_LEVELS = {
     'sysFields': {'table'},
     'driver': {'connection'},
     'cachedFetch': {'db'},
+    'fullTextCatalog': {'db'},
 }
 
 SYS_FIELD_KEYS = {'name_long', 'name_short', 'comment', 'group', 'indexed'}
@@ -110,4 +111,9 @@ class ModelElements:
     @element(parent_tags='options', sub_tags='', node_label='cachedFetch')
     def cachedFetch(self):
         """Enable cached fetch: expansion adds schema ``_asql_`` with table ``_asql_cached_fetch``."""
+        ...
+
+    @element(parent_tags='options', sub_tags='', node_label='fullTextCatalog')
+    def fullTextCatalog(self, *, table: str = '_asql_.document', language: str = 'simple'):
+        """Declare the shared PostgreSQL document table and default text search configuration."""
         ...

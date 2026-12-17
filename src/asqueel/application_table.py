@@ -560,6 +560,42 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors):
             conditions.append(f'{field} {operator} :{parameter}')
         return ' AND '.join(conditions), params
 
+    def tsQuery(self, querystring=None, language=None, columns=None, condition=None,
+                rank=True, snippet=True, *, field=None, **kwargs):
+        """Search a local fullText field or the shared document catalog."""
+        from .fulltext import identifier
+        catalog = self.model.attributes.get('fts_catalog')
+        if catalog:
+            if field is not None:
+                raise ValueError('field is only used for local search')
+            vector, text = 'document_tsv', 'document_text'
+            columns = columns or '$name'
+            language = language or catalog
+        else:
+            fields = self.model.attributes.get('fts_local', {})
+            if field is None and len(fields) == 1:
+                field = next(iter(fields))
+            if field not in fields:
+                raise ValueError('Select a declared local fullText field')
+            vector, text = identifier(field) + '_tsv', field
+            columns = columns or '$' + field
+            language = language or fields[field]
+        if not isinstance(columns, str):
+            columns = ', '.join(columns)
+        where = f'#TSQUERY(${vector}, :fts_term, :fts_language)'
+        if catalog:
+            where += ' AND $document_language = :fts_language'
+        if condition:
+            where += f' AND ({condition})'
+        if rank:
+            columns += ', #TSRANK AS rank'
+            tie_breaker = f', ${self.model.pkey}' if self.model.pkey else ''
+            kwargs.setdefault('order_by', '#TSRANK DESC' + tie_breaker)
+        if snippet:
+            columns += ', $document_snippet' if catalog else f', #TSHEADLINE(${text}) AS snippet'
+        return self.query(columns=columns, where=where, fts_term=querystring,
+                          fts_language=language, **kwargs)
+
     def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
         self.db._check_open()
         if columns is None or columns == '':

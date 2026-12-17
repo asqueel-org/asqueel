@@ -81,7 +81,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
         'connection': 'name', 'virtualRelation': 'name',
         'hierarchical': 'columns', 'index': 'columns',
         'counter': 'scope', 'relidx': 'relation',
-        'numbering': 'field', 'broadcast': 'columns',
+        'fullText': 'field', 'numbering': 'field', 'broadcast': 'columns',
     }
     _singletons = frozenset({'packages', 'extensions', 'tables',
                             'columns', 'virtual_columns', 'composites',

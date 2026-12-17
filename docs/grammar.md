@@ -569,6 +569,20 @@ Enable cached fetch: expansion adds schema `_asql_` with table `_asql_cached_fet
 | parameter | type | default | plane | description |
 | --- | --- | --- | --- | --- |
 
+### `fullTextCatalog`
+
+Declare the shared PostgreSQL document table and default text search configuration.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| table | `str` | `'_asql_.document'` | physical |  |
+| language | `str` | `'simple'` | physical |  |
+
 ### `bagItemColumn`
 
 
@@ -795,4 +809,24 @@ Declare the parameters of a named numbering rule.
 | --- | --- | --- | --- | --- |
 | field | `str` | *required* | semantic |  |
 | parameters | `dict \| None` | `None` | semantic |  |
+| enabled | `bool` | `True` | semantic |  |
+
+### `fullText`
+
+Index a text field locally or contribute it to the shared PostgreSQL document catalog.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| field | `str` | *required* | semantic |  |
+| mode | `str` | `'local'` | semantic |  |
+| language | `str \| None` | `None` | semantic |  |
+| document_type | `str \| None` | `None` | semantic |  |
+| name | `str \| None` | `None` | semantic |  |
+| preprocess | `bool \| str` | `False` | semantic |  |
+| maintable_pkey | `str \| None` | `None` | semantic |  |
 | enabled | `bool` | `True` | semantic |  |

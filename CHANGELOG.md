@@ -6,6 +6,22 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.6] — 2026-12-17
+
+### Added
+
+- PostgreSQL full-text search with local GIN indexes or a shared document
+  catalog, query macros, ranking and snippets. Catalog functions and
+  triggers are part of the exported migration model.
+- Optional parent links for shared documents, including moves, detachments
+  and reconfiguration. Source and parent filters apply to catalog queries.
+
+### Changed
+
+- The `migration` and `dev` extras require `asqueel-migration>=0.5.0`.
+  Review the migration plan before enabling the catalog on existing data.
+  Retiring source triggers requires explicit removal permission.
+
 ## [0.10.5] — 2026-12-17
 
 ### Added
