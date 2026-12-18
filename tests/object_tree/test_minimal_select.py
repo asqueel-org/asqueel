@@ -86,7 +86,7 @@ def test_legacy_physical_expression_where_order_limit(db):
     assert db._connections == {}
 
 
-def test_reuse_keeps_legacy_binding_names_and_detached_inputs(db):
+def test_reuse_keeps_distinct_binding_names_and_detached_inputs(db):
     values = [1, 2]
     query = db.table('sales.invoice').query(
         columns='$id', where='$id IN :ids AND $id <> :ids_0 AND $issued=:env_workdate',
@@ -98,11 +98,11 @@ def test_reuse_keeps_legacy_binding_names_and_detached_inputs(db):
     third = query.compiled
     assert first is second is third
     assert 'workdate' in first.environment_keys
-    # The legacy postgres3 allocator overwrites ids_0; SQLite uses ids0/ids1.
-    # Preserve this observed contract, rather than silently add a new allocator.
-    pg = db.adapter.dialect == 'postgres'
-    assert first.params['ids_0'] == (1 if pg else 3)
-    assert sorted(v for v in first.params.values() if isinstance(v, int)) == ([1, 2] if pg else [1, 2, 3])
+    assert first.params['ids_0'] == 3
+    if db.adapter.dialect == 'postgres':
+        assert first.params['ids'] == [1, 2]
+    else:
+        assert [first.params[f'__asq_l1_{i}'] for i in range(2)] == [1, 2]
     for compiled in (first, second, third):
         assert_bindings(compiled)
 
@@ -271,7 +271,7 @@ def test_empty_collection_and_legacy_params(db):
     pg = db.adapter.dialect == 'postgres'
     assert compiled.params == ({'ids': [], 'unused': 3} if pg else {'unused': 3})
     assert compiled.input_parameters == ('ids',)
-    empty = 'WHERE (FALSE)' if pg else 'IN ()'
+    empty = '= ANY(%(ids)s)' if pg else 'IN (SELECT NULL WHERE 1=0)'
     assert empty in compiled.sql
 
 

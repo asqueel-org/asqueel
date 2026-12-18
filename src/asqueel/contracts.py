@@ -63,5 +63,27 @@ class CompiledQuery:
     # (field, separateCols) of the #BAG/#BAGCOLS columns, turned into Bags after fetch.
     evaluateBagColumns: tuple[tuple[str, bool], ...] = ()
 
+    # Public placeholders that can be rebound at execution.
+    value_parameters: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
+    collection_parameters: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # Before driver formatting, only for adapters with variable placeholder counts.
+    expansion_template: tuple[str, Mapping[str, Any]] | None = field(default=None, repr=False, compare=False)
+
+    # Drivers may fill absent placeholders with None. Keep their original names
+    # so execution can distinguish omission from an explicitly bound SQL NULL.
+    missing_parameters: tuple[str, ...] = ()
+
+    # Public name -> logical placeholders allocated in the SELECT scopes.
+    # Driver-specific name conversion happens after expanding an override.
+    parameter_targets: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
+
+    def require_parameters(self, supplied=()):
+        if self.missing_parameters:
+            missing = [name for name in self.missing_parameters if name not in supplied]
+            if missing:
+                raise ValueError('Missing query parameters: ' + ', '.join(missing))
+
     def __post_init__(self):
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
+        object.__setattr__(self, "parameter_targets", MappingProxyType(dict(self.parameter_targets)))

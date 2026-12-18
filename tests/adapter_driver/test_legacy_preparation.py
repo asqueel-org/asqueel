@@ -64,6 +64,20 @@ def test_original_preparation_oracle(record):
             ('prepared', 'postgres', 'percent'), ('prepared', 'postgres', 'percent_bound')):
         # asqueel#19 doubles every % outside a binding, the legacy %% of the input included.
         expected['sql'] = expected['sql'].replace('%%', '%%%%')
+    if 'ids' in params and (' IN :ids' in record['sql'] or record.get('dialect') == 'sqlite'):
+        # These cases deliberately replace legacy expansion and its collisions.
+        values = list(params['ids'])
+        if record.get('dialect') == 'sqlite':
+            members = {f'__asq_l1_{i}': v for i, v in enumerate(values)}
+            tokens = ','.join(':' + k for k in members) or 'SELECT NULL WHERE 1=0'
+            sql = record['sql'].replace(':ids ', f'({tokens}) ')
+            expected = {'sql': sql, 'params': {**members, **{k: v for k, v in params.items() if k != 'ids'}}}
+        else:
+            sql = record['sql'].replace('NOT IN :ids', '<> ALL(:ids)').replace('IN :ids', '= ANY(:ids)')
+            if record['kind'] == 'prepared':
+                for key in sorted(params, key=len, reverse=True):
+                    sql = sql.replace(':' + key, '%(' + key + ')s')
+            expected = {'sql': sql, 'params': dict(params, ids=values)}
     assert actual == expected
     assert params == before
 
@@ -122,9 +136,8 @@ def test_missing_bindings_respect_escapes_collections_and_environment_override(d
     query = driver.prepare_sql(
         r"SELECT '\:literal', CAST(:missing AS INTEGER), :env_binding_probe WHERE 1 IN :ids",
         params, {'binding_probe': 'environment'})
-    suffix = '_' if driver.dialect == 'postgres' else ''
-    assert query.params == {'missing': None, 'env_binding_probe': None,
-                            f'ids{suffix}0': 1, f'ids{suffix}1': 2}
+    ids = {'ids': [1, 2]} if driver.dialect == 'postgres' else {'__asq_l1_0': 1, '__asq_l1_1': 2}
+    assert query.params == {'missing': None, 'env_binding_probe': None, **ids}
     assert query.environment_keys == ()
     assert params == {'ids': [1, 2], 'env_binding_probe': None}
 
@@ -133,14 +146,14 @@ def test_original_base_adapter_sqltext_shapes():
     # Port of TestSqlDbAdapter.test_sqltext, narrowed to the SQLite base algorithm.
     for values in ([1, 2, 3], (1, 2, 3), {1, 2, 3}, [1]):
         query = SqliteAdapter(None).prepare_sql('SELECT foobar FROM tab WHERE a = :test', {'test': values}, {})
-        assert 'test0' in query.sql
-        assert query.params['test0'] == 1
+        assert '__asq_l1_0' in query.sql
+        assert query.params['__asq_l1_0'] == 1
         if len(values) > 1:
-            assert 'test1' in query.sql and query.params['test1'] == 2
+            assert '__asq_l1_1' in query.sql and query.params['__asq_l1_1'] == 2
     for value in (1, 'ciao'):
         query = SqliteAdapter(None).prepare_sql('SELECT foobar FROM tab WHERE a = :test', {'test': value}, {})
         assert query.params == {'test': value}
-        assert 'test0' not in query.sql
+        assert '__asq_l1_0' not in query.sql
 
 
 def test_original_double_colon_contracts():
@@ -155,11 +168,11 @@ def test_original_double_colon_contracts():
     assert all(part in sql for part in ('%(pattern)s', '%(threshold)s', '::text', '::integer'))
 
 
-def test_legacy_collection_collisions_are_explicit_not_silently_fixed():
+def test_collection_names_do_not_overwrite_scalars():
     sqlite = SqliteAdapter(None).prepare_sql('SELECT 1 IN :ids AND 3=:ids0', {'ids': [1, 2], 'ids0': 3}, {})
     pg = PostgresAdapter(None).prepare_sql('SELECT 1 IN :ids AND 3=:ids_0', {'ids': [1, 2], 'ids_0': 3}, {})
-    assert sqlite.params == {'ids0': 1, 'ids1': 2}
-    assert pg.params == {'ids_0': 1, 'ids_1': 2}
+    assert sqlite.params == {'ids0': 3, '__asq_l1_0': 1, '__asq_l1_1': 2}
+    assert pg.params == {'ids_0': 3, 'ids': [1, 2]}
 
 
 @pytest.mark.parametrize('other', ['ids2', 'ids_more'])
@@ -172,9 +185,9 @@ def test_postgres_collection_names_match_whole_parameters(other, reverse):
         f'SELECT id FROM invoice WHERE customer_id IN :ids AND agent_id NOT IN :{other}',
         params, {})
     assert query.sql == (
-        'SELECT id FROM invoice WHERE customer_id IN(%(ids_0)s,%(ids_1)s) '
-        f'AND agent_id NOT IN(%({other}_0)s,%({other}_1)s)')
-    assert query.params == {'ids_0': 10, 'ids_1': 20, other + '_0': 30, other + '_1': 40}
+        'SELECT id FROM invoice WHERE customer_id = ANY(%(ids)s) '
+        f'AND agent_id <> ALL(%({other})s)')
+    assert query.params == params
     assert params == before
 
 
@@ -183,6 +196,6 @@ def test_postgres_repeated_collection_keeps_the_same_bindings():
         'SELECT id FROM invoice WHERE customer_id IN :ids OR agent_id in :ids',
         {'ids': [10, 20]}, {})
     assert query.sql == (
-        'SELECT id FROM invoice WHERE customer_id IN(%(ids_0)s,%(ids_1)s) '
-        'OR agent_id in(%(ids_0)s,%(ids_1)s)')
-    assert query.params == {'ids_0': 10, 'ids_1': 20}
+        'SELECT id FROM invoice WHERE customer_id = ANY(%(ids)s) '
+        'OR agent_id = ANY(%(ids)s)')
+    assert query.params == {'ids': [10, 20]}

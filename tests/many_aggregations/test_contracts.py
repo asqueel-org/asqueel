@@ -254,9 +254,24 @@ def test_numeric_scopes_reuse_and_model_are_isolated(model, connection):
 
 @pytest.mark.parametrize('columns, options', [
     ('$id', {'where': '@invoices.aggr(count())>0'}),
+    ('$id', {'order_by': '@invoices.aggr(sum($total)) DESC'}),
+    ('$id', {'where': '@invoices.aggr(count(),sum($total))>0'}),
+    ('$id', {'order_by': '@invoices.aggr(sum($total,$qty)) DESC'}),
     ('COALESCE(@invoices.aggr(sum($total)),0)', {}),
     ('@invoices.aggr(sum($total,$qty) AS one_name)', {}),
 ])
 def test_no_implicit_scalar_or_tuple_extensions(model, columns, options):
     with pytest.raises((UnsupportedFeatureError, ValueError)):
         model.table('app.customer').query(columns, **options).compiled
+
+
+def test_scalar_aggregate_in_filter_and_order(model, connection):
+    table = model.table('app.customer')
+    q = table.query('$id,@invoices.aggr(count() AS n)',
+                    where='@invoices.count() >= :minimum', minimum=1,
+                    order_by='@invoices.count() DESC,$id')
+    assert execute(connection, q)[1] == [(1, 4), (3, 1)]
+    q = table.query('$id', where='@invoices.sum($total) IS NULL')
+    assert execute(connection, q)[1] == [(2,)]
+    q = table.query('$id', where='@large_invoices.count() > 0')
+    assert execute(connection, q)[1] == [(1,)]

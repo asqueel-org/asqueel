@@ -9,6 +9,25 @@ from ._legacy_sql import col_to_as, split_sql
 from .contracts import UnsupportedFeatureError
 
 
+SCALAR_AGGREGATES = frozenset(('count', 'sum', 'avg', 'min', 'max'))
+
+
+def scalar_aggregate(function, arguments):
+    """Render a single aggregate before resolving its argument in the child scope."""
+    if function == 'count' and not arguments:
+        return 'COUNT(*)'
+    if len(arguments) != 1 or not arguments[0].strip():
+        raise ValueError(f'{function}() requires one scalar expression')
+    value = arguments[0].strip()
+    distinct = re.match(r'distinct\b', value, re.I)
+    if distinct:
+        value = value[distinct.end():].strip()
+    if not value or value == '*' or len(split_sql(value.upper(), ' AS ')) != 1:
+        raise ValueError(f'{function}() requires one scalar expression')
+    modifier = 'DISTINCT ' if distinct else ''
+    return f'{function.upper()}({modifier}{column_expression(value)})'
+
+
 def aggregate_columns(arguments, path):
     result = []
     for argument in arguments:

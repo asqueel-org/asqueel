@@ -138,3 +138,176 @@ def test_delete_rereads_the_row_through_the_query_terminal(customers):
     customers.delete({'id': pkey})
     customers.db.commit()
     assert query(customers, where='$code=:code', code='a').fetchRecord(ignoreMissing=True) is None
+
+
+def test_fetch_reuses_compiled_statement_with_per_call_values(customers, monkeypatch, tmp_path):
+    q = customers.query('$code', where='$grp=:group_name AND $code<>:skip', group_name='x', skip='c')
+    compiled = q.compiled
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('fetch must reuse the prepared statement')
+
+    monkeypatch.setattr(q, '_compile', unexpected)
+    assert [r['code'] for r in q.fetch(group_name='y')] == ['a']
+    assert [r['code'] for r in q.fetch(sqlparams={'skip': 'b'})] == ['c']
+    assert q.fetch(group_name=None) == []
+    assert [r['code'] for r in q.fetch()] == ['b']
+    assert q.compiled is compiled and q.sqlparams == {'group_name': 'x', 'skip': 'c'}
+    path = tmp_path / 'override.csv'
+    assert q.fetch(destination=path, group_name='y') == 1
+    assert 'a' in path.read_text()
+
+
+def test_fetch_rejects_nonbinding_overrides(customers):
+    q = customers.query('$code', where='$grp=:g', g='x')
+    with pytest.raises(ValueError, match='scalar parameter'):
+        q.fetch(typo='a')
+    with pytest.raises(ValueError, match='Collection'):
+        q.fetch(sqlparams={'g': ['x', 'y']})
+    for query_, name in [
+        (customers.query('$code', where='$grp IN :groups', groups=['x']), 'groups'),
+        (customers.query('$code', where='$grp=:field', field='$code'), 'field'),
+        (customers.query('$code', where='$grp=:env_group_name'), 'env_group_name'),
+    ]:
+        with pytest.raises(ValueError, match='scalar parameter'):
+            query_.fetch(sqlparams={name: 'y'})
+
+
+def test_fetch_late_scalar_parameter(customers):
+    q = customers.query('$code', where='$grp=:group_name')
+    assert [r['code'] for r in q.fetch(group_name='x')] == ['b', 'c']
+    with pytest.raises(ValueError, match='Missing query parameters: group_name'):
+        q.fetch()
+    assert q.fetch(group_name=None) == []
+
+
+def test_fetch_combines_keywords_and_reserved_parameter_names(customers):
+    q = customers.query('$code', where='$grp=:format AND $code<>:skip', format='y', skip='c')
+    assert [r['code'] for r in q.fetch(skip='b', sqlparams={'format': 'x'})] == ['c']
+    with pytest.raises(ValueError, match='Duplicate parameter declarations'):
+        q.fetch(skip='b', sqlparams={'skip': 'c'})
+    assert [r['code'] for r in q.fetch()] == ['a']
+
+
+def test_unbound_placeholders_are_checked_per_execution(customers, tmp_path):
+    q = customers.query('$code', where='$grp=:group_name AND $code<>:skip')
+    compiled = q.compiled
+    assert compiled.missing_parameters == ('group_name', 'skip')
+    for terminal in (q.fetch, q.count, q.execute, q.cursor, q.fetchRecord):
+        with pytest.raises(ValueError, match='Missing query parameters: group_name, skip'):
+            terminal()
+    with pytest.raises(ValueError, match='Missing query parameters: skip$'):
+        q.fetch(group_name=None)
+    with pytest.raises(ValueError, match='group_name, skip'):
+        q.fetch(destination=tmp_path / 'missing.csv')
+    assert not (tmp_path / 'missing.csv').exists()
+    assert [r['code'] for r in q.fetch(group_name='x', skip='c')] == ['b']
+    assert q.compiled is compiled
+    with pytest.raises(ValueError, match='group_name, skip'):
+        q.fetch()
+
+
+def test_explicit_none_and_missing_in_different_query_scopes(customers):
+    q = customers.query('$code', where='$grp=:g', g=None)
+    assert q.fetch() == []
+    assert [r['code'] for r in q.fetch(g='y')] == ['a']
+    missing = customers.query('$code', where='$grp=:g')
+    with pytest.raises(ValueError, match='Missing query parameters: g'):
+        (q | missing).fetch()
+
+
+def test_count_reuses_its_own_statement_and_reexecutes(customers, monkeypatch):
+    q = query(customers, where='$grp=:g', g='x')
+    assert q.count() == 2
+    assert len(q.fetch(g='y')) == 1
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('A repeated count or fetch must not recompile')
+
+    monkeypatch.setattr(q, '_compile', unexpected)
+    assert q.count(g='y') == 1
+    assert q.count(sqlparams={'g': None}) == 0
+    assert q.count() == 2
+    customers.sql_insert({'code': 'd', 'grp': 'x', 'since': date(2026, 4, 1)})
+    assert q.count() == 3
+    assert len(q.fetch()) == 3
+
+
+def test_count_binds_only_surviving_placeholders(customers):
+    q = customers.query('$code, CAST(:extra AS TEXT) AS label', where='$grp=:g')
+    assert q.count(g='x') == 2
+    with pytest.raises(ValueError, match='Missing query parameters: g'):
+        q.count()
+    with pytest.raises(ValueError, match='extra'):
+        q.fetch(g='x')
+    assert len(q.fetch(g='x', extra='ok')) == 2
+    grouped = customers.query('$grp', group_by='$grp', having='COUNT(*)>=:minimum')
+    assert grouped.count(minimum=1) == 2
+    assert grouped.count(minimum=2) == 1
+
+
+def test_all_result_shapes_accept_execution_values(customers):
+    q = query(customers, where='$grp=:g')
+    ids = [r['id'] for r in q.fetch(g='x')]
+    assert q.fetchPkeys(g='x') == ids
+    assert list(q.fetchAsDict(key='code', ordered=True, g='x')) == ['b', 'c']
+    assert q.fetchAsBag(key='code', g='y').keys() == ['a']
+    assert [r['code'] for r in json.loads(q.fetchAsJson(g='x'))] == ['b', 'c']
+    assert list(q.fetchGrouped(key='grp', g='y')) == ['y']
+    assert q.fetchRecord(g='y')['code'] == 'a'
+    first = query(customers, where='$grp=:g', order_by='$code')
+    assert first.fetchRecord(g='x')['code'] == 'b'
+    assert first.fetchRecord(g='y')['code'] == 'a'
+    assert first.fetchRecord(ignoreMissing=True, g=None) is None
+    with pytest.raises(ValueError, match='Missing query parameters: g'):
+        first.fetchRecord()
+
+
+def test_cursor_and_chunk_bindings_are_isolated(customers):
+    q = query(customers, where='$grp=:g')
+    for terminal in (q.execute, q.cursor, q.servercursor):
+        cursor = terminal(g='x')
+        try:
+            assert [r['code'] for r in cursor.fetchall()] == ['b', 'c']
+        finally:
+            cursor.close()
+    _, chunks = q.serverfetch(1, g='y')
+    assert [r['code'] for chunk in chunks for r in chunk] == ['a']
+    assert [r['code'] for chunk in q.iterfetch(arraysize=1, g='x') for r in chunk] == ['b', 'c']
+    with pytest.raises(ValueError, match='Missing query parameters: g'):
+        list(q.iterfetch())
+
+
+def test_result_options_do_not_consume_sql_parameters(customers):
+    q = query(customers, where='$grp=:key AND $code<>:destination')
+    assert list(q.fetchAsDict(key='code', sqlparams={'key': 'x'}, destination='b')) == ['c']
+    with pytest.raises(ValueError, match='Duplicate parameter'):
+        q.count(key='x', sqlparams={'key': 'y'}, destination='b')
+
+
+@pytest.mark.parametrize('implementation', IMPLEMENTATIONS)
+def test_many_exists_counts_parents_and_preserves_duplicate_amounts(implementation, tmp_path):
+    def model(pkg):
+        customer = pkg.table('customer', pkey='id')
+        customer.column('id', dtype='L')
+        invoice = pkg.table('invoice', pkey='id')
+        invoice.column('id', dtype='L')
+        invoice.column('customer_id', dtype='L').relation('app.customer.id', relation_name='invoices')
+        invoice.column('amount', dtype='L')
+        customer.virtualRelation('large', relation='@invoices', condition='$amount>100')
+
+    with migrated_db(implementation, tmp_path, model) as db:
+        customers = db.table('app.customer')
+        customers.sql_insert([dict(id=i) for i in (1, 2, 3)])
+        db.table('app.invoice').sql_insert([
+            dict(id=i, customer_id=owner, amount=amount)
+            for i, (owner, amount) in enumerate([(1, 80), (1, 120), (1, 150), (1, 150), (2, 90)], 1)])
+        db.commit()
+        selected = customers.query('$id', where='@invoices.exists($amount>:minimum)', order_by='$id')
+        assert selected.fetchPkeys(minimum=100) == [1]
+        assert selected.count(minimum=100) == 1
+        assert selected.count(minimum=80) == 2
+        assert selected.count(minimum=150) == 0
+        totals = customers.query('$id, @large.count() AS n, @large.sum($amount) AS total',
+                                 where='@large.exists()')
+        assert [dict(row) for row in totals.fetch()] == [dict(id=1, n=3, total=420)]

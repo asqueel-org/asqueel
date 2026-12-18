@@ -54,3 +54,34 @@ def test_generated_binding_cannot_capture_explicit_caller_name():
         assert sorted(compiled.params.values()) == [5, 99]
     finally:
         db.closeConnection()
+
+
+@pytest.mark.parametrize('composed', [False, True])
+def test_local_counter_cannot_supply_a_late_public_input(composed):
+    db = AsqueelDb(recipe({'floor': 7}))
+    try:
+        def build():
+            q = db.table('app.invoice').query('$id,$total', where='$id=:s1_floor')
+            return q.query() if composed else q
+
+        q = build()
+        compiled = q.compiled
+        assert compiled.missing_parameters == ('s1_floor',)
+        assert compiled.value_parameters == ('s1_floor',)
+        assert '__asq_s1_floor' in compiled.sql
+        assert compiled.sql == build().sqltext
+        with pytest.raises(ValueError, match='Missing query parameters: s1_floor'):
+            q.fetch()
+    finally:
+        db.closeConnection()
+
+
+@pytest.mark.parametrize('params', [{}, {'__asq_s1_floor': 42}])
+def test_internal_prefix_is_reserved_even_without_a_default(params):
+    db = AsqueelDb(recipe({'floor': 7}))
+    try:
+        with pytest.raises(ValueError, match='__asq_.*reserved'):
+            db.table('app.invoice').query('$id,$total', where='$id=:__asq_s1_floor',
+                                          sqlparams=params).compiled
+    finally:
+        db.closeConnection()

@@ -71,14 +71,14 @@ def test_text_preparation(db):
         "SELECT name FROM t WHERE name ILIKE :p AND code ~* 'x' AND note LIKE '50%' "
         "AND tag = 'ILIKE' AND id IN :ids", {'p': 'a%', 'ids': (1, 2)})
     assert sql == ("SELECT name FROM t WHERE name LIKE %(p)s AND code  REGEXP  'x' AND note LIKE '50%%' "
-                   "AND tag = 'ILIKE' AND id IN(%(ids_0)s,%(ids_1)s)")
-    assert params == {'p': 'a%', 'ids_0': 1, 'ids_1': 2}
+                   "AND tag = 'ILIKE' AND id IN (%(__asq_l1_0)s,%(__asq_l1_1)s)")
+    assert params == {'p': 'a%', '__asq_l1_0': 1, '__asq_l1_1': 2}
 
 
-def test_empty_in_list_is_constant(db):
+def test_empty_in_list_uses_empty_subquery(db):
     sql, _ = db.adapter.prepareSqlText(
         'SELECT 1 FROM t AS t0 WHERE "t0"."id" IN :none AND "t0"."id" NOT IN :none', {'none': []})
-    assert sql == 'SELECT 1 FROM t AS t0 WHERE FALSE AND TRUE'
+    assert sql == 'SELECT 1 FROM t AS t0 WHERE "t0"."id" IN (SELECT NULL WHERE 1=0) AND "t0"."id" NOT IN (SELECT NULL WHERE 1=0)'
 
 
 def test_tokenizer_skips_backticks_and_hash_comments():

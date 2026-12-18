@@ -134,3 +134,24 @@ def test_clearing_the_logical_deletion_restores_the_cascade_children(db):
 def test_an_update_without_old_record_does_not_cascade(db):
     db.table('app.invoice').update({'id': 'o1', '__del_ts': TS})
     assert deleted(db, 'app.line') == {'l1': None, 'l2': None}
+
+
+@pytest.mark.parametrize('direct', [True, False])
+def test_query_write_parameters_are_per_call_and_required(db, direct):
+    table = db.table('app.invoice')
+    q = table.query('$id', where='$id=:wanted', order_by='$id')
+    update = q.sql_update if direct else q.update
+    delete = q.sql_delete if direct else q.delete
+    with pytest.raises(ValueError, match='Missing query parameters: wanted'):
+        update({'text': 'wrong'})
+    with pytest.raises(ValueError, match='Missing query parameters: wanted'):
+        delete()
+    with pytest.raises(ValueError, match='typo'):
+        delete(typo='o3')
+    assert table.query().count() == 3
+    update({'text': 'changed'}, wanted='o2')
+    assert table.query('$id', where="$text='changed'").fetchPkeys() == ['o2']
+    delete(sqlparams={'wanted': 'o3'})
+    assert table.query('$id', order_by='$id').fetchPkeys() == ['o1', 'o2']
+    with pytest.raises(ValueError, match='Missing query parameters: wanted'):
+        delete()

@@ -55,13 +55,10 @@ def test_all_declared_relations_against_frozen_legacy(db, name):
 
 
 @pytest.mark.parametrize('expression, operation, arguments', [
-    ('@invoices.sum($total)', 'sum', ('$total',)),
+    ('@invoices.median($total)', 'median', ('$total',)),
     ('@invoices.calc($total:sum AS total_sum,$total:avg AS total_avg)', 'calc',
      ('$total:sum AS total_sum', '$total:avg AS total_avg')),
-    ('@invoices.first($id, order_by $total ASC, limit 1)', 'first',
-     ('$id', ' order_by $total ASC', ' limit 1')),
-    ('@invoices.last($id)', 'last', ('$id',)),
-    ("@invoices.sum(COALESCE($total,0), 'a)b,c', :amount)", 'sum',
+    ("@invoices.median(COALESCE($total,0), 'a)b,c', :amount)", 'median',
      ('COALESCE($total,0)', " 'a)b,c'", ' :amount')),
     ('@invoices.unknown()', 'unknown', ()),
 ])
@@ -81,7 +78,7 @@ def test_recognition_and_getattr_without_handlers(db, monkeypatch, expression, o
         raise AttributeError(name)
 
     monkeypatch.setattr(_TreeContext, '__getattr__', missing, raising=False)
-    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggr'}
+    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggr', 'many_exists'}
     with pytest.raises(UnsupportedFeatureError, match=f'many_{operation} is not available in this release'):
         db.compiler.plan_select('invc.customer', columns=expression,
                                 exclude_draft=False, exclude_logical_deleted=False,
@@ -94,17 +91,17 @@ def test_recognition_and_getattr_without_handlers(db, monkeypatch, expression, o
 def test_many_operations_recognized_in_clauses(db, clause):
     options = dict(columns='$id', exclude_draft=False, exclude_logical_deleted=False,
                    ignore_partition=True)
-    options[clause] = '@invoices.sum($total)'
-    with pytest.raises(UnsupportedFeatureError, match='many_sum is not available in this release'):
+    options[clause] = '@invoices.median($total)'
+    with pytest.raises(UnsupportedFeatureError, match='many_median is not available in this release'):
         db.compiler.plan_select('invc.customer', **options)
 
 
 def test_nested_to_one_then_many_and_symbolic_input(db):
-    with pytest.raises(UnsupportedFeatureError, match='many_sum is not available in this release'):
-        db.compiler.plan_select('invc.invoice', '@customer_id.@invoices.sum($total)')
-    with pytest.raises(UnsupportedFeatureError, match='many_sum is not available in this release'):
+    with pytest.raises(UnsupportedFeatureError, match='many_median is not available in this release'):
+        db.compiler.plan_select('invc.invoice', '@customer_id.@invoices.median($total)')
+    with pytest.raises(UnsupportedFeatureError, match='many_median is not available in this release'):
         db.compiler.plan_select('invc.customer', '$id', where='$id=:other',
-                                sqlparams={'other': '@invoices.sum($total)'},
+                                sqlparams={'other': '@invoices.median($total)'},
                                 exclude_draft=False, exclude_logical_deleted=False,
                                 ignore_partition=True)
 
@@ -181,3 +178,13 @@ def test_on_references_and_parent_qualification(db, name):
         assert model.relations.to_xml() == before
     finally:
         database.closeConnection()
+
+
+@pytest.mark.parametrize("op", ["first", "last"])
+def test_ordered_row_backend(db, op):
+    expression = f"@invoices.{op}($id).id AS chosen"
+    if db.adapter.dialect == "postgres":
+        assert "LEFT JOIN LATERAL" in db.table("invc.customer").query(expression).sqltext
+    else:
+        with pytest.raises(UnsupportedFeatureError, match="PostgreSQL"):
+            db.table("invc.customer").query(expression).compiled

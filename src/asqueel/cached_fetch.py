@@ -125,18 +125,72 @@ def _drop(session, *tables):
         session.execute(f'DROP TABLE IF EXISTS {_qualified(session, table)}').close()
 
 
-def create(db, tablename, compiled, owner, name):
-    """Materialize ``compiled`` (a numbered SELECT on ``tablename``) as ``owner:name``; return its row count.
+def _numbered_select(query, compiled):
+    """Wrap the exact prepared statement. Only order by names exposed by it.
+
+    A hidden key or computed sort expression cannot be re-evaluated in the
+    wrapper. In that case enumerate the input stream in its existing order.
+    """
+    adapter = query.db.adapter
+    model = query.table.model
+    options = query._options
+    grouped = options.get('group_by')
+    distinct = options.get('distinct')
+    order = options.get('order_by')
+    if order is None and not (grouped or distinct or query._source is not None):
+        order = model.attributes.get('order_by')
+    names = {field.name for field in compiled.columns}
+    if '_rowidx' in names:
+        raise ValueError('Cached fetch reserves the output name _rowidx')
+
+    def exposed(key):
+        if not key.startswith('$'):
+            return key if key in names else None
+        source = f'{query.table.fullname}.{key[1:]}'
+        matches = [f.name for f in compiled.columns if f.source == source]
+        return matches[0] if len(matches) == 1 else None
+
+    def reference(name):
+        return f't0.{adapter.adaptSqlName(name)}'
+
+    terms = []
+    # Only simple projected sort terms can be repeated safely. Do not copy
+    # raw SQL, expression parameters or references to inner relation aliases.
+    for term in order.split(',') if order else ():
+        match = re.fullmatch(r'(\$?\w+)((?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?)',
+                             term.strip(), re.I)
+        name = exposed(match[1]) if match else None
+        if not name:
+            terms = []
+            break
+        terms.append(reference(name) + match[2])
+    else:
+        if grouped or distinct:
+            terms.extend(reference(f.name) for f in compiled.columns)
+        elif model.pkey and query._source is None:
+            for key in model.physical_columns(model.pkey):
+                name = exposed('$' + key)
+                if name:
+                    terms.append(reference(name))
+    window = 'ORDER BY ' + ', '.join(terms) if terms else ''
+    return (f'SELECT t0.*, row_number() OVER ({window}) - 1 AS "_rowidx" '
+            f'FROM (\n{compiled.sql}\n) AS t0')
+
+
+def create(query, compiled, owner, name):
+    """Materialize ``compiled`` (the original SELECT on ``tablename``) as ``owner:name``; return its row count.
 
     An existing ``owner:name`` is replaced; a concurrent writer of the same
     key waits for it. The work runs on the separate session, on the target
     of ``db``, and is committed there.
     """
+    db, tablename = query.db, query.table.fullname
     key = f'{owner}:{name}'
     sqltable = physical_name('p', owner, name)
     adapter = db.adapter
     params = {**compiled.params, **environment_arguments(compiled.environment_keys, db.environment_snapshot())}
-    ctas = replace(compiled, sql=adapter.create_table_as(SCHEMA, sqltable, compiled.sql),
+    numbered = _numbered_select(query, compiled)
+    ctas = replace(compiled, sql=adapter.create_table_as(SCHEMA, sqltable, numbered),
                    params=params, environment_keys=(), columns=(), evaluateBagColumns=())
     index = adapter.create_unique_index(SCHEMA, sqltable, '_rowidx')
     user = db.currentUser

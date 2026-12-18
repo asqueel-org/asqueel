@@ -18,7 +18,6 @@ from typing import Any
 from ..contracts import UnsupportedFeatureError
 from .._sql_parameters import substitute_parameters_and_text
 from .base import SqlDbAdapter as SqlDbBaseAdapter, mask_bounds, sql_literal
-from .postgres import SqlDbAdapter as PostgresAdapter
 
 
 #: Session sql_mode flags added to the server's own mode.
@@ -129,9 +128,6 @@ class SqlDbAdapter(SqlDbBaseAdapter):
     # ------------------------------------------------------------------
     #  Statement preparation
     # ------------------------------------------------------------------
-
-    #: IN lists unrolled as for psycopg 3; an empty list gives TRUE/FALSE.
-    adaptTupleListSet = PostgresAdapter.adaptTupleListSet
 
     def prepareSqlText(self, sql, kwargs):
         """ILIKE as LIKE, ``~*`` as REGEXP, DEFAULT VALUES as ``() VALUES ()``; ``%(name)s`` bindings.

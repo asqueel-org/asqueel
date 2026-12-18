@@ -81,10 +81,13 @@ def alternatives(db, family, cutoff, strategies):
         }
     result = {}
     context = db.compiler.context_class
+    shared = context.share_aggregates
+    extended = db.compiler.extended_measures
     try:
         for strategy in strategies:
-            # "scalar" keeps one subquery per aggregate; "lateral" shares them.
-            context.share_aggregates = strategy == "lateral"
+            # A full read can use GROUP BY instead of LATERAL in the default plan.
+            context.share_aggregates = strategy != "scalar"
+            db.compiler.extended_measures = extended if strategy == "default" else False
             if family == "parent_page":
                 q = db.table("app.people").query(
                     "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
@@ -102,7 +105,8 @@ def alternatives(db, family, cutoff, strategies):
             compiled = q.compiled
             result[strategy] = (compiled.sql, dict(compiled.params))
     finally:
-        context.share_aggregates = True
+        context.share_aggregates = shared
+        db.compiler.extended_measures = extended
     if family == "parent_page":
         result.update(group_all=(PARENT_PAGE, bound), early_page=(EARLY_PAGE, bound))
     return result
@@ -113,7 +117,10 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument(
-        "--strategies", nargs="+", choices=["scalar", "lateral"], default=["scalar", "lateral"]
+        "--strategies",
+        nargs="+",
+        choices=["scalar", "lateral", "default"],
+        default=["scalar", "lateral", "default"],
     )
     parser.add_argument(
         "--families",
@@ -122,7 +129,7 @@ def main():
     )
     args = parser.parse_args()
     owner = recipe()
-    db = owner.session()
+    db = owner.open() if hasattr(owner, "open") else owner.session()
     db.execute("SELECT 1").close()
     conn = db._connection_state["connection"]
     populate(conn)

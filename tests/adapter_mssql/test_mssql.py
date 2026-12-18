@@ -129,12 +129,12 @@ def test_legacy_operators_are_adapted():
         'SELECT 1 WHERE ("t0"."vip" IS NOT NULL AND "t0"."vip" =0)')
 
 
-def test_lists_unroll_and_an_empty_list_is_a_constant_predicate():
+def test_lists_unroll_and_empty_lists_use_empty_subqueries():
     query = prepare('SELECT 1 WHERE "t0"."id" IN :ids', {'ids': [1, 2]})
-    assert query.sql == 'SELECT 1 WHERE "t0"."id" IN (%(ids0)s,%(ids1)s) '
-    assert query.params == {'ids0': 1, 'ids1': 2}
-    assert prepare('SELECT 1 WHERE "t0"."id" IN :ids', {'ids': []}).sql == 'SELECT 1 WHERE (1=0)'
-    assert prepare('SELECT 1 WHERE "t0"."id" NOT IN :ids', {'ids': []}).sql == 'SELECT 1 WHERE (1=1)'
+    assert query.sql == 'SELECT 1 WHERE "t0"."id" IN (%(__asq_l1_0)s,%(__asq_l1_1)s)'
+    assert query.params == {'__asq_l1_0': 1, '__asq_l1_1': 2}
+    assert prepare('SELECT 1 WHERE "t0"."id" IN :ids', {'ids': []}).sql == 'SELECT 1 WHERE "t0"."id" IN (SELECT NULL WHERE 1=0)'
+    assert prepare('SELECT 1 WHERE "t0"."id" NOT IN :ids', {'ids': []}).sql == 'SELECT 1 WHERE "t0"."id" NOT IN (SELECT NULL WHERE 1=0)'
 
 
 @pytest.mark.parametrize(('sql', 'message'), [

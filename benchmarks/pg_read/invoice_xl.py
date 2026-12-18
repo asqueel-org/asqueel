@@ -92,7 +92,7 @@ def worker(baseline, snapshot, suite):
     if suite == "correlated":
         corpus.add_formulas(recipe)
     owner = AsqueelDb(recipe)
-    db = owner.session()
+    db = owner.session() if baseline else owner.open()
     db.currentEnv.update(FIXED_ENV)
     with connect() as conn:
         conn.execute(sql.SQL("SET TRANSACTION SNAPSHOT {}").format(sql.Literal(snapshot)))

@@ -12,7 +12,7 @@ from tests.object_tree.test_minimal_select import no_io as no_io
 
 
 @pytest.fixture(params=['postgres', 'sqlite'])
-def db(request, no_io):
+def db(request, no_io):  # noqa: F811 - imported pytest fixture
     config = SqlDatabaseConfig()
     pkg = config.source.db('phase3', implementation=request.param).packages().package('app')
     declare(pkg)
@@ -100,7 +100,12 @@ def test_child_clauses_and_cast_use_legacy_aliases(db):
 
 def test_collection_and_scalar_parameter_with_same_name_do_not_mix(db):
     compiled = db.table('app.owner').query('$collections', where='$id=:ids', ids=4).compiled
-    assert sorted(compiled.params.values()) == [1, 2, 3, 4]
+    values = list(compiled.params.values())
+    if db.adapter.dialect == 'postgres':
+        values.remove([1, 2])
+        assert sorted(values) == [3, 4]
+    else:
+        assert sorted(values) == [1, 2, 3, 4]
     assert compiled.params['ids'] == 4
     assert compiled.input_parameters == ('ids',)
 
@@ -127,7 +132,7 @@ def test_no_method_fallback_and_no_many_handler(db, monkeypatch):
     monkeypatch.setattr(db.table('app.line'), 'subquery_total', None)
     with pytest.raises(UnsupportedFeatureError, match='app.line: missing table method subquery_total'):
         db.table('app.line').query('@owner_id.scalar').compiled
-    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggr'}
+    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggr', 'many_exists'}
 
 
 def test_cycles_and_method_errors_remain_explicit(db):
@@ -138,10 +143,9 @@ def test_cycles_and_method_errors_remain_explicit(db):
     assert db.table('app.owner').query('$scalar').compiled.sql
 
 
-def test_many_operations_inside_owner_and_related_formulas_have_no_handlers(db):
+def test_scalar_aggregate_inside_owner_and_related_formulas(db):
     for columns in ('$many_op', '@parent_id.many_op'):
-        with pytest.raises(UnsupportedFeatureError, match='many_sum is not available in this release'):
-            db.table('app.owner').query(columns).compiled
+        assert 'SUM(' in db.table('app.owner').query(columns).compiled.sql
 
 
 def test_xml_method_reference_keeps_existing_legacy_limit(db):
