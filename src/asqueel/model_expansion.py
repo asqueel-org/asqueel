@@ -324,7 +324,9 @@ def expand_options(builder, *, options_first=False):
             owner.local()
         if database is not None:
             from .fulltext import expand_search
+            from .embeddings import expand_embeddings
             expand_search(database, expansions)
+            expand_embeddings(database, expansions)
         for owner in expansions.values():
             owner.hierarchy()
         for owner in expansions.values():

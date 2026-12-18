@@ -919,7 +919,7 @@ class _TreeContext:
         if where:
             where = _IN_RANGE.sub(self.expand_in_range, where)
             where = _PERIOD.sub(self.expand_period, where)
-            if '#TSQUERY' in where and self.adapter.dialect == 'postgres':
+            if self.adapter.dialect == 'postgres' and ('#TSQUERY' in where or '#VECQUERY' in where):
                 where = self.text_search.predicate(self, where)
                 columns = self.text_search.expand(columns)
                 order_by = self.text_search.expand(order_by)

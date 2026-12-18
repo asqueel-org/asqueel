@@ -208,7 +208,12 @@ class SqlMigrationRenderer(RendererBase):
             attributes_item = {"columns": index_columns}
             for key in _INDEX_OPTIONS:
                 if index_attributes.get(key):
-                    attributes_item[key] = index_attributes[key]
+                    value = index_attributes[key]
+                    if key == "opclasses":
+                        if not set(value).issubset(_names(declared)):
+                            raise ValueError(f"{table_name}: opclasses must refer to indexed columns")
+                        value = {names[field]: opclass for field, opclass in value.items()}
+                    attributes_item[key] = value
             source_columns = list(declared) if isinstance(declared, dict) else _names(declared)
             index = new_index_item(
                 schema_name, sqlname, list(index_columns), attributes=attributes_item,

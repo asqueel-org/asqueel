@@ -560,6 +560,28 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors):
             conditions.append(f'{field} {operator} :{parameter}')
         return ' AND '.join(conditions), params
 
+    def embeddingJobs(self, field, *, limit=100, after=None):
+        """Read a bounded batch of pending work for the application scheduler."""
+        from .embeddings import pending
+        return pending(self, field, limit, after)
+
+    def storeEmbedding(self, job, vector):
+        """Store a result only if this job is still current, without committing."""
+        from .embeddings import store
+        return store(self, job, vector)
+
+    def vectorQuery(self, field, vector, *, columns=None, condition=None, limit=10, **kwargs):
+        """Nearest current embeddings by cosine distance, with ordinary table filters."""
+        from .embeddings import nearest
+        return nearest(self, field, vector, columns, condition, limit, kwargs)
+
+    def hybridQuery(self, querystring, *, field, vector=None, mode='fusion', columns=None,
+                    condition=None, language=None, limit=10, candidates=None, **kwargs):
+        """Fuse local text and vector results, or rerank only text matches."""
+        from .embeddings import hybrid
+        return hybrid(self, querystring, field, vector, mode, columns, condition,
+                      language, limit, candidates, kwargs)
+
     def tsQuery(self, querystring=None, language=None, columns=None, condition=None,
                 rank=True, snippet=True, *, field=None, **kwargs):
         """Search a local fullText field or the shared document catalog."""

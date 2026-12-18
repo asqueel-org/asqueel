@@ -362,6 +362,7 @@ A table index.
 | where | `str \| None` | `None` | physical | partial-index predicate. |
 | tablespace | `str \| None` | `None` | physical | target tablespace. |
 | with_options | `dict \| None` | `None` | physical | storage parameters. |
+| opclasses | `dict \| None` | `None` | physical | PostgreSQL operator class per logical index key. |
 
 ### `relation`
 
@@ -582,6 +583,22 @@ Declare the shared PostgreSQL document table and default text search configurati
 | --- | --- | --- | --- | --- |
 | table | `str` | `'_asql_.document'` | physical |  |
 | language | `str` | `'simple'` | physical |  |
+
+### `embeddingProfile`
+
+Declare a PostgreSQL embedding space, shared by tables in any package.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| name | `str` | *required* | physical |  |
+| model | `str` | *required* | physical |  |
+| dimensions | `int` | *required* | physical |  |
+| version | `str` | `''` | physical |  |
 
 ### `bagItemColumn`
 
@@ -830,3 +847,18 @@ Index a text field locally or contribute it to the shared PostgreSQL document ca
 | preprocess | `bool \| str` | `False` | semantic |  |
 | maintable_pkey | `str \| None` | `None` | semantic |  |
 | enabled | `bool` | `True` | semantic |  |
+
+### `embedding`
+
+Maintain an embedding for a physical text field using a database profile.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| field | `str` | *required* | semantic |  |
+| emb_type | `str` | `'text'` | semantic |  |
+| indexed | `bool \| dict` | `False` | semantic | False for exact search, True for HNSW or a dict with method and with_* options. |

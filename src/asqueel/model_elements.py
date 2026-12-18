@@ -17,6 +17,7 @@ OPTION_LEVELS = {
     'driver': {'connection'},
     'cachedFetch': {'db'},
     'fullTextCatalog': {'db'},
+    'embeddingProfile': {'db'},
 }
 
 SYS_FIELD_KEYS = {'name_long', 'name_short', 'comment', 'group', 'indexed'}
@@ -116,4 +117,9 @@ class ModelElements:
     @element(parent_tags='options', sub_tags='', node_label='fullTextCatalog')
     def fullTextCatalog(self, *, table: str = '_asql_.document', language: str = 'simple'):
         """Declare the shared PostgreSQL document table and default text search configuration."""
+        ...
+
+    @element(parent_tags='options', sub_tags='')
+    def embeddingProfile(self, name: str, *, model: str, dimensions: int, version: str = ''):
+        """Declare a PostgreSQL embedding space, shared by tables in any package."""
         ...

@@ -5,7 +5,7 @@ from genro_builders.builder import element
 
 from .elements import NON_NEGATIVE_INT, POSITIVE_INT
 
-NAMED_OPTIONS = {'numbering': 'field', 'fullText': 'field'}
+NAMED_OPTIONS = {'numbering': 'field', 'fullText': 'field', 'embedding': 'field'}
 
 
 class BehaviorOptionElements:
@@ -85,4 +85,13 @@ class BehaviorOptionElements:
                  preprocess: bool | str = False, maintable_pkey: str | None = None,
                  enabled: bool = True):
         """Index a text field locally or contribute it to the shared PostgreSQL document catalog."""
+        ...
+
+    @element(parent_tags='options', sub_tags='')
+    def embedding(self, field: str, *, emb_type: str = 'text', indexed: bool | dict = False):
+        """Maintain an embedding for a physical text field using a database profile.
+
+        Args:
+            indexed: False for exact search, True for HNSW or a dict with method and with_* options.
+        """
         ...

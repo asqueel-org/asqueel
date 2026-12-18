@@ -1,8 +1,10 @@
-"""PostgreSQL full-text macros scoped to a single SELECT."""
+"""PostgreSQL full-text and vector macros scoped to a single SELECT."""
 import re
 
 _CHANNEL = r'(?:_(\w+))?\b'
 _QUERY = re.compile(r'#TSQUERY' + _CHANNEL + r'\s*\(\s*([$@][\w.@]+)\s*,\s*(:\w+|[$@][\w.@]+)\s*(?:,\s*(:\w+|[$@][\w.@]+)\s*)?\)')
+_VEC_QUERY = re.compile(r'#VECQUERY' + _CHANNEL + r'\s*\(\s*([$@][\w.@]+)\s*,\s*(:\w+|[$@][\w.@]+)\s*\)')
+_VEC_RANK = re.compile(r'#VECRANK' + _CHANNEL)
 _RANK = re.compile(r'#TSRANK' + _CHANNEL + r'(?:\(\s*(?:\[([\d.,\s]+)\]\s*)?,?\s*(\d*)\s*\))?')
 _HEADLINE = re.compile(r'#TSHEADLINE' + _CHANNEL + r"\(\s*([$@][\w.@]+)\s*(?:,\s*('(?:[^']|'')*')\s*)?\)")
 _OPTIONS = "'StartSel=<mark>, StopSel=</mark>, MaxWords=20, MinWords=5, MaxFragments=99, FragmentDelimiter=<hr/>'"
@@ -11,6 +13,7 @@ _OPTIONS = "'StartSel=<mark>, StopSel=</mark>, MaxWords=20, MinWords=5, MaxFragm
 class TextSearch:
     def __init__(self):
         self.channels = {}
+        self.vectors = {}
 
     def predicate(self, context, where):
         def replace(m):
@@ -27,10 +30,46 @@ class TextSearch:
             query = f'websearch_to_tsquery({config}, {term})'
             self.channels[code] = vector, query, config
             return f'({vector} @@ {query})'
-        return _QUERY.sub(replace, where)
+
+        def vector_query(m):
+            code, vector, target = m.groups()
+            column = context.table.column(vector)
+            if column is None or column.dtype != 'VEC':
+                raise ValueError('#VECQUERY requires a VEC column')
+            if code in self.vectors:
+                raise ValueError('Use distinct #VECQUERY channels for multiple searches')
+            if target.startswith(':'):
+                key = target[1:]
+                bindings = context.bindings
+                bindings.embed_values.pop(key, None)
+                value = bindings.available.get(key)
+                if isinstance(value, (list, tuple)):
+                    # Generic SQL binding expands sequences into IN lists.
+                    from .embeddings import _encode
+                    size = column.attributes.get('size')
+                    bindings.available[key] = _encode(value, int(size) if size else len(value))
+            else:
+                other = context.table.column(target)
+                if other is None or other.dtype != 'VEC':
+                    raise ValueError('#VECQUERY target must be a VEC column or a parameter')
+            self.vectors[code] = vector, target
+            return f'({vector} IS NOT NULL)'
+
+        return _VEC_QUERY.sub(vector_query, _QUERY.sub(replace, where))
 
     def expand(self, clause):
-        if not clause or '#TS' not in clause:
+        if not clause:
+            return clause
+
+        def similarity(m):
+            if m[1] not in self.vectors:
+                raise ValueError(f'{m[0]} requires a matching #VECQUERY')
+            vector, target = self.vectors[m[1]]
+            return f'(1 - ({vector} <=> CAST({target} AS vector)))'
+
+        if '#VECRANK' in clause:
+            clause = _VEC_RANK.sub(similarity, clause)
+        if '#TS' not in clause:
             return clause
 
         def rank(m):

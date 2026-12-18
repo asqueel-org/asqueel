@@ -6,6 +6,22 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.7] — 2026-12-18
+
+### Added
+
+- Optional HNSW and IVFFlat cosine indexes on embedding fields and PostgreSQL
+  operator classes per index key via `index(opclasses=...)`.
+- Legacy PostgreSQL `#VECQUERY` and `#VECRANK` channels and source-table
+  `hybridQuery()` with reciprocal rank fusion or text-only candidate reranking.
+- PostgreSQL embedding profiles and per-field pgvector storage, pending
+  jobs for an external scheduler, guarded result writes and cosine search.
+
+### Changed
+
+- Raise the minimum `asqueel-migration` version to 0.6.0 for the `migration`
+  and `dev` extras to preserve vector dimensions and per-key operator classes.
+
 ## [0.10.6] — 2026-12-17
 
 ### Added
