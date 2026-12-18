@@ -4,12 +4,11 @@ The names ``postgres`` and ``postgres3`` both load this adapter.
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from ..contracts import UnsupportedFeatureError
 from ._bag_xml import bag_xml_subquery
-from .._sql_parameters import parameter_matches, substitute_parameters_and_text
+from .._sql_parameters import collection_matches, substitute_parameters_and_text
 from .base import SqlDbAdapter as SqlDbBaseAdapter, mask_bounds
 
 
@@ -53,6 +52,16 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         with psycopg.connect(conninfo, **{**connect_kwargs, 'autocommit': True}) as connection:
             connection.execute(sql)
 
+    def execute(self, connection, query, cursorname=None):
+        # A generic plan cannot see array lengths. Reuse the compiled SQL but
+        # let PostgreSQL plan each execution with the actual membership values.
+        if cursorname or not query.collection_parameters:
+            return super().execute(connection, query, cursorname)
+        self.validate(query)
+        cursor = self.cursor(connection)
+        cursor.execute(query.sql, self._params(query.params), prepare=False)
+        return cursor
+
     def prepareSqlText(self, sql, kwargs):
         """Named arguments as psycopg ``%(name)s``, every other ``%`` doubled; ``REGEXP`` as ``~*``.
 
@@ -64,36 +73,26 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         return sql.replace('REGEXP', '~*'), kwargs
 
     def adaptTupleListSet(self, sql, sqlargs):
-        """gnrpostgres3.adaptTupleListSet: unroll IN values for psycopg 3.
-
-        The old psycopg2 adapter kept a single tuple binding, which psycopg 3
-        cannot use after IN. Reuse the existing legacy psycopg3 algorithm instead.
-        """
-        for key, values in list(sqlargs.items()):
-            if not isinstance(values, (list, set, tuple)):
+        """Bind one psycopg array per collection, independent of its cardinality."""
+        parts = []
+        position = 0
+        for binding, operator, offset in collection_matches(sql, self.dialect):
+            name = binding['parameter']
+            if isinstance(sqlargs.get(name), (set, tuple, frozenset)):
+                sqlargs[name] = list(sqlargs[name])
+            if operator['op'].upper() != 'IN':
                 continue
-            if not isinstance(values, list):
-                values = list(values)
-            if not values:
-                pattern = r'''((\"?t\d+)(_t\d+)*\"?.\"?\w+\"?" +)(NOT +)*(IN) *:%s''' % key
-                positions = {m.start() for m in parameter_matches(sql, self.dialect)}
-                sql = re.sub(pattern, lambda m: ('TRUE' if m.group(4) else 'FALSE')
-                             if m.end() - len(key) - 1 in positions else m[0], sql, flags=re.I)
-            else:
-                def unroll(match):
-                    sqlargs.pop(key, None)
-                    base = match.group(2)
-                    names = []
-                    for i, value in enumerate(values):
-                        name = '%s_%s' % (base, i)
-                        names.append(':' + name)
-                        sqlargs[name] = value
-                    return '%s(%s)' % (match.group(1), ','.join(names))
-                positions = {m.start() for m in parameter_matches(sql, self.dialect)}
-                sql = re.sub(r'( *IN) *(?::)(%s)\b' % re.escape(key),
-                             lambda m: unroll(m) if m.start(2) - 1 in positions else m[0],
-                             sql, flags=re.I)
-        return sql
+            negative = operator['negative']
+            parts.append(sql[position:offset + operator.start()])
+            if negative:
+                gap = sql[offset + operator.end('negative'):offset + operator.start('op')]
+                if gap.strip():
+                    parts.append(gap)
+            parts.append('<> ALL(' if negative else '= ANY(')
+            parts.append(sql[offset + operator.end('op'):binding.end()].lstrip())
+            parts.append(')')
+            position = binding.end()
+        return ''.join(parts) + sql[position:]
 
     def create_table_as(self, schema, table, sql):
         """An UNLOGGED table: a cached fetch is rebuilt from its query, never recovered."""

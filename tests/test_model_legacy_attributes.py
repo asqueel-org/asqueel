@@ -72,11 +72,15 @@ def test_partition_field_filters_as_legacy(implementation, tmp_path):
         def titles():
             return sorted(r['title'] for r in doc.query(columns='$title').fetch())
 
+        selected = doc.query('$id', where='$id>=:minimum')
+        assert selected.count(minimum=1) == 3
         assert titles() == ['a1', 'b1', 'n1']
         db.updateEnv(current_tenant='a')
         assert titles() == ['a1']
+        assert selected.count(minimum=1) == 1
         db.updateEnv(current_tenant=None, allowed_tenant=['b'])
         assert titles() == ['b1', 'n1']
+        assert selected.count(minimum=1) == 2
 
 
 def test_native_partition_option_is_gone():

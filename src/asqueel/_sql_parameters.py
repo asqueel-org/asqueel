@@ -26,7 +26,7 @@ _MSSQL = re.compile(
 _COMMENT_EDGE = re.compile(r'/\*|\*/')
 
 
-def parameter_matches(sql, dialect='postgresql'):
+def parameter_matches(sql, dialect='postgresql', *, comments=None):
     """Yield only real :name matches, preserving offsets in the original SQL."""
     pattern = {'sqlite': _SQLITE, 'mysql': _MYSQL, 'mssql': _MSSQL}.get(dialect, _POSTGRES)
     nested = dialect not in ('sqlite', 'mysql')
@@ -51,6 +51,8 @@ def parameter_matches(sql, dialect='postgresql'):
                     depth -= 1
                 elif nested:
                     depth += 1
+        if comments is not None and (match.lastgroup == 'block' or match[0].startswith(('--', '#'))):
+            comments.append((match.start(), position))
 
 
 def substitute_parameters(sql, replace, dialect='postgresql'):
@@ -73,3 +75,24 @@ def substitute_parameters_and_text(sql, replace, replace_text, dialect='postgres
         position = match.end()
     parts.append(replace_text(sql[position:]))
     return ''.join(parts)
+
+
+_COLLECTION = re.compile(r'(?<![\w$])(?:(?P<negative>NOT)\s+)?(?P<op>IN|(?:ANY|ALL)\s*\()\s*\Z', re.I)
+
+
+def collection_matches(sql, dialect):
+    """Match operators immediately before real bindings, treating comments as whitespace."""
+    comments = []
+    previous = 0
+    for binding in parameter_matches(sql, dialect, comments=comments):
+        span = sql[previous:binding.start()]
+        if comments:
+            chars = list(span)
+            for start, end in comments:
+                chars[start - previous:end - previous] = ' ' * (end - start)
+            span = ''.join(chars)
+            comments.clear()
+        operator = _COLLECTION.search(span)
+        if operator and (operator['op'].upper() == 'IN' or dialect == 'postgres'):
+            yield binding, operator, previous
+        previous = binding.end()

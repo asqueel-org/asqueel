@@ -60,7 +60,7 @@ def test_many_operations_fail_before_execution(shop, terminal, monkeypatch):  # 
     def forbidden(*args, **kwargs):
         pytest.fail('Unsupported many operation reached execution')
     monkeypatch.setattr(shop.db, 'execute', forbidden)
-    query = shop.db.table('sales.customer').query('@sales_invoice_customer_id.sum($total)')
+    query = shop.db.table('sales.customer').query('@sales_invoice_customer_id.median($total)')
     with pytest.raises(UnsupportedFeatureError):
         getattr(query, terminal)()
 

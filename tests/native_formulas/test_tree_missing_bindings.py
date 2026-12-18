@@ -1,4 +1,4 @@
-"""GenroPy 5ddb6813dc: missing bindings mean NULL; supplied values win.
+"""Raw SQL keeps legacy NULL defaults. Model queries require explicit bindings.
 
 PostgreSQL server binding needs a type for a bare parameter tested with IS NULL,
 even for explicit None. Only that assertion uses a typed expression on PG;
@@ -50,13 +50,23 @@ def test_missing_binding_in_tree_fetch_and_count(db, params):
     # The column supplies the SQL type on both backends. NULL matches no row.
     query = table.query('$id', where='$customer_id=:root_fkey', sqlparams=params, **options)
     assert query.compiled.params['root_fkey'] is None
-    assert query.fetch() == []
-    assert query.count() == 0
+    if params:
+        assert query.fetch() == []
+        assert query.count() == 0
+    else:
+        for terminal in (query.fetch, query.count):
+            with pytest.raises(ValueError, match='Missing query parameters: root_fkey'):
+                terminal()
+        assert query.fetch(root_fkey=None) == []
     # IS NULL also works with the explicit type required by PostgreSQL.
     all_rows = table.query('$id', where=f'{nullable(db, "root_fkey")} IS NULL',
                            sqlparams=params, **options)
     expected = reference.fetch()
     assert expected
-    assert [tuple(row) for row in all_rows.fetch()] == [tuple(row) for row in expected]
-    assert all_rows.count() == len(expected)
+    if params:
+        assert all_rows.count() == len(expected)
+    else:
+        with pytest.raises(ValueError, match='root_fkey'):
+            all_rows.fetch()
+    assert [tuple(row) for row in all_rows.fetch(root_fkey=None)] == [tuple(row) for row in expected]
     assert params == original

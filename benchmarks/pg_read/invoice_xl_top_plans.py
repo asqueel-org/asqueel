@@ -49,7 +49,7 @@ def run(output, runs):
     if runs < 1:
         raise ValueError("runs must be positive")
     owner = AsqueelDb(add_formulas(source()))
-    db = owner.session()
+    db = owner.open()
     try:
         with connect() as conn:
             assert conn.info.dbname == "test_invoice_pg_xl"

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from asqueel import AsqueelDb, SqlDatabaseConfig
+from asqueel import AsqueelDb, SqlDatabaseConfig, UnsupportedFeatureError
 from tests.native_support import postgres_dsn
 
 SET_OPERATIONS = ((add, "UNION"), (or_, "UNION ALL"), (and_, "INTERSECT"), (sub, "EXCEPT"))
@@ -325,7 +325,12 @@ def test_pkey_terminals_read_pkey_then_the_key_column(db):
     assert invoices.query("$total", where="$id=:i", i=0).fetchPkeys() == []
 
 
-def test_shared_aggregates_match_scalar_subqueries(db):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy):
+    postgres = db.adapter.dialect == "postgres"
+    if legacy and postgres:
+        monkeypatch.setattr(db.compiler, "extended_measures", False)
+        monkeypatch.setattr(db.compiler, "share_grouped_top", False)
     query = db.table("app.customer").query(
         "$id, $n_invoices AS n, $invoiced AS total",
         where="$n_invoices >= :k", k=1, order_by="$invoiced DESC, $id",
@@ -338,4 +343,151 @@ def test_shared_aggregates_match_scalar_subqueries(db):
         " ORDER BY (SELECT sum(total) FROM invoice i WHERE i.who = c.id) DESC, c.id",
     )
     assert fetched(query) == expected
-    assert ("LEFT JOIN LATERAL" in query.sqltext) == (db.adapter.dialect == "postgres")
+    assert ("LEFT JOIN LATERAL" in query.sqltext) == (postgres and legacy)
+    if postgres and not legacy:
+        assert query.sqltext.count("GROUP BY") == 1
+        assert query.sqltext.count("SELECT") == 2
+
+
+def test_one_override_reaches_all_branches_and_outer_levels(db, monkeypatch):
+    invoice = db.table("app.invoice")
+    left = invoice.query("$id,$total", where="$total>=:minimum", minimum=80)
+    right = invoice.query("$id,$total", where="$total>=:minimum", minimum=50)
+    combined = (left | right).query("$id,$total", where="$total<=:minimum", minimum=100)
+    q = combined.query("$id", where="$total<=:minimum AND $id>=:start", minimum=100, start=10,
+                       order_by="$id")
+    plan = q.compiled
+    assert plan.parameter_targets["minimum"] == tuple(f"read{i}_minimum" for i in range(1, 5))
+    assert plan.parameter_targets["start"] == ("read4_start",)
+    assert q.count() == 4
+    count_plan = q._compiled_count
+    monkeypatch.setattr(q, "_compile", lambda *a, **kw: pytest.fail("unexpected recompilation"))
+    assert [r["id"] for r in q.fetch(minimum=70)] == [12, 12]
+    assert q.count(minimum=70) == 2
+    assert q.fetch(minimum=70, start=13) == []
+    assert q.fetch(minimum=None) == []
+    assert q.count(minimum=None) == 0
+    assert [r["id"] for r in q.fetch(sqlparams={"minimum": 50})] == [11, 11]
+    assert [r["id"] for r in q.fetch()] == [10, 10, 11, 12]
+    assert q.count() == 4
+    assert q.compiled is plan and q._compiled_count is count_plan
+    with pytest.raises(ValueError, match="read1_minimum"):
+        q.fetch(read1_minimum=10)
+
+
+@pytest.mark.parametrize("operation", ["union", "unionAll", "intersect", "except_"])
+def test_missing_public_parameter_in_one_branch(db, operation):
+    invoice = db.table("app.invoice")
+    left = invoice.query("$id", where="$total>=:Minimum", Minimum=100)
+    right = invoice.query("$id", where="$total<=:Minimum OR $total=:Minimum")
+    q = getattr(left, operation)(right).query("$id", order_by="$id")
+    assert q.compiled.parameter_targets["Minimum"] == ("read1_Minimum", "read2_Minimum")
+    for run in (q.fetch, q.count):
+        with pytest.raises(ValueError, match="Missing query parameters: Minimum$"):
+            run()
+    expected = {"union": [10, 11, 12, 13, 14], "unionAll": [10, 11, 12, 12, 13, 14],
+                "intersect": [12], "except_": [10]}[operation]
+    assert [r["id"] for r in q.fetch(Minimum=70)] == expected
+    assert q.count(Minimum=70) == len(expected)
+    assert q.fetch(Minimum=None) == []
+    with pytest.raises(ValueError, match="Missing query parameters: Minimum$"):
+        q.fetch()
+
+
+def test_never_partially_rebind_a_collection_or_field_across_branches(db):
+    invoice = db.table("app.invoice")
+    scalar = invoice.query("$id", where="$id=:choice", choice=10)
+    for branch in (invoice.query("$id", where="$id IN :choice", choice=[11, 12]),
+                   invoice.query("$id", where="$id=:choice", choice="$id")):
+        q = scalar | branch
+        with pytest.raises(ValueError, match="scalar parameter"):
+            q.fetch(choice=11)
+
+
+@pytest.mark.parametrize("composed", [False, True])
+def test_collection_reuse_without_compilation(db, composed, monkeypatch):
+    invoice = db.table("app.invoice")
+    q = invoice.query("$id", where="$id IN :ids AND $id <> :ids_0", ids_0=13)
+    if composed:
+        q = (q | invoice.query("$id", where="$id IN :ids AND $id<>13", ids=[10])).query()
+    factor = 2 if composed else 1
+    with pytest.raises(ValueError, match="Missing query parameters: ids"):
+        q.fetch()
+    assert q.count(ids=[]) == 0
+    compiled = q.compiled
+    monkeypatch.setattr(q, "_compile", lambda *a, **kw: pytest.fail("unexpected recompilation"))
+    for ids, expected in [([10], [10]), ([10, 11, 12, 13, None], [10, 11, 12]),
+                          ([], []), ((12, 12), [12]), ({14, 11}, [11, 14])]:
+        assert sorted(r["id"] for r in q.fetch(ids=ids)) == sorted(expected * factor)
+        assert q.count(ids=ids) == len(expected) * factor
+        assert q.compiled is compiled
+    with pytest.raises(ValueError, match="Missing query parameters: ids"):
+        q.fetch()
+
+
+def test_not_in_empty_null_and_default(db):
+    q = db.table("app.invoice").query("$id", where="$who NOT IN :ids", ids=[1])
+    assert sorted(r["id"] for r in q.fetch(ids=[])) == [10, 11, 12, 13, 14]
+    assert q.fetch(ids=[1, None]) == []
+    assert [r["id"] for r in q.fetch(ids=(1, 2))] == [14]
+    assert sorted(r["id"] for r in q.fetch()) == [12, 14]
+
+
+def test_inverse_exists_rebind_and_nesting(db, monkeypatch):
+    customer = db.table("app.customer")
+    q = customer.query("$id", where="@app_invoice_who.exists($total>:minimum)", order_by="$id")
+    with pytest.raises(ValueError, match="Missing query parameters: minimum"):
+        q.fetch()
+    assert q.count(minimum=0) == 3
+    monkeypatch.setattr(q, "_compile", lambda *a, **kw: pytest.fail("unexpected recompilation"))
+    assert [r["id"] for r in q.fetch(minimum=50)] == [1, 2]
+    assert [r["id"] for r in q.fetch(minimum=70)] == [1]
+    assert q.count(minimum=100) == 0
+    assert q.fetch(minimum=None) == []
+    nested = customer.query(
+        "$id", where="@app_invoice_who.exists(@app_line_invoice_id.exists($qty>:qty))",
+        order_by="$id",
+    )
+    assert [r["id"] for r in nested.fetch(qty=5)] == [2]
+    assert nested.count(qty=4) == 2
+    correlated = customer.query(
+        "$id", where="@app_invoice_who.exists(@app_line_invoice_id.exists($invoice_id=#THIS.id))"
+    )
+    assert correlated.count() == 3
+    listed = customer.query("$id", where="@app_invoice_who.exists($total IN :amounts)")
+    assert listed.count(amounts=[]) == 0
+    assert listed.count(amounts=[50, 70, 100]) == 2
+    assert [r["id"] for r in customer.query("$id", where="NOT @app_invoice_who.exists()").fetch()] == [4]
+
+
+def test_outer_aggregate_cannot_resolve_to_an_internal_looking_output(db):
+    customer = db.table("app.customer")
+    base = customer.query("$id, $id AS _many_0")
+    for expression in ("count()", "sum($total)", "avg($total)", "min($total)", "max($total)"):
+        with pytest.raises(UnsupportedFeatureError, match="base query"):
+            base.query(f"@app_invoice_who.{expression}").compiled
+    valid = customer.query("$id, @app_invoice_who.count() AS n").query(
+        "$id", where="$n=0", order_by="$id"
+    )
+    assert [r["id"] for r in valid.fetch()] == [4]
+
+
+def test_ordered_child_in_base_query(db):
+    customer = db.table("app.customer")
+    choice = "@app_invoice_who.last($id)"
+    q = customer.query(f"$id, {choice}.total AS amount", order_by="$id")
+    if db.adapter.dialect != "postgres":
+        with pytest.raises(UnsupportedFeatureError, match="PostgreSQL"):
+            _ = q.sqltext
+        return
+    assert [tuple(r) for r in q.fetch()] == [(1, 50), (2, 70), (3, 20), (4, None)]
+    assert q.count() == 4
+    outer = q.query("$id", where="$amount>:minimum", order_by="$id")
+    assert [r["id"] for r in outer.fetch(minimum=30)] == [1, 2]
+    assert [r["id"] for r in outer.fetch(minimum=60)] == [2]
+    with pytest.raises(UnsupportedFeatureError, match="base query"):
+        q.query(f"{choice}.id AS id").compiled
+    nested = customer.query(
+        "$id", where="@app_invoice_who.exists(@app_line_invoice_id.last($qty).qty>:minimum)",
+        order_by="$id")
+    assert [r["id"] for r in nested.fetch(minimum=4)] == [1, 2]

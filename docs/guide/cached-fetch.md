@@ -54,11 +54,22 @@ count = customers.query(
 - On SQLite the fetch holds the database's write lock until its commit: a long
   fetch makes the other writers wait, up to their busy timeout.
 
-Every row gets a zero-based `_rowidx`. The numbering follows the query
-`order_by`, or the table default `order_by`, then the primary key. With
-`group_by` it follows `order_by`, then the `group_by` columns, then the other
-output columns; with `distinct`, `order_by` then the output columns. The same
-query on the same data gives the same numbering.
+The destination belongs to `fetch()`. A cached fetch wraps the same prepared
+SELECT used by a regular fetch in an outer SELECT that adds a zero-based
+`_rowidx`. The original projection, grouping, distinctness, ordering, limits,
+offset and bindings stay inside the wrapper. The first row of a limited
+result starts at zero even when the query has an offset.
+
+When the ordering uses simple projected names, numbering repeats those keys
+and uses the projected primary key to break ties. Grouped and distinct reads
+use the projected columns as tie breakers. For hidden keys or expressions
+the wrapper numbers the incoming rows without evaluating the expression
+again. For repeatable pages across separate materializations, project the
+sort keys and specify a total order in the original query, especially when
+using a limit or offset.
+
+Use `query.fetch(destinationName="page42:customers", minimum=5)`
+to change a scalar or collection binding for this materialization alone.
 
 ## Read pages
 

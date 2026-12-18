@@ -21,7 +21,7 @@ from .object_tree import DbModel
 from .common import split_names
 from ._sql_bindings import SqlBindings
 from ._sql_parameters import parameter_matches
-from ._many_aggregates import aggregate_columns
+from ._many_aggregates import SCALAR_AGGREGATES, aggregate_columns, scalar_aggregate
 from .sql_compiled_query import SqlCompiledQuery
 
 
@@ -122,7 +122,6 @@ _PERIOD = re.compile(r"#PERIOD\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*,\s*:?(\w+)\)")
 _BAG = re.compile(r"#BAG\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*\)(\s*AS\s*(\w*))?")
 _BAGCOLS = re.compile(r"#BAGCOLS\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*\)(\s*AS\s*(\w*))?")
 _ENV = re.compile(r"#ENV\(([^,)]+)(,[^),]+)?\)")
-_ORDER_TERM = re.compile(r'^\s*"?(?P<name>\w+)"?(?P<direction>\s+.*)?$', re.DOTALL)
 _COLREL = re.compile(r'([@$]\w+(?:\.\w+)*)')
 _TEMPLATE = re.compile(r'#TEMPLATE\s*\(')
 _TEMPLATE_LITERAL = re.compile(r"\s*'((?:[^']|'')*)'\s*", re.S)
@@ -218,15 +217,21 @@ def between_join_condition(specification):
 
 
 @dataclass(frozen=True)
-class CorrelatedMeasure:
-    """A scalar aggregate proven to depend on exactly one parent-key equality."""
-    plan: SqlCompiledQuery
-    expression: str
-    child_key: str
-    parent_key: str
+class ManySource:
+    """An inverse edge before its virtual relation predicates are combined."""
+    equality: str
+    filters: tuple[str, ...]
+
+
+@dataclass
+class RowChoice:
+    steps: list[tuple[str | None, str, str]]
+    field: str
+    column: Any = None
 
 
 class _TreeContext:
+    supports_row_choices = False
     model_source = True
     projection_paths = None
 
@@ -277,7 +282,7 @@ class _TreeContext:
     def get_field_alias(self, path, curr=None, basealias=None, parent=None):
         """getFieldAlias: traverse relations, then physical field or alias recursion."""
         if curr is None and path in self._many_columns:
-            return self._compile_many_column(*self._many_columns[path])
+            return self._compile_many_column(self.basealias, self.bindings, **self._many_columns[path])
         curr = self.table.relations if curr is None else curr
         basealias = basealias or self.basealias
         *pathlist, name = path.removeprefix('$').split('.')
@@ -372,6 +377,7 @@ class _TreeContext:
             subqueries = {'default': (select, False) if select is not None else (exists, True)}
         # Bind the authored expression before inserting children: their local
         # names already belong to their own scope and must never be remangled.
+        bindings.check_sql(formula)
         formula = expand_templates(formula, self.adapter)
         formula = self.expand_many_operations(formula, curr=curr)
         formula = bindings.substitute(self.text_search.expand(formula))
@@ -379,8 +385,7 @@ class _TreeContext:
             aggregate = attrs.get('mode') if column.tag == 'subQueryColumn' else None
             query = self.subquery(definition, curr, alias, bindings,
                                   exists=is_exists, aggregate=aggregate,
-                                  row_alias=f'{table.fullname.replace(".", "_")}_{column.name}_{aggregate}')
-            query = f'EXISTS {query}' if is_exists else query
+                                  authored=True, row_alias=f'{table.fullname.replace(".", "_")}_{column.name}_{aggregate}')
             formula = re.sub('#' + re.escape(name) + r'\b', lambda m: query, formula)
         # Legacy discovers formula dependencies locally, resolving against the
         # column owner rather than treating them as fields of the root table.
@@ -389,7 +394,13 @@ class _TreeContext:
         formula = refs.discover(formula)
         formula = _IN_RANGE.sub(self.expand_in_range, formula)
         self._check_macros(formula)
-        refs.resolve(lambda path: self.get_field_alias(path, curr, alias))
+
+        def resolve(path):
+            if path in self._many_columns:
+                return self._compile_many_column(alias, bindings, **self._many_columns[path])
+            return self.get_field_alias(path, curr, alias)
+
+        refs.resolve(resolve)
         return f'( {refs.substitute(formula, safe=True)} )'
 
     def dbtable(self, table):
@@ -419,7 +430,7 @@ class _TreeContext:
         return f'{field} AS {alias}' if alias else field
 
     def subquery(self, definition, owner, alias, bindings, *, exists=False,
-                 aggregate=None, row_alias=None):
+                 aggregate=None, row_alias=None, many_source=None, authored=False, plan_only=False):
         """getFieldAlias select_* branch: correlated child, same SELECT compiler."""
         from_method = isinstance(definition, str)
         if from_method:
@@ -454,56 +465,34 @@ class _TreeContext:
             raise UnsupportedFeatureError('Cast applies to scalar subqueries, not EXISTS')
         table = self._known_table(options.pop('table'))
         correlation = options.pop('where')
-        where = _THIS.sub(lambda m: self.get_field_alias(m[1], owner, alias), correlation)
+        if authored:
+            bindings.check_sql(correlation)
+        # Nested exists() predicates resolve #THIS against their immediate owner.
+        # Defer these calls in the child before substituting the outer correlation.
+        nested = exists and '.exists' in correlation and '#THIS.' in correlation
+        if not nested:
+            where = _THIS.sub(lambda m: self.get_field_alias(m[1], owner, alias), correlation)
         cast = options.pop('cast', None)
         child_bindings = bindings.child(options.pop('sqlparams', None), 's')
         child = self.child_context_type()(self.model, table, None, self.adapter, self.snapshot,
                            parent=self, alias_prefix=alias + '_t', bindings=child_bindings)
+        if nested:
+            where = child.expand_many_operations(correlation)
+            where = _THIS.sub(lambda m: self.get_field_alias(m[1], owner, alias), where)
         columns = options.pop('columns', '1' if exists else '*')
         columns = columns if isinstance(columns, str) else ','.join(columns)
         options.setdefault('exclude_draft', False)
         options.setdefault('exclude_logical_deleted', False)
         options.setdefault('ignore_partition', True)
         plan = child.select_plan(columns, where=where, **options)
+        if plan_only:
+            return plan
         if aggregate not in ('json', 'xml', 'to_json', 'to_xml', 'join') and not exists:
             if len(projection_columns(child.expanded_columns, self.adapter.asTranslator)) != 1:
                 raise ValueError('A scalar subquery requires exactly one result column')
         return self.child_expression(plan, child, owner, alias, None if from_method else correlation, columns,
-                                     aggregate, exists, row_alias, cast)
-
-    def shareable_measure(self, plan, child, owner, alias, correlation, columns):
-        """Prove an ordinary equality and plain numeric measure; opaque SQL stays scalar."""
-        if (not correlation or plan.joins or plan.group_by or plan.having or plan.distinct or plan.order_by
-                or plan.limit is not None or plan.offset is not None or plan.for_update):
-            return None
-        keys = re.fullmatch(r'\s*\$(\w+)\s*=\s*#THIS\.(\w+)\s*', correlation)
-        if keys is None:
-            return None
-        foreign, outer = keys.groups()
-        owner_table = self.model.table(owner.tbl_name, pkg=owner.pkg_name)
-        if foreign not in child.table.columns or outer not in owner_table.columns:
-            return None
-        child_type = child.table.columns[foreign].dtype
-        parent_type = owner_table.columns[outer].dtype
-        if child_type != parent_type or child_type not in ('I', 'L', 'A', 'C', 'T'):
-            return None
-        child_key = self.field(child.table, child.basealias, foreign)
-        parent_key = self.field(owner_table, alias, outer)
-        # Refuse any implicit child predicates or virtual overrides.
-        if re.sub(r'\s+', '', plan.where) != f'({child_key}={parent_key})':
-            return None
-        count = re.fullmatch(r'count\(\*\)', columns, re.I)
-        summed = re.fullmatch(r'sum\(\$(\w+)\)', columns, re.I)
-        zero = re.fullmatch(r'coalesce\(sum\(\$(\w+)\),\s*0(?:::numeric)?\)', columns, re.I)
-        if not count:
-            match = summed or zero
-            if not match:
-                return None
-            field = child.table.columns.get(match[1])
-            if field is None or field.name in child.table.virtual_columns or field.dtype not in ('I', 'L', 'N'):
-                return None
-        expression = split_sql(plan.columns, ' AS ')[0].strip()
-        return CorrelatedMeasure(plan, expression, child_key, parent_key)
+                                     aggregate, exists, row_alias, cast, many_source=many_source,
+                                     grouping=options.get('group_by'), ordering=options.get('order_by'))
 
     def child_context_type(self):
         return type(self)
@@ -512,8 +501,10 @@ class _TreeContext:
         return embed_field_parameters(where, self.bindings.embed_values, self.table)
 
     def child_expression(self, plan, child, owner, alias, correlation, columns,
-                         aggregate, exists, row_alias, cast):
+                         aggregate, exists, row_alias, cast, *, many_source=None, grouping=None, ordering=None):
         sql = plan.get_sqltext(self.adapter)
+        if exists:
+            return f'EXISTS  ( {sql} ) '
         if aggregate == 'join':
             return self.adapter.join_sql_subquery(sql, child.basealias + '_rows')
         if aggregate == 'to_json':
@@ -543,6 +534,16 @@ class _TreeContext:
     def _is_many(joiner):
         return joiner['mode'] != 'O' and not joiner.get('one_one', False)
 
+    @staticmethod
+    def _check_relation_store(label, target, joiner=None):
+        """Inline joins and correlated reads run on the same connection as their owner."""
+        joiner = joiner or {}
+        if joiner.get('storefield') is False:
+            return  # Explicit root-store override, including a nonlocal package default.
+        store = joiner.get('_storename', target.pkg.attributes.get('storename'))
+        if joiner.get('storefield') or store not in (None, '_main_db'):
+            raise UnsupportedFeatureError(f'{label}: SQL joins cannot switch database stores')
+
     def _sql_column(self, table, name):
         # Equivalent to legacy sqlnamemapper lookup, directly on the hierarchy.
         # In particular an absent physical target remains a KeyError.
@@ -554,6 +555,11 @@ class _TreeContext:
     def _join_source_column(self, table, name, alias):
         return self._sql_column(table, name)
 
+    def _allocate_alias(self, key):
+        alias = f'{self.alias_prefix}{len(self.aliases)}'
+        self.aliases[key] = alias
+        return alias
+
     def _get_relation_alias(self, node, path, basealias, parent=None):
         """_getRelationAlias, retaining allocation order and physical path keys."""
         joiner = node.attr['joiner']
@@ -564,17 +570,12 @@ class _TreeContext:
         key = tuple(newpath + [basealias])
         if key in self.aliases:
             return self.aliases[key], newpath
-        alias = f'{self.alias_prefix}{len(self.aliases)}'
-        self.aliases[key] = alias
+        alias = self._allocate_alias(key)
         target, origin = ((joiner['one_relation'], joiner['many_relation'])
                           if joiner['mode'] == 'O' else
                           (joiner['many_relation'], joiner['one_relation']))
         target_table, from_table = self.model.table(target), self.model.table(origin)
-        # An inline SQL join cannot route a dynamic or remote store. This also
-        # protects virtual record columns and paths inside custom predicates.
-        store = joiner.get('_storename', target_table.pkg.attributes.get('storename'))
-        if joiner.get('storefield') is not False and (joiner.get('storefield') or store not in (None, '_main_db')):
-            raise UnsupportedFeatureError(f'{node.label}: SQL joins cannot switch database stores')
+        self._check_relation_store(node.label, target_table, joiner)
         target_column, from_column = target.split('.')[-1], origin.split('.')[-1]
         pairs = []
         target_sqlcolumn = None
@@ -605,6 +606,7 @@ class _TreeContext:
                                      for left, right in pairs)
         else:
             condition = f'(${from_column})={adapted_alias}.{target_sqlcolumn}'
+        self.bindings.check_sql(condition)
         self._check_macros(condition)
         if parent:
             condition = _COLREL.sub(lambda m: parent + '.' + m[0].replace('$', ''), condition)
@@ -620,7 +622,10 @@ class _TreeContext:
         return alias, newpath
 
     def _dispatch_many_operation(self, relation, operation, arguments, **context):
-        """The agreed getattr boundary; unsupported operations remain explicit."""
+        """Resolve scalar calls in the child scope, then dispatch other operations by name."""
+        if operation in SCALAR_AGGREGATES:
+            return self._defer_many(relation, context['curr'], context['path'],
+                                    expression=scalar_aggregate(operation, arguments))
         handler = getattr(self, f'many_{operation}', None)
         if handler is None:
             label = getattr(relation, 'label', None) or relation.name
@@ -657,10 +662,20 @@ class _TreeContext:
                 if index != len(segments) - 1:
                     curr = curr[name]
             else:
+                if not many and (match[2] in SCALAR_AGGREGATES or match[2] in ('exists', 'first', 'last')):
+                    raise UnsupportedFeatureError(f'{match[1]}: {match[2]} requires a relation towards many')
                 if many:
                     operation = match[2]
                     arguments, end = self._many_arguments(expression, match.end(), match[1])
                     order_by = None
+                    if operation in ('first', 'last'):
+                        if not self.supports_row_choices:
+                            raise UnsupportedFeatureError(f'{operation} requires PostgreSQL')
+                        choice, end = self._row_path(expression, operation, arguments, end)
+                        expanded = self._defer_many(node, origin, match[1], expression=choice)
+                        return (expression[:match.start()] + expanded
+                                + self.expand_many_operations(expression[end:], curr=origin,
+                                                              projection=projection))
                     if operation == 'order_by':
                         if len(arguments) != 1:
                             raise ValueError('order_by requires one quoted query ordering')
@@ -685,6 +700,24 @@ class _TreeContext:
                                                           curr=origin, projection=projection))
         return expression
 
+    def _row_path(self, text, operation, args, end):
+        """Read one ordering field per inverse edge and a final result field."""
+        steps = []
+        relation = None
+        while True:
+            if len(args) != 1 or not re.fullmatch(r'\$\w+', args[0].strip()):
+                raise ValueError(f'{operation} requires exactly one $field without ASC or DESC')
+            steps.append((relation, operation, args[0].strip()[1:]))
+            more = re.match(r'\.(@\w+)\.(first|last)\s*\(', text[end:])
+            if not more:
+                break
+            relation, operation = more.groups()
+            args, end = self._many_arguments(text, end + more.end(), relation)
+        field = re.match(r'\.((?:@\w+\.)*\w+)\b(?![.(])', text[end:])
+        if not field:
+            raise ValueError(f'{operation} requires a result field after the call')
+        return RowChoice(steps, field[1]), end + field.end()
+
     @staticmethod
     def _many_arguments(expression, start, path):
         """Use the existing call boundaries and legacy argument splitter."""
@@ -696,20 +729,39 @@ class _TreeContext:
                 depth -= 1
             if depth == 0:
                 text = expression[start:boundary.start()]
-                return tuple(split_sql(text)) if text.strip() else (), boundary.end()
+                args = tuple(split_sql(text)) if text.strip() else ()
+                # Legacy split_sql drops a final empty argument.
+                if text.rstrip().endswith(','):
+                    args += ('',)
+                return args, boundary.end()
         raise ValueError(f'{path}: missing closing parenthesis')
 
+    def _defer_many(self, relation, curr, path, **options):
+        """Resolve child fields only after the parent has discovered its own fields."""
+        owner = self.model.table(curr.tbl_name, pkg=curr.pkg_name)
+        token = f'_many_{len(self._many_columns)}'
+        while token in owner.columns or token in owner.virtual_columns or token in self._many_columns:
+            token = '_' + token
+        self._many_columns[token] = dict(relation=relation, curr=curr, path=path, **options)
+        return '$' + token
+
+    def many_exists(self, relation, arguments, *, curr, path, projection=False):
+        """A child predicate belongs to the correlated SELECT, including its parameters."""
+        if len(arguments) > 1:
+            raise ValueError(f'{path}.exists() accepts at most one condition')
+        predicate = arguments[0].strip() if arguments else ''
+        return self._defer_many(relation, curr, path, expression='1', predicate=predicate)
+
     def many_aggr(self, relation, arguments, *, curr, path, projection=False, order_by=None):
-        """Expand approved projections; reuse scalar subquery compilation."""
+        """Only a projection can expand into several named results."""
         if not projection:
-            raise UnsupportedFeatureError('aggr is currently supported only in projections')
+            raise UnsupportedFeatureError('aggr is supported only in projections')
+        measures = aggregate_columns(arguments, path)
         columns = []
-        for expression, name, aggregate in aggregate_columns(arguments, path):
-            token = f'_many_{len(self._many_columns)}'
-            while token in self.table.columns or token in self.table.virtual_columns or token in self._many_columns:
-                token = '_' + token
-            self._many_columns[token] = (relation, expression, curr, path, aggregate, order_by)
-            columns.append(f'${token} AS {self.adapter.asTranslator(name)}')
+        for expression, name, aggregate in measures:
+            token = self._defer_many(relation, curr, path, expression=expression,
+                                     aggregate=aggregate, order_by=order_by)
+            columns.append(f'{token} AS {self.adapter.asTranslator(name)}')
         return ','.join(columns)
 
     def _virtual_relation(self, curr, name):
@@ -728,11 +780,13 @@ class _TreeContext:
         condition = attrs.get('condition')
         if not condition:
             return None
+        self.bindings.check_sql(condition)
         values = {key: value for key, value in attrs.items()
                   if key.startswith('var_') and re.search(':' + key + r'\b', condition)}
         bindings = self.bindings.child(values, 'v') if values else self.bindings
         condition = bindings.substitute(condition)
         for key, value in values.items():
+            self.bindings.check_sql(value)
             refs = FieldReferences()
             value = refs.discover(value)
             refs.resolve(lambda field: self.get_field_alias(field, curr, alias))
@@ -775,16 +829,17 @@ class _TreeContext:
                 raise ValueError(f'Unknown relation {curr.pkg_name}.{curr.tbl_name}.{parts[-1]}')
         return relation, curr, alias, list(reversed(conditions))
 
-    def _many_joiner_condition(self, relation):
+    def _many_joiner_condition(self, relation, operation):
         """Reuse ordinary key correlation; direct tables supply their own condition."""
         joiner = relation.attr['joiner']
         if not self._is_many(joiner):
-            raise UnsupportedFeatureError('aggr requires a relation towards many')
+            raise UnsupportedFeatureError(f'{operation} requires a relation towards many')
         for key in ('join_on', 'cnd', 'between'):
             if joiner.get(key):
                 raise UnsupportedFeatureError(
-                    f'{relation.label}: aggr on a relation with {key}= is not available in this release')
+                    f'{relation.label}: {operation} on a relation with {key}= is not available in this release')
         target = self.model.table(joiner['many_relation'])
+        self._check_relation_store(relation.label, target, joiner)
         owner = self.model.table(joiner['one_relation'])
         remote = joiner['many_relation'].split('.')[-1]
         local = joiner['one_relation'].split('.')[-1]
@@ -803,26 +858,39 @@ class _TreeContext:
         where = ' AND '.join(comparisons)
         return target, where
 
-    def _compile_many_column(self, relation, expression, curr, path, aggregate, order_by):
-        """Correlate a many edge with its owner, then use the select_* algorithm."""
+    def _many_source(self, relation, curr, alias, path, operation, predicate=None):
         prefix = path.split('.')[:-1]
-        alias = self.basealias
         if prefix:
             alias, curr = self._find_relation_alias(prefix, curr, alias, [])
+        source = None
         relation, curr, alias, conditions = self._many_base_relation(relation, curr, alias)
+        if predicate:
+            conditions.append(predicate)
         if getattr(relation, 'tag', None) == 'virtualRelation':
             target = self._known_table(relation.attributes['table'])
+            self._check_relation_store(relation.attributes['name'], target)
             where = ' AND '.join(f'({item})' for item in conditions)
         else:
-            target, where = self._many_joiner_condition(relation)
+            target, where = self._many_joiner_condition(relation, operation)
+            source = ManySource(where, tuple(conditions))
             if conditions:
                 where = ' AND '.join(f'({item})' for item in [where, *conditions])
+        return curr, alias, target, where, source
+
+    def _compile_many_column(self, alias, bindings, *, relation, curr, path, expression,
+                             aggregate=None, order_by=None, predicate=None):
+        """Correlate a many edge with its owner, then use the select_* algorithm."""
+        if isinstance(expression, RowChoice):
+            return self._chosen_field(alias, bindings, relation, curr, path, expression)
+        exists = predicate is not None
+        curr, alias, target, where, source = self._many_source(
+            relation, curr, alias, path, 'exists' if exists else 'aggr', predicate)
         options = dict(table=target.fullname, columns=expression, where=where)
         if aggregate in ('join', 'to_json', 'to_xml'):
             # Row order belongs to the correlated SELECT, not the outer query.
             options['order_by'] = (order_by if order_by is not None else
                                    target.attributes.get('order_by'))
-        return self.subquery(options, curr, alias, self.bindings, aggregate=aggregate)
+        return self.subquery(options, curr, alias, bindings, exists=exists, aggregate=aggregate, many_source=source)
 
     @staticmethod
     def _check_macros(expression):
@@ -836,6 +904,9 @@ class _TreeContext:
 
     def result_column(self, field, name):
         if field in self._many_columns:
+            expression = self._many_columns[field]['expression']
+            if isinstance(expression, RowChoice) and expression.column is not None:
+                return model_result_column(expression.column, name)
             return ResultColumn(name)
         path = self.references.paths[field]
         column = self.table.column(path)
@@ -875,7 +946,7 @@ class _TreeContext:
                     *, exclude_draft=True, exclude_logical_deleted=True,
                     ignore_partition=False, for_update=False, distinct=False,
                     group_by=None, having=None, bagFields=False, addPkeyColumn=False,
-                    count=False, rowidx=False) -> SqlCompiledQuery:
+                    count=False) -> SqlCompiledQuery:
         if for_update not in (False, True, 'NOWAIT', 'SKIP LOCKED') or type(for_update) is int:
             raise ValueError('for_update must be True, NOWAIT or SKIP LOCKED')
         for name, value in [('bagFields', bagFields), ('addPkeyColumn', addPkeyColumn)]:
@@ -894,6 +965,8 @@ class _TreeContext:
         if self.model_source and self.table.pkey:
             self.references.paths['pkey'] = self.table.pkey
         columns = columns if isinstance(columns, str) else ','.join(columns)
+        # Child WHERE clauses already contain the parent's expanded #THIS references.
+        self.bindings.check_sql(columns, where if self.parent is None else None, order_by, group_by, having)
         columns, where, order_by, group_by, having = (
             expand_templates(clause, self.adapter) if clause else clause
             for clause in (columns, where, order_by, group_by, having))
@@ -912,8 +985,6 @@ class _TreeContext:
                            for column in selected)
         # Legacy SqlQuery includes X fields whenever the read requests a lock.
         columns = self.expand_columns(columns, bagFields=bagFields or for_update)
-        if rowidx:
-            columns, group_by, distinct, order_by = self.rowidx_column(columns, group_by, distinct, order_by, offset)
         if count:
             # Legacy compiledQuery: groups return their keys, DISTINCT retains
             # its projection; only an ordinary query becomes COUNT(*).
@@ -930,6 +1001,8 @@ class _TreeContext:
         # The legacy expands WHERE macros, adds implicit filters, then embeds
         # field-valued parameters and discovers every clause's references.
         if where:
+            # Isolate child predicates before policy parentheses or outer macros can consume them.
+            where = self.expand_many_operations(where)
             where = _IN_RANGE.sub(self.expand_in_range, where)
             where = _PERIOD.sub(self.expand_period, where)
             if self.adapter.dialect == 'postgres' and ('#TSQUERY' in where or '#VECQUERY' in where):
@@ -995,45 +1068,6 @@ class _TreeContext:
         self.cpl.input_parameters = tuple(sorted(self.consumed_inputs))
         self.cpl.local_parameters = tuple(sorted(self.bindings.state['generated']))
         return self.cpl
-
-    def rowidx_column(self, columns, group_by, distinct, order_by, offset):
-        """Add the zero-based ``_rowidx`` numbering column; the rows are ordered by it.
-
-        Plain: order_by, then the pkey. group_by: order_by, the group_by
-        columns, the output columns. distinct becomes a GROUP BY of the
-        output columns, so the numbering is computed after the grouping.
-        A window cannot see output aliases, so an order_by term naming one
-        is replaced by its expression.
-        """
-        outputs, aliases = [], {}
-        for column in split_sql(columns):
-            parts = split_sql(column, ' AS ')
-            outputs.append(parts[0].strip())
-            if len(parts) > 1:
-                aliases[parts[-1].strip().strip('"')] = parts[0].strip()
-        if order_by:
-            terms = []
-            for term in split_sql(order_by):
-                match = _ORDER_TERM.match(term)
-                if match and match['name'] in aliases:
-                    term = aliases[match['name']] + (match['direction'] or '')
-                terms.append(term.strip())
-            order_by = ', '.join(terms)
-        if distinct:
-            if group_by:
-                raise UnsupportedFeatureError('distinct with group_by cannot be numbered')
-            group_by, distinct = ','.join(outputs), False
-        if group_by:
-            keys = [order_by, group_by, *outputs]
-        else:
-            pkey = self.table.physical_columns(self.table.pkey) if self.table.pkey else ()
-            keys = [order_by, *('$' + name for name in pkey)]
-        numbering = ', '.join(key for key in keys if key)
-        if not numbering:
-            raise ValueError(f'{self.table.fullname}: the numbering needs an order_by or a primary key')
-        shift = f' - {offset}' if offset else ''
-        columns += f',(row_number() OVER (ORDER BY {numbering}) - 1{shift}) AS "_rowidx"'
-        return columns, group_by, distinct, '"_rowidx"'
 
     def star_columns(self, *, bagFields):
         """Legacy starColumns: physical fields, then static virtual columns."""
@@ -1219,23 +1253,41 @@ class QueryCompiler:
             name = sorted(options)[0]
             raise UnsupportedFeatureError(f'query option {name!r} is not available in this release')
 
+    @staticmethod
+    def _public_parameters(plan, names):
+        environment = {'env_' + key for key in plan.environment_keys}
+        return set(names) - environment - set(plan.local_parameters)
+
+    def selection_parameters(self, plan):
+        """Scalar inputs of the unprepared key SELECT used by UPDATE and DELETE."""
+        sql = plan.get_sqltext(self.adapter)
+        names = (m['parameter'] for m in parameter_matches(sql, self.adapter.dialect))
+        public = self._public_parameters(plan, names)
+        return ({name for name in public if not isinstance(plan.params.get(name), (tuple, list, set))},
+                public - plan.params.keys())
+
     def compile_plan(self, plan):
         if plan.dialect != self.adapter.dialect:
             raise ValueError('Query plan belongs to a different adapter dialect')
         sql = plan.get_sqltext(self.adapter)
         query = self.adapter.prepare_sql(sql, plan.params, self._environment_snapshot())
-        environment_inputs = {'env_' + key for key in plan.environment_keys}
-        used_inputs = (set(query.input_parameters) - environment_inputs - set(plan.local_parameters)) | set(plan.input_parameters)
+        placeholders = self._public_parameters(plan, query.input_parameters)
+        used_inputs = placeholders | set(plan.input_parameters)
+        values = tuple(sorted(name for name in placeholders
+                              if name in query.collection_parameters or (
+                                  not isinstance(plan.params.get(name), (tuple, list, set, frozenset))
+                                  and self.adapter.parameter_name(name) in query.params)))
         return replace(query, columns=plan.result_columns, environment_keys=plan.environment_keys,
                        for_update=plan.for_update, lock_table=plan.maintable, lock_column=plan.lock_column,
-                       input_parameters=tuple(sorted(used_inputs)),
+                       input_parameters=tuple(sorted(used_inputs)), value_parameters=values,
+                       missing_parameters=tuple(sorted(placeholders - plan.params.keys())),
                        evaluateBagColumns=tuple(plan.evaluateBagColumns))
 
     def plan_select(self, table, columns='*', where=None, sqlparams=None, order_by=None,
                     limit=None, offset=None, *, exclude_draft=True,
                     exclude_logical_deleted=True, ignore_partition=False,
                     for_update=False, distinct=False, group_by=None, having=None, bagFields=False, addPkeyColumn=False,
-                    rowidx=False, **options) -> SqlCompiledQuery:
+                    **options) -> SqlCompiledQuery:
         """Resolve clauses; SQL assembly and preparation happen in compile_plan."""
         self._check_options(options)
         with self._as_current():
@@ -1243,7 +1295,7 @@ class QueryCompiler:
                 columns, where, order_by, limit, offset, exclude_draft=exclude_draft,
                 exclude_logical_deleted=exclude_logical_deleted, ignore_partition=ignore_partition,
                 for_update=for_update, distinct=distinct, group_by=group_by, having=having,
-                bagFields=bagFields, addPkeyColumn=addPkeyColumn, rowidx=rowidx)
+                bagFields=bagFields, addPkeyColumn=addPkeyColumn)
 
     def plan_count(self, table, columns='*', where=None, sqlparams=None, order_by=None,
                    limit=None, offset=None, *, exclude_draft=True,

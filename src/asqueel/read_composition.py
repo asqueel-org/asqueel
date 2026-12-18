@@ -5,8 +5,9 @@ import re
 from types import SimpleNamespace
 
 from ._legacy_sql import embed_field_parameters, split_sql
+from ._many_aggregates import SCALAR_AGGREGATES
 from ._sql_parameters import substitute_parameters
-from .compiler import _TreeContext, model_result_column
+from .compiler import _MANY_CALL, _TreeContext, model_result_column
 from .projected_relations import ColumnOrigin, common_relation, forward_edge
 from .contracts import ResultColumn, UnsupportedFeatureError
 
@@ -136,9 +137,14 @@ class _DerivedContext(_TreeContext):
         return model_result_column(column, name)
 
     def expand_many_operations(self, expression, *, curr=None, projection=False):
-        if expression and re.search(r"@\w+\.(?:aggr|order_by)\s*\(", expression):
+        # A deferred many token could otherwise resolve to a projected
+        # column with the same name instead of the requested aggregate.
+        if expression and any(
+            call[2] in SCALAR_AGGREGATES or call[2] in ("aggr", "order_by", "exists", "first", "last")
+            for call in _MANY_CALL.finditer(expression)
+        ):
             raise UnsupportedFeatureError(
-                "A derived query exposes columns; aggregate the relation in its base query"
+                "A derived query exposes columns; use the relation in its base query"
             )
         return super().expand_many_operations(expression, curr=curr, projection=projection)
 
@@ -257,9 +263,12 @@ class _Scopes:
         self.params = {}
         self.environment = set()
         self.inputs = set()
+        self.missing = set()
+        self.targets = {}
+        self.fixed_inputs = set()
         self.serial = 0
 
-    def render(self, query, overrides=None, *, part=False):
+    def render(self, query, overrides=None, *, part=False, outer_scopes=(), filtered=False):
         """Render one scope. A part is a set operand or the inner query of a query on a query."""
         query.table.db  # validate handles invalidated by a reload
         source = query._source
@@ -272,7 +281,11 @@ class _Scopes:
             raise UnsupportedFeatureError("FOR UPDATE is not supported in composed reads")
         if isinstance(source, tuple):
             op, first, second = source
-            left, right = self.render(first, part=True), self.render(second, part=True)
+            # A limit on a set result is not a limit on its operands.
+            # A selective ancestor can still make a global preaggregation
+            # expensive. Pass only that hint across a set, never the filter SQL.
+            left = self.render(first, part=True, filtered=filtered)
+            right = self.render(second, part=True, filtered=filtered)
             if op == 'RRF':
                 return _fuse(left, right, self.adapter.adaptSqlName)
             fields = _set_fields(left.fields, right.fields)
@@ -299,6 +312,8 @@ class _Scopes:
                 db=self.compiler._db,
                 compiler=self.compiler,
             )
+            ctx.outer_scopes = outer_scopes
+            ctx.outer_filter = filtered
             inner = None
         else:
             if options.get("addPkeyColumn") or any(
@@ -308,7 +323,10 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Set row policies and pkey options on the base-table query"
                 )
-            inner = self.render(source, part=True)
+            inner = self.render(
+                source, part=True, outer_scopes=(*outer_scopes, options),
+                filtered=filtered or bool(options.get("where")),
+            )
             ctx = _DerivedContext(
                 self.compiler.model,
                 table,
@@ -330,13 +348,25 @@ class _Scopes:
         self.inputs.update(plan.input_parameters)
         query._warn_unused(plan.input_parameters)
 
+        scoped = {}
+
         def scope(match):
             name = match["parameter"]
             bound = name if name in dynamic else prefix + name
+            scoped[name] = bound
             self.params[bound] = plan.params.get(name)
             return ":" + bound
 
         sql = substitute_parameters(plan.get_sqltext(self.adapter), scope, self.adapter.dialect)
+        # Register each placeholder once, before inserting the already scoped
+        # inner SQL. Keep separate defaults even when the public names match.
+        public = self.compiler._public_parameters(plan, scoped)
+        self.missing.update(public - plan.params.keys())
+        self.inputs.update(public)
+        # Never update only some branches of a single public input.
+        self.fixed_inputs.update(set(plan.input_parameters) - public)
+        for name in public:
+            self.targets.setdefault(name, []).append(scoped[name])
         fields = _fields(plan, ctx)
         bags = tuple(plan.evaluateBagColumns)
         if inner:
@@ -360,10 +390,26 @@ def compile_composition(compiler, query, options, *, count):
             (),
         )
     compiled = compiler.adapter.prepare_sql(rows.sql, scopes.params, scopes.snapshot)
+    targets = {}
+    collections = []
+    for name, names in scopes.targets.items():
+        if name in scopes.fixed_inputs:
+            continue
+        if all(n in compiled.collection_parameters for n in names):
+            collections.append(name)
+        elif any(n in compiled.collection_parameters
+                 or isinstance(scopes.params.get(n), (list, tuple, set, frozenset))
+                 or compiler.adapter.parameter_name(n) not in compiled.params for n in names):
+            continue
+        targets[name] = tuple(names)
     return replace(
         compiled,
+        parameter_targets=targets,
+        collection_parameters=tuple(sorted(collections)),
+        value_parameters=tuple(sorted(targets)),
         columns=rows.fields,
         evaluateBagColumns=rows.bags,
         environment_keys=tuple(sorted(scopes.environment)),
         input_parameters=tuple(sorted(scopes.inputs)),
+        missing_parameters=tuple(sorted(scopes.missing)),
     )

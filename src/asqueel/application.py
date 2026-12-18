@@ -481,6 +481,8 @@ class AsqueelDb(WriteMixin):
             sql = self._prepare_sql(sql, sqlargs)
         elif sqlargs is not None:
             raise TypeError('Parameters are already part of a CompiledQuery')
+        elif isinstance(sql, CompiledQuery):
+            sql.require_parameters()
         if cursorname == '*':
             cursorname = 'c' + uuid4().hex
         result = self._execute_on_connection(self._connection_state, sql, cursorname=cursorname)

@@ -6,10 +6,13 @@ Backend modules override what differs.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+from types import MappingProxyType
+
 from ..compiler import QueryCompiler
 from ..contracts import CompiledQuery, UnsupportedFeatureError
 from ..environment import environment_arguments
-from .._sql_parameters import parameter_matches, substitute_parameters
+from .._sql_parameters import collection_matches, parameter_matches, substitute_parameters
 
 
 def prepare_arguments(sql, sqlargs, snapshot, dialect='postgres'):
@@ -21,13 +24,17 @@ def prepare_arguments(sql, sqlargs, snapshot, dialect='postgres'):
         params['env_storename'] = snapshot['storename']
     keys = {key for key in keys if 'env_' + key not in (sqlargs or {})}
     params.update(sqlargs or {})
-    for key, value in list(params.items()):
-        if isinstance(value, bytes):
-            value = value.decode('utf-8')
-            params[key] = value
-        if isinstance(value, str) and value.startswith((r'\$', r'\@')):
-            params[key] = value[1:]
+    for key, value in params.items():
+        params[key] = _argument_value(value)
     return params, keys
+
+
+def _argument_value(value):
+    if isinstance(value, bytes):
+        value = value.decode('utf-8')
+    if isinstance(value, str) and value.startswith((r'\$', r'\@')):
+        return value[1:]
+    return value
 
 
 #: Legacy ageAtDate time units, in seconds.
@@ -161,10 +168,34 @@ class SqlDbAdapter:
         # before CompiledQuery freezes the mapping and execution copies it to a dict.
         for name in sorted(used):
             params.setdefault(name, None)
+        collections = {m['parameter'] for m, _, _ in collection_matches(sql, self.dialect)} if used else set()
+        for name in collections:
+            value = params[name]
+            if isinstance(value, (list, tuple, set, frozenset)):
+                params[name] = list(value)
+            elif value is not None:
+                raise ValueError(f'Expected a collection for {name}')
+        template = None
+        if collections and self.dialect not in ('postgres', 'duckdb'):
+            template = (sql, MappingProxyType(params.copy()))
         sql, params = self.prepareSqlText(sql, params)
         sql = sql.replace(chr(1), ':')
         return CompiledQuery(sql, params, dialect=self.dialect, binding=self.binding,
+                             collection_parameters=tuple(sorted(collections)), expansion_template=template,
                              environment_keys=tuple(sorted(keys)), input_parameters=tuple(sorted(used)))
+
+    def rebind(self, compiled, values, *, expand):
+        """Apply one execution's overrides, formatting variable-length SQL only when needed."""
+        overrides = self.execution_values(values)
+        if expand and compiled.expansion_template:
+            sql, defaults = compiled.expansion_template
+            sql, params = self.prepareSqlText(sql, {**defaults, **overrides})
+            return replace(compiled, sql=sql.replace(chr(1), ':'), params=params, missing_parameters=())
+        return replace(compiled, params={**compiled.params, **overrides}, missing_parameters=())
+
+    def execution_values(self, values):
+        """Adapt overrides for SQL already prepared by this adapter."""
+        return {self.parameter_name(k): _argument_value(v) for k, v in values.items()}
 
     def parameter_name(self, name):
         """Key of an Asqueel binding in the prepared driver parameter mapping."""
@@ -175,15 +206,24 @@ class SqlDbAdapter:
         return self.adaptTupleListSet(sql, kwargs), kwargs
 
     def adaptTupleListSet(self, sql, sqlargs):
-        """Legacy adaptTupleListSet, including its generated names."""
-        for key, values in [(k, v) for k, v in list(sqlargs.items())
-                            if isinstance(v, (list, tuple, set))]:
-            placeholders = '(%s) ' % ','.join(':%s%i' % (key, i) for i, _ in enumerate(values))
+        """Expand each collection once in a namespace disjoint from caller bindings."""
+        replacements = {}
+        serial = 0
+        for key, values in list(sqlargs.items()):
+            if not isinstance(values, (list, tuple, set, frozenset)):
+                continue
+            serial += 1
+            names = [f'__asq_l{serial}_{i}' for i in range(len(values))]
+            while any(name in sqlargs for name in names):
+                serial += 1
+                names = [f'__asq_l{serial}_{i}' for i in range(len(values))]
             sqlargs.pop(key)
-            sqlargs.update(('%s%i' % (key, i), value) for i, value in enumerate(values))
-            sql = substitute_parameters(
-                sql, lambda m: placeholders if m['parameter'] == key else m[0], self.dialect)
-        return sql
+            sqlargs.update(zip(names, values))
+            replacements[key] = ('(' + ','.join(':' + name for name in names) + ')'
+                                 if names else '(SELECT NULL WHERE 1=0)')
+        if not replacements:
+            return sql
+        return substitute_parameters(sql, lambda m: replacements.get(m['parameter'], m[0]), self.dialect)
 
     # ------------------------------------------------------------------
     #  Connection and cursor

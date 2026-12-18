@@ -135,18 +135,6 @@ class SqlDbAdapter(SqlDbBaseAdapter):
             return '%s(%s IS NULL OR %s !=%s)' % (prefix, expr, expr, value)
         return '%s(%s IS NOT NULL AND %s =%s)' % (prefix, expr, expr, value)
 
-    def adaptTupleListSet(self, sql, sqlargs):
-        """An empty list makes ``IN`` false and ``NOT IN`` true, as gnrpostgres3; T-SQL has no TRUE."""
-        for key, values in list(sqlargs.items()):
-            if not isinstance(values, (list, set, tuple)) or values:
-                continue
-            pattern = r'''((\"?t\d+)(_t\d+)*\"?.\"?\w+\"?" +)(NOT +)*(IN) *:%s''' % key
-            positions = {m.start() for m in parameter_matches(sql, self.dialect)}
-            sql = re.sub(pattern, lambda m: ('(1=1)' if m.group(4) else '(1=0)')
-                         if m.end() - len(key) - 1 in positions else m[0], sql, flags=re.I)
-            sqlargs.pop(key)
-        return super().adaptTupleListSet(sql, sqlargs)
-
     def compileSql(self, maintable, columns, distinct='', joins=None, where=None,
                    group_by=None, having=None, order_by=None, limit=None, offset=None,
                    for_update=False, maintable_as='t0'):

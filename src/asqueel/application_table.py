@@ -124,6 +124,8 @@ class SqlQuery:
         self._source = None
         self._compiled = None
         self._compiled_first_row = None
+        self._compiled_count = None
+        self._count_environment = None
 
     def query(self, columns='*', where=None, sqlparams=None, **options_or_bindings):
         """Select from the exposed rows of this query."""
@@ -199,8 +201,6 @@ class SqlQuery:
             query = terminal(self.table.fullname, sqlparams=_copy(self._params), **options)
             self._warn_unused(query.input_parameters)
         else:
-            if options.get('rowidx'):
-                raise UnsupportedFeatureError('Cached fetch requires a base-table query')
             query = self.db.compiler.compose_select(self, options, count=terminal == self.db.compiler.count)
         return query
 
@@ -230,11 +230,49 @@ class SqlQuery:
         """``(sqltext, sqlparams)`` of the compiled query, as legacy."""
         return self.sqltext, self.sqlparams
 
-    def execute(self):
-        return self.db.execute(self.compiled)
+    def execute(self, *, sqlparams=None, **bindings):
+        return self.db.execute(self._statement(self.compiled, sqlparams, bindings))
 
-    def fetch(self, destination=None, format=None, destinationName=None):
+    @staticmethod
+    def _values(sqlparams, bindings, allowed, collections=()):
+        if sqlparams is None and not bindings:
+            return {}
+        values = _bindings(sqlparams, bindings)
+        unknown = values.keys() - set(allowed)
+        if unknown:
+            raise ValueError(f'Not a rebindable scalar parameter: {sorted(unknown)}')
+        for name, value in values.items():
+            if isinstance(value, (list, tuple, set, frozenset)):
+                if name not in collections:
+                    raise ValueError(f'Collection supplied for scalar parameter: {name}')
+                values[name] = list(value)
+            elif name in collections:
+                raise ValueError(f'Not a scalar parameter: {name}, expected a collection')
+        return values
+
+    def _statement(self, compiled, sqlparams, bindings):
+        """Apply one call's bindings without modifying a retained statement."""
+        values = self._values(sqlparams, bindings, compiled.value_parameters, compiled.collection_parameters)
+        compiled.require_parameters(values)
+        if not values:
+            return compiled
+        expand = any(k in compiled.collection_parameters for k in values)
+        if compiled.parameter_targets:
+            values = {target: value for name, value in values.items()
+                      for target in compiled.parameter_targets[name]}
+        return self.db.adapter.rebind(compiled, values, expand=expand)
+
+    def _rows(self, sqlparams, bindings):
+        compiled = self._statement(self.compiled, sqlparams, bindings)
+        return self.handleBagColumns(self._fetchall(compiled), compiled)
+
+    def fetch(self, destination=None, format=None, destinationName=None, *, sqlparams=None, **bindings):
         """Execute again and return mutable Toolbox NamedList rows, without caching.
+
+        Keyword bindings override scalar or collection placeholders for this execution only.
+        Use ``sqlparams`` for names reserved by fetch, such as ``format``.
+        Missing placeholders raise ValueError. Pass None explicitly for SQL NULL.
+        The compiled SQL and the original parameter values stay unchanged.
 
         With ``destination`` (a path or an open text stream) the rows are
         written there in blocks from a server-side cursor, as CSV, JSON or
@@ -252,15 +290,16 @@ class SqlQuery:
                 raise ValueError('format= is for destination=, not destinationName=')
             owner, name = cached_fetch.split_destination(destinationName)
             cached_fetch.check_enabled(self.db)
-            compiled = self._compile(self.db.compiler.select, {**_copy(self._options), 'rowidx': True})
+            compiled = self._statement(self.compiled, sqlparams, bindings)
             if any(field.encrypted for field in compiled.columns):
                 raise UnsupportedFeatureError("Cached fetch does not preserve encrypted column metadata")
-            return cached_fetch.create(self.db, self.table.fullname, compiled, owner, name)
+            return cached_fetch.create(self, compiled, owner, name)
+        if destination is None and format is not None:
+            raise ValueError('format= needs destination=')
         if destination is None:
-            if format is not None:
-                raise ValueError('format= needs destination=')
-            return self.handleBagColumns(self._fetchall(self.compiled), self.compiled)
-        return write_rows(destination, self.iterfetch(arraysize=_DATA_BLOCK), format)
+            return self._rows(sqlparams, bindings)
+        compiled = self._statement(self.compiled, sqlparams, bindings)
+        return write_rows(destination, self._chunks(compiled, _DATA_BLOCK)[1], format)
 
     def _fetchall(self, compiled):
         self.table.db
@@ -283,23 +322,29 @@ class SqlQuery:
                     row[field] = value
         return rows
 
-    def cursor(self):
+    def cursor(self, *, sqlparams=None, **bindings):
         """Execute the query and return its open cursor; the caller closes it."""
-        return self.db.cursor(self.compiled)
+        return self.db.cursor(self._statement(self.compiled, sqlparams, bindings))
 
-    def servercursor(self):
+    def servercursor(self, *, sqlparams=None, **bindings):
         """A named server-side cursor on PostgreSQL; a normal cursor on SQLite (legacy gnrsqlite)."""
-        return self.db.cursor(self.compiled, cursorname='asqueel_' + get_uuid())
+        return self._servercursor(self._statement(self.compiled, sqlparams, bindings))
 
-    def serverfetch(self, arraysize=30):
+    def _servercursor(self, compiled):
+        return self.db.cursor(compiled, cursorname='asqueel_' + get_uuid())
+
+    def serverfetch(self, arraysize=30, *, sqlparams=None, **bindings):
         """``(cursor, generator)``: the generator yields lists of at most ``arraysize`` rows."""
-        cursor = self.servercursor()
+        return self._chunks(self._statement(self.compiled, sqlparams, bindings), arraysize)
+
+    def _chunks(self, compiled, arraysize):
+        cursor = self._servercursor(compiled)
         cursor.arraysize = arraysize
         return cursor, self._cursorGenerator(cursor)
 
-    def iterfetch(self, arraysize=30):
+    def iterfetch(self, arraysize=30, *, sqlparams=None, **bindings):
         """Yield the rows in lists of at most ``arraysize``, from a server-side cursor."""
-        yield from self.serverfetch(arraysize=arraysize)[1]
+        yield from self.serverfetch(arraysize, sqlparams=sqlparams, **bindings)[1]
 
     def _cursorGenerator(self, cursor):
         """Legacy _cursorGenerator: chunks until the cursor is exhausted, the last one empty."""
@@ -322,21 +367,21 @@ class SqlQuery:
             return pkey
         raise ValueError(f'The rows have no primary key: select ${pkey} or use addPkeyColumn=True')
 
-    def fetchPkeys(self):
+    def fetchPkeys(self, *, sqlparams=None, **bindings):
         """The primary-key values of the rows, in query order."""
-        rows = self.fetch()
+        rows = self._rows(sqlparams, bindings)
         pkey = self._pkey_field(rows)
         return [row[pkey] for row in rows]
 
-    def fetchAsJson(self, key=None):
+    def fetchAsJson(self, key=None, *, sqlparams=None, **bindings):
         """The rows as a JSON array; datetimes in ISO format, other values through ``str``."""
         def default(value):
             return value.isoformat() if isinstance(value, datetime) else str(value)
-        return json.dumps([dict(row) for row in self.fetch()], default=default)
+        return json.dumps([dict(row) for row in self._rows(sqlparams, bindings)], default=default)
 
-    def fetchAsDict(self, key=None, ordered=False, pkeyOnly=False):
+    def fetchAsDict(self, key=None, ordered=False, pkeyOnly=False, *, sqlparams=None, **bindings):
         """The rows keyed by ``key`` (default the pkey); ``pkeyOnly`` keeps only the pkey as value."""
-        rows = self.fetch()
+        rows = self._rows(sqlparams, bindings)
         key = key or self._pkey_field(rows)
         factory = OrderedDict if ordered else dict
         if pkeyOnly:
@@ -344,18 +389,18 @@ class SqlQuery:
             return factory((row[key], row[pkey]) for row in rows)
         return factory((row[key], row) for row in rows)
 
-    def fetchAsBag(self, key=None):
+    def fetchAsBag(self, key=None, *, sqlparams=None, **bindings):
         """A Bag with one node per row, labelled by ``key`` and sorted by it, the row as attributes."""
-        rows = self.fetch()
+        rows = self._rows(sqlparams, bindings)
         key = key or self._pkey_field(rows)
         result = Bag()
         for row in sorted(rows, key=lambda row: row[key]):
             result.set_item(row[key], None, _attributes=dict(row))
         return result
 
-    def fetchGrouped(self, key=None, asBag=False, ordered=False):
+    def fetchGrouped(self, key=None, asBag=False, ordered=False, *, sqlparams=None, **bindings):
         """Lists of rows grouped by ``key`` (default the pkey), in a dict, OrderedDict or Bag."""
-        rows = self.fetch()
+        rows = self._rows(sqlparams, bindings)
         key = key or self._pkey_field(rows)
         result = Bag() if asBag else OrderedDict() if ordered else {}
         for row in rows:
@@ -365,7 +410,7 @@ class SqlQuery:
                 result[row[key]] = [row]
         return result
 
-    def fetchRecord(self, ignoreMissing=False):
+    def fetchRecord(self, ignoreMissing=False, *, sqlparams=None, **bindings):
         """The single row of the query; with an explicit order_by, the first row.
 
         No row raises RecordNotFoundError, or returns None with ``ignoreMissing``;
@@ -375,10 +420,10 @@ class SqlQuery:
             if self._compiled_first_row is None:
                 options = dict(_copy(self._options), limit=1)
                 self._compiled_first_row = self._compile(self.db.compiler.select, options)
-            compiled = self._compiled_first_row
+            compiled = self._statement(self._compiled_first_row, sqlparams, bindings)
             rows = self.handleBagColumns(self._fetchall(compiled), compiled)
         else:
-            rows = self.fetch()
+            rows = self._rows(sqlparams, bindings)
         if not rows:
             if ignoreMissing:
                 return None
@@ -387,10 +432,10 @@ class SqlQuery:
             raise RecordMultipleRowsError(f'Multiple visible records in {self.table.fullname}')
         return rows[0]
 
-    def sql_delete(self, *, ignore_partition=False):
+    def sql_delete(self, *, ignore_partition=False, sqlparams=None, **bindings):
         """DELETE the rows this query selects, without triggers; returns the row count."""
         table = self.table.model
-        plan = self._key_plan(table)
+        plan = self._key_plan(table, sqlparams, bindings)
         compiled = self.db.write_compiler.delete_selection(table, plan, self.db.environment_snapshot(), ignore_partition=ignore_partition)
         return self._rowcount(compiled)
 
@@ -400,24 +445,24 @@ class SqlQuery:
         cursor.close()
         return rowcount
 
-    def sql_update(self, values, *, ignore_partition=False):
+    def sql_update(self, values, *, ignore_partition=False, sqlparams=None, **bindings):
         """UPDATE the rows this query selects with ``values``, without triggers; returns the row count."""
         table = self.table.model
-        plan = self._key_plan(table)
+        plan = self._key_plan(table, sqlparams, bindings)
         compiled = self.db.write_compiler.update_selection(table, plan, values, self.db.environment_snapshot(), ignore_partition=ignore_partition)
         return self._rowcount(compiled)
 
-    def delete(self):
+    def delete(self, *, sqlparams=None, **bindings):
         """Delete the selected rows one by one through the write cycle; returns the rows."""
         table = self.table
         pkey = table.model.pkey
-        rows = self._rows_to_write('delete')
+        rows = self._rows_to_write('delete', sqlparams, bindings)
         for row in rows:
             # A key string is reread: a row already removed by a cascade is skipped.
             table.delete(str(row[pkey]) if pkey in row else table.pkeyValue(row))
         return rows
 
-    def update(self, updater):
+    def update(self, updater, *, sqlparams=None, **bindings):
         """Update the selected rows one by one through the write cycle; returns their pkeys.
 
         ``updater`` is a dict merged into each row, or a callable changing the row in place.
@@ -425,7 +470,7 @@ class SqlQuery:
         table = self.table
         pkey = table.model.pkey
         pkeys = []
-        for old_record in self._rows_to_write('update'):
+        for old_record in self._rows_to_write('update', sqlparams, bindings):
             record = _copy(old_record)
             if callable(updater):
                 updater(record)
@@ -435,7 +480,7 @@ class SqlQuery:
             pkeys.append(record[pkey] if pkey in record else table.pkeyValue(record))
         return pkeys
 
-    def _rows_to_write(self, terminal):
+    def _rows_to_write(self, terminal, sqlparams, bindings):
         """The selected rows with every physical column, locked, as dicts."""
         if self._source is not None:
             raise UnsupportedFeatureError('Composed queries are read-only')
@@ -447,9 +492,10 @@ class SqlQuery:
         options['bagFields'] = True
         options['for_update'] = options.get('for_update') or True
         compiled = self._compile(self.db.compiler.select, options)
+        compiled = self._statement(compiled, sqlparams, bindings)
         return [dict(row) for row in self.handleBagColumns(self._fetchall(compiled), compiled)]
 
-    def _key_plan(self, table):
+    def _key_plan(self, table, sqlparams=None, bindings=None):
         """The query's SELECT with the same filters, order and limit, reduced to the key."""
         if self._source is not None:
             raise UnsupportedFeatureError('Composed queries are read-only')
@@ -460,16 +506,35 @@ class SqlQuery:
         options['columns'] = ','.join(_reference(name) for name in self.db.write_compiler.pkeys(table))
         options.pop('addPkeyColumn', None)
         options.pop('bagFields', None)
-        return self._compile(self.db.compiler.plan_select, options)
+        plan = self._compile(self.db.compiler.plan_select, options)
+        # Bind only the key SELECT. The write compiler merges the assignments
+        # and prepares the whole statement afterwards, including driver names.
+        allowed, missing = self.db.compiler.selection_parameters(plan)
+        values = self._values(sqlparams, bindings, allowed)
+        remaining = missing - values.keys()
+        if remaining:
+            raise ValueError('Missing query parameters: ' + ', '.join(sorted(remaining)))
+        plan.params.update(values)
+        return plan
 
     def selection(self, *args, **kwargs):
         raise UnsupportedFeatureError('selection(): Selection and Bag output are not available in this release')
 
-    def count(self):
-        cursor = self.db.execute(self._compile(self.db.compiler.count))
-        rows = cursor.fetchall()
-        name = cursor.description[0][0]
-        cursor.close()
+    def count(self, *, sqlparams=None, **bindings):
+        """Reuse the count statement, never the number of matching rows."""
+        self.table.db
+        # A change in the environment can add or remove a partition predicate
+        # or change a literal expanded by #ENV. Never reuse that old count.
+        environment = self.db.environment_snapshot()
+        if self._compiled_count is None or self._count_environment != environment:
+            self._compiled_count = self._compile(self.db.compiler.count)
+            self._count_environment = environment
+        cursor = self.db.execute(self._statement(self._compiled_count, sqlparams, bindings))
+        try:
+            rows = cursor.fetchall()
+            name = cursor.description[0][0]
+        finally:
+            cursor.close()
         # Legacy count returns rows for grouped/distinct queries.
         if len(rows) == 1 and name == 'gnr_row_count':
             return int(rows[0][0])

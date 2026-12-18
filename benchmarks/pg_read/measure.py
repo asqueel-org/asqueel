@@ -121,7 +121,7 @@ def main():
     parser.add_argument("--runs", type=int, default=9)
     args = parser.parse_args()
     owner = recipe()
-    db = owner.session()
+    db = owner.open() if hasattr(owner, "open") else owner.session()
     db.execute("SELECT 1").close()
     conn = db._connection_state["connection"]
     populate(conn)

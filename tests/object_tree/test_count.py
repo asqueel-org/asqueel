@@ -28,8 +28,8 @@ def test_count_legacy_contract(database, case):  # noqa: F811
     assert database._connections == {}
 
 
-@pytest.mark.parametrize('options', [dict(columns='@invoices.sum($total)'),
-    dict(columns='$id',where='@invoices.sum($total)>0'),
+@pytest.mark.parametrize('options', [dict(columns='@invoices.median($total)'),
+    dict(columns='$id',where='@invoices.median($total)>0'),
     dict(columns='@invoices.total',distinct=True),
     dict(columns='$id',where='@invoices.total>0')])
 def test_many_still_unsupported(database, options):  # noqa: F811

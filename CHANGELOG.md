@@ -6,6 +6,27 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.11] — 2026-12-18
+
+### Added
+
+- PostgreSQL `@relation.first($field).column` and `@relation.last($field).column`
+  select one child per parent, reuse identical choices and support chained
+  inverse relations with deterministic ties and NULLs last (#74).
+- `@relation.exists(...)` tests for matching rows on ordinary and virtual
+  to-many relations without multiplying parent rows. Correlated relation
+  reads reject unsupported store switches, as inline joins do.
+- Scalar `sum`, `avg`, `min`, `max` and `count` calls on ordinary and virtual
+  to-many relations support expressions, nesting and `DISTINCT`. PostgreSQL
+  reuses compatible measures with `aggr`, which remains projection-only.
+
+### Changed
+
+- PostgreSQL enables extended aggregate sharing (#50) and grouped top-1
+  reuse (#74) by default. To restore the earlier plans, set both
+  `db.compiler.extended_measures` and `db.compiler.share_grouped_top` to
+  `False` before compiling a new query.
+
 ## [0.10.10] — 2026-12-18
 
 ### Added

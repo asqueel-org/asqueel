@@ -210,3 +210,73 @@ def test_mysql_and_sql_server_raise_before_any_sql(implementation):
         assert db._connections == {} or all(state['connection'] is None for state in db._connections.values())
     finally:
         db.shared.close()
+
+
+def test_cached_fetch_wraps_the_same_statement_and_rebinds_values(db, monkeypatch):
+    fill(db, 36)
+    table = db.table('app.item')
+    query = table.query('$grp AS label, $value', where='$id>=:start', start=0,
+                        order_by='lower($grp), $id DESC', limit=7, offset=2)
+    original = query.compiled
+    expected = [tuple(row) for row in query.fetch(sqlparams={'start': 12})]
+    generated = []
+    create = db.adapter.create_table_as
+
+    def capture(schema, name, sql):
+        generated.append(sql)
+        return create(schema, name, sql)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('A compiled query must not be compiled again')
+
+    monkeypatch.setattr(db.adapter, 'create_table_as', capture)
+    monkeypatch.setattr(query, '_compile', unexpected)
+    assert query.fetch(destinationName='u:reuse', start=12) == 7
+    assert len(generated) == 1 and generated[0].count(original.sql) == 1
+    assert '_rowidx' not in original.sql
+    assert query.compiled is original and query.sqlparams['start'] == 0
+    rows = table.cached('u:reuse').query(columns='label,value,_rowidx').fetch()
+    assert [tuple(row) for row in rows] == [(*row, i) for i, row in enumerate(expected)]
+
+
+def test_cache_first_reuses_original_distinct_and_grouping(db):
+    fill(db, 36)
+    table = db.table('app.item')
+    for options in [dict(columns='$grp', distinct=True),
+                    dict(columns='$grp, count(*) AS n', group_by='$grp')]:
+        query = table.query(**options, order_by='$grp', limit=3, offset=1)
+        assert query.fetch(destinationName='u:groups') == 3
+        assert '_rowidx' not in query.sqltext
+        actual = table.cached('u:groups').query().fetch()
+        assert [tuple(row) for row in actual] == [(*row, i) for i, row in enumerate(query.fetch())]
+
+
+def test_cached_fetch_wraps_an_already_composed_query(db):
+    fill(db, 9)
+    table = db.table('app.item')
+    query = table.query('$id, $value').query('$value AS amount, $id', order_by='$id DESC', limit=4)
+    expected = [tuple(row) for row in query.fetch()]
+    assert query.fetch(destinationName='u:derived') == 4
+    cached = table.cached('u:derived').query(columns='amount,id').fetch()
+    assert [tuple(row) for row in cached] == expected
+
+
+def test_rebinding_preserves_dynamic_environment_on_cached_fetch(db):
+    fill(db, 20)
+    table = db.table('app.item')
+    query = table.query('$id', where='$id>=:start AND $id<:env_stop', start=0, order_by='$id')
+    with db.tempEnv(stop=6):
+        assert query.fetch(destinationName='u:env', sqlparams={'start': 4}) == 2
+    with db.tempEnv(stop=3):
+        assert [r['id'] for r in query.fetch()] == [0, 1, 2]
+    assert [r['id'] for r in table.cached('u:env').query().fetch()] == [4, 5]
+
+
+def test_missing_parameter_does_not_replace_cache(db):
+    fill(db, 3)
+    table = db.table('app.item')
+    query = table.query('$id', where='$id>=:minimum')
+    assert query.fetch(destinationName='u:guard', minimum=1) == 2
+    with pytest.raises(ValueError, match='Missing query parameters: minimum'):
+        query.fetch(destinationName='u:guard')
+    assert [r['id'] for r in table.cached('u:guard').query().fetch()] == [1, 2]
