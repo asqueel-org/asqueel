@@ -372,9 +372,9 @@ class WriteCompiler:
     #  Helpers
     # ------------------------------------------------------------------
 
-    def key_values(self, table, pkey):
-        """The physical key values of ``pkey``; a composite key is its serialized string."""
-        keys = self.pkeys(table)
+    def key_values(self, table, pkey, *, field=None):
+        """Decode a primary or related key in its declared physical column order."""
+        keys = self.pkeys(table) if field is None else table.physical_columns(field)
         if len(keys) == 1:
             return [pkey]
         values = fromTypedJSON(pkey) if isinstance(pkey, str) else None

@@ -407,6 +407,8 @@ reports every conflicting relation together.
 | join_on | `str \| None` | `None` | semantic | the ON condition in place of the key equality. Wins over `cnd`. |
 | cnd | `str \| None` | `None` | semantic | the ON condition in place of the key equality. The relation projects no foreign key. |
 | between | `str \| None` | `None` | semantic | `'value;low;high'`, a range condition in place of the key equality. |
+| storefield | `str \| bool \| None` | `None` | semantic | local field carrying the related store name for record resolvers. False explicitly selects the root store. |
+| storename | `str \| None` | `None` | semantic | fixed store for this relation. Record resolvers reject unavailable stores before reading. |
 
 ### `colgroup`
 
@@ -456,6 +458,7 @@ Logical table namespace with an explicit physical placement.
 | name_full | `str \| None` | `None` | physical |  |
 | comment | `str \| None` | `None` | semantic | package description. |
 | path | `str \| None` | `None` | physical | folder in the legacy layout (`main.py` with class `Package`, `model/<table>.py` with class `Table`) whose tables the package loads. |
+| storename | `str \| None` | `None` | semantic | default store for record reads in this package. |
 
 ### `options`
 

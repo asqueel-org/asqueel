@@ -112,6 +112,9 @@ def _relation_at(model, origins, slot):
     if any(joiner.get(k) for k in ("external_relation", "storefield", "resolver_kwargs")):
         return None
     target = model.table(joiner["one_relation"])
+    store = joiner.get("_storename", target.pkg.attributes.get("storename"))
+    if joiner.get("storefield") is not False and store not in (None, "_main_db"):
+        return None
 
     def local(field):
         column = table.column(field) if field == name else table.columns.get(field)

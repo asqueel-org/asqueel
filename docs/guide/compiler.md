@@ -80,7 +80,8 @@ for external values and the existing escape convention.
 `query(...).fetchRecord()` executes the query and returns its single row.
 `ignoreMissing=True` returns None for no row; otherwise missing or multiple
 rows raise the corresponding record error. It applies the query filters like
-every other terminal. Legacy `table.record()` is not available in this release.
+every other terminal. For a primary-key read with lazy relations, see
+[record Bags](queries.md#lazy-record-bags).
 
 `for_update=True` acquires locks only at execution. PostgreSQL uses
 `FOR UPDATE OF t0`. SQLite uses `BEGIN IMMEDIATE` when no transaction is active;

@@ -1,0 +1,44 @@
+{
+  "@customer": {
+    "mode": "O",
+    "_eager_one": true,
+    "_from_fld": "app.invoice.customer",
+    "_target_fld": "app.customer.code",
+    "_resolver_kwargs": {
+      "lang": "it"
+    },
+    "_resolver_name": "relOneResolver",
+    "_sqlContextName": "ctx",
+    "_auto_relation_value": "customer",
+    "_virtual_columns": "upper_code",
+    "_storename": "_main_db"
+  },
+  "@invoices": {
+    "mode": "M",
+    "_from_fld": "app.customer.code",
+    "_target_fld": "app.invoice.customer",
+    "_relation_value": "a",
+    "_many_order_by": "$id DESC",
+    "_sqlContextName": "ctx",
+    "_resolver_name": "relManyResolver"
+  },
+  "@profile": {
+    "mode": "M",
+    "_from_fld": "app.customer.id",
+    "_target_fld": "app.profile.owner",
+    "one_one": true,
+    "_resolver_name": "relOneResolver",
+    "_sqlContextName": "ctx",
+    "_relation_value": 1
+  },
+  "@lines": {
+    "mode": "M",
+    "_from_fld": "app.invoice.id",
+    "_target_fld": "app.line.invoice_id",
+    "_relation_value": 1,
+    "_many_order_by": "$position",
+    "_sqlContextName": "ctx",
+    "_resolver_name": "relManyResolver",
+    "_virtual_columns": ""
+  }
+}

@@ -466,7 +466,8 @@ class ColumnElements:
                  many_order_by: str | None = None, eager_one: bool | None = None,
                  eager_many: bool | None = None, external_relation: bool | None = None,
                  resolver_kwargs: dict | None = None, join_on: str | None = None,
-                 cnd: str | None = None, between: str | None = None):
+                 cnd: str | None = None, between: str | None = None,
+                 storefield: str | bool | None = None, storename: str | None = None):
         """A relation on a column. Navigable by default, physical on demand.
 
         At most one per local structural key: the grammar accepts the insertion
@@ -508,6 +509,10 @@ class ColumnElements:
             insensitive: semantic; join case-insensitively.
             join_on: semantic; the ON condition in place of the key
                 equality. Wins over ``cnd``.
+            storefield: semantic; local field carrying the related store name for
+                record resolvers. False explicitly selects the root store.
+            storename: semantic; fixed store for this relation. Record resolvers
+                reject unavailable stores before reading.
             cnd: semantic; the ON condition in place of the key equality.
                 The relation projects no foreign key.
             between: semantic; ``'value;low;high'``, a range condition in

@@ -42,7 +42,8 @@ def _joiner(model, table, column, target, attrs):
         case_insensitive=attrs.get('insensitive', False),
         one_group=attrs.get('one_group'), many_group=attrs.get('many_group'),
     )
-    # These legacy attributes remain opaque data; their execution is not added.
+    if attrs.get('storename') is not None:
+        result['_storename'] = attrs['storename']
     for key in ('eager_one', 'eager_many', 'external_relation',
                 'storefield', 'between', 'cnd', 'join_on', 'virtual'):
         result[key] = attrs.get(key)

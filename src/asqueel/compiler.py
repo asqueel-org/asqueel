@@ -195,6 +195,16 @@ def expand_templates(text, adapter):
     return text
 
 
+def model_join_condition(joiner):
+    """GenroPy predicate precedence, shared by SQL joins and record resolvers."""
+    condition = joiner.get('join_on') or joiner.get('cnd')
+    if condition:
+        return _IN_RANGE.sub(lambda match: _in_range(match) + ' ', condition)
+    if joiner.get('between'):
+        return between_join_condition(joiner['between'])
+    return None
+
+
 def between_join_condition(specification):
     """Legacy half-open interval used by base-table and projected joins."""
     value, low, high = specification.split(';')
@@ -560,6 +570,11 @@ class _TreeContext:
                           if joiner['mode'] == 'O' else
                           (joiner['many_relation'], joiner['one_relation']))
         target_table, from_table = self.model.table(target), self.model.table(origin)
+        # An inline SQL join cannot route a dynamic or remote store. This also
+        # protects virtual record columns and paths inside custom predicates.
+        store = joiner.get('_storename', target_table.pkg.attributes.get('storename'))
+        if joiner.get('storefield') is not False and (joiner.get('storefield') or store not in (None, '_main_db')):
+            raise UnsupportedFeatureError(f'{node.label}: SQL joins cannot switch database stores')
         target_column, from_column = target.split('.')[-1], origin.split('.')[-1]
         pairs = []
         target_sqlcolumn = None
@@ -580,11 +595,9 @@ class _TreeContext:
         quote = self.adapter.adaptSqlName
         adapted_alias, adapted_base = quote(alias), quote(basealias)
         # Native joiners include absent keys with None. Never mutate the shared joiner.
-        condition = joiner.get('join_on') or joiner.get('cnd')
+        condition = model_join_condition(joiner)
         if condition:
             pass
-        elif joiner.get('between'):
-            condition = between_join_condition(joiner['between'])
         elif joiner.get('case_insensitive') == 'Y':
             condition = f'lower({adapted_alias}.{target_sqlcolumn}) = lower({adapted_base}.{from_sqlcolumn})'
         elif pairs:
