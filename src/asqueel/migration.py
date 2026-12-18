@@ -235,6 +235,7 @@ class SqlMigrationRenderer(RendererBase):
                 "schema": schema_name, "name": sqlname, "item": item, "pkey": pkey_columns,
                 "names": names, "composites": {key: physical(composite["attributes"]["columns"])
                                                for key, composite in composites.items()},
+                "atc_link": node.attr.get("atc_link"),
                 "fts_catalog": node.attr.get('fts_catalog'),
                 "fts_links": node.attr.get('fts_links', {}),
                 "fts_sources": [opt.attributes for opt in options(node).values()
@@ -327,6 +328,11 @@ class SqlMigrationRenderer(RendererBase):
             if catalog['fts_catalog']:
                 from .fulltext_ddl import declare_documents
                 declare_documents(root, tables, catalog)
+        if any(table['atc_link'] for table in tables.values()):
+            if not foreignKeys:
+                raise ValueError('attachments requires foreign keys')
+            from .attachment_ddl import declare_triggers
+            declare_triggers(root, tables)
         structure = StructureValidator().validate(structure)
         if target is None:
             return structure

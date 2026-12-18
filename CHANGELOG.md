@@ -6,6 +6,16 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.9] — 2026-12-18
+
+### Added
+
+- PostgreSQL `attachments()` with dedicated link tables, a shared file
+  registry and a virtual trash emptied by an application-scheduled callback.
+  Link an existing file across packages by ID. The last physical unlink
+  starts retention. External files and URLs stay outside automatic cleanup.
+  See [Attachments](docs/guide/attachments.md) for scheduling and retry behavior.
+
 ## [0.10.8] — 2026-12-18
 
 ### Added

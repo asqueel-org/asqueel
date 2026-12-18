@@ -186,7 +186,7 @@ def require_write_capabilities(table):
     ``table`` is a DbTableObj. Each implementation step removes what it executes.
     """
     from .contracts import UnsupportedFeatureError
-    executed = {'sysFields', 'hierarchical', 'counter', 'relidx'}
+    executed = {'sysFields', 'hierarchical', 'counter', 'relidx', 'attachments'}
     enabled = [name for name, option in table.options.items() if option.attributes.get('enabled', True)]
     if any(table.options[name].tag == 'numbering' for name in enabled) and table.db.adapter.dialect != 'postgres':
         raise UnsupportedFeatureError('numbering requires PostgreSQL')

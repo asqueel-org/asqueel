@@ -20,6 +20,7 @@ from . import cached_fetch
 from .bag_column import read_bag_column
 from .contracts import UnsupportedFeatureError, UnusedQueryParameterWarning, not_available, refused_property
 from .table_behaviors import TableBehaviors
+from .attachments import AttachmentMixin
 from .numbering import NumberingMixin
 from .table_crud import _INTEGER_DTYPES, CrudMixin
 from .table_io import read_records, write_rows
@@ -475,7 +476,7 @@ class SqlQuery:
         return len(rows)
 
 
-class SqlTable(CrudMixin, TriggersMixin, TableBehaviors, NumberingMixin):
+class SqlTable(CrudMixin, TriggersMixin, TableBehaviors, NumberingMixin, AttachmentMixin):
     """Database-bound application table with stable column/relation handles."""
 
     def __init__(self, tblobj, db):

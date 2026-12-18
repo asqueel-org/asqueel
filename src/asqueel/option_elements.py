@@ -101,3 +101,14 @@ class BehaviorOptionElements:
             indexed: False for exact search, True for HNSW or a dict with method and with_* options.
         """
         ...
+
+    @element(parent_tags='options', sub_tags='', node_label='attachments')
+    def attachments(self, *, types: str | None = None, download: bool = False, enabled: bool = True):
+        """Generate a dedicated attachment table linked to the shared PostgreSQL file registry.
+
+        Args:
+            types: Optional legacy code:label list for the atc_type field.
+            download: Include the per-link atc_download flag.
+            enabled: Set to False to disable this declaration.
+        """
+        ...

@@ -314,6 +314,8 @@ def expand_options(builder, *, options_first=False):
             declare_catalog(database)
             from .numbering import declare_counters, validate_columns
             numbering = declare_counters(database, initial.tables)
+            from .attachments import declare_attachments, expand_attachments
+            links = declare_attachments(database, initial.tables)
     catalog = SqlModelCatalog(builder)
     for path, node in catalog.nodes:
         if node.node_tag in ('sysrecords', 'release') and node.get_attr('enabled', True):
@@ -330,6 +332,7 @@ def expand_options(builder, *, options_first=False):
         if database is not None:
             from .fulltext import expand_search
             from .embeddings import expand_embeddings
+            expand_attachments(expansions, links)
             expand_search(database, expansions)
             expand_embeddings(database, expansions)
         for owner in expansions.values():
