@@ -59,6 +59,7 @@ Choose your starting point
    guide/data-files
    guide/cached-fetch
    guide/full-text
+   guide/embeddings
    guide/transactions
    guide/hooks
    guide/formulas

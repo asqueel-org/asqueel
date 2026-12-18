@@ -53,3 +53,21 @@ def test_the_projection_through_live_objects_is_gone():
     for module in ('asqueel.projection', 'asqueel.object_tree_projection'):
         with pytest.raises(ModuleNotFoundError):
             importlib.import_module(module)
+
+
+def test_index_opclasses_follow_physical_column_names():
+    builder = sqlname_recipe()
+    table = builder.source['db.packages.s.tables.t']
+    table.index(columns={'name': None, 'id': 'DESC'}, opclasses={'name': 'text_pattern_ops'})
+    structure = builder.render(mode='migration')
+    table = structure['root']['schemas']['phys_s']['tables']['phys_t']
+    index, = table['indexes'].values()
+    assert index['attributes']['columns'] == {'phys_name': None, 'id': 'DESC'}
+    assert index['attributes']['opclasses'] == {'phys_name': 'text_pattern_ops'}
+
+
+def test_opclass_requires_an_indexed_key():
+    builder = sqlname_recipe()
+    builder.source['db.packages.s.tables.t'].index(columns='id', opclasses={'name': 'text_pattern_ops'})
+    with pytest.raises(ValueError, match='opclasses'):
+        builder.render(mode='migration')

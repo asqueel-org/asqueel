@@ -9,7 +9,7 @@ by construction instead of by copy.
 from importlib import import_module
 
 #: Index attributes that travel between the element and the JSON.
-INDEX_OPTIONS = ("unique", "method", "where", "tablespace", "with_options")
+INDEX_OPTIONS = ("unique", "method", "where", "tablespace", "with_options", "opclasses")
 
 #: GenroPy onDelete_sql/onUpdate_sql names and abbreviations (any case) -> the JSON FK action,
 #: as legacy ``statement_converter``.

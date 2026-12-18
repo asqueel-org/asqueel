@@ -67,7 +67,7 @@ _CONSTRAINT_KEYS = frozenset({
 #: Index attribute keys the grammar can express.
 _INDEX_KEYS = frozenset({
     "columns", "index_name", "unique", "method", "where", "tablespace",
-    "with_options",
+    "with_options", "opclasses",
 })
 
 

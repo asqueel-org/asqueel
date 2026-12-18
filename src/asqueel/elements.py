@@ -430,7 +430,7 @@ class TableElements:
     def index(self, columns: object | None = None, name: str | None = None,
               unique: bool | None = None, method: str | None = None,
               where: str | None = None, tablespace: str | None = None,
-              with_options: dict | None = None):
+              with_options: dict | None = None, opclasses: dict | None = None):
         """A table index.
 
         Args:
@@ -443,6 +443,7 @@ class TableElements:
             where: partial-index predicate.
             tablespace: target tablespace.
             with_options: storage parameters.
+            opclasses: PostgreSQL operator class per logical index key.
         """
         ...
 

@@ -220,6 +220,35 @@ def _set_fields(left, right):
     return tuple(result)
 
 
+def _fuse(text, vector, quote):
+    """Reciprocal rank fusion over two limited, independently bound PostgreSQL reads."""
+    fields = _set_fields(text.fields[:-1], vector.fields[:-1])
+    metrics = (ResultColumn('rank', 'R'), ResultColumn('distance', 'R'),
+               ResultColumn('text_position', 'L'), ResultColumn('vector_position', 'L'),
+               ResultColumn('score', 'R'))
+    if {f.name for f in fields} & {m.name for m in metrics}:
+        raise ValueError('Reserved hybrid search result name')
+    if text.bags or vector.bags:
+        raise UnsupportedFeatureError('Apply Bag conversions after hybrid search')
+    # One row per source key even if a relation in the filter multiplied rows.
+    def ranked(rows, metric, position):
+        return f"""SELECT hits.*, row_number() OVER (ORDER BY {metric}, pkey) AS {position}
+                   FROM (SELECT DISTINCT ON (pkey) * FROM ({rows.sql}) candidates
+                         ORDER BY pkey, {metric}) hits"""
+
+    lexical = ranked(text, 'rank DESC', 'text_position')
+    semantic = ranked(vector, 'distance ASC', 'vector_position')
+    projection = ', '.join(f'COALESCE(t.{quote(f.name)}, v.{quote(f.name)}) AS {quote(f.name)}'
+                           for f in fields)
+    sql = f"""SELECT {projection}, t.rank, v.distance, t.text_position, v.vector_position,
+                     COALESCE(1.0::float8 / (60 + t.text_position), 0) +
+                     COALESCE(1.0::float8 / (60 + v.vector_position), 0) AS score
+              FROM ({lexical}) t FULL JOIN ({semantic}) v ON t.pkey = v.pkey"""
+    origins = tuple(branch[:-1] + (None,) * len(metrics)
+                    for branch in text.origins + vector.origins)
+    return _Rows(sql, fields + metrics, (), origins)
+
+
 class _Scopes:
     def __init__(self, compiler):
         self.compiler = compiler
@@ -244,6 +273,8 @@ class _Scopes:
         if isinstance(source, tuple):
             op, first, second = source
             left, right = self.render(first, part=True), self.render(second, part=True)
+            if op == 'RRF':
+                return _fuse(left, right, self.adapter.adaptSqlName)
             fields = _set_fields(left.fields, right.fields)
             if left.bags != right.bags:
                 raise UnsupportedFeatureError(

@@ -220,3 +220,12 @@ def test_unknown_attribute_key_is_a_loud_error():
         "attributes"]["mystery"] = 1
     with pytest.raises(Exception, match="mystery"):
         SqlModelReader(normalized).to_builder()
+
+
+def test_opclasses_roundtrip():
+    _roundtrip({"db": "d", "schemas": [{"name": "s", "tables": [
+        {"name": "t", "columns": [{"name": "embedding", "dtype": "VEC", "size": "1024"}],
+         "indexes": [{"columns": ["embedding"], "method": "hnsw",
+                      "opclasses": {"embedding": "vector_cosine_ops"},
+                      "with_options": {"m": "16"}}]}
+    ]}]})
