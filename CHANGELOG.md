@@ -6,6 +6,18 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.10] — 2026-12-18
+
+### Added
+
+- GenroPy-compatible `table.record(pkey=...).output('bag')` with lazy forward,
+  reverse one-to-one and collection resolvers, composite keys, custom joins
+  and named client metadata ([#121](https://github.com/asqueel-org/asqueel/issues/121)).
+  Unsupported store routing raises an explicit error.
+- Single-record reads bypass partition, draft and logical deletion filters.
+  Authorize access on the server. Collections and `query().fetchRecord()`
+  keep their query filters. See [Lazy record Bags](docs/guide/queries.md#lazy-record-bags).
+
 ## [0.10.9] — 2026-12-18
 
 ### Added

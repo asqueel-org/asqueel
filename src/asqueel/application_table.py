@@ -670,8 +670,22 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors, NumberingMixin, Attachm
             conditions.append(f'{_reference(name)} = :{parameter}')
         return ' AND '.join(conditions), bindings
 
-    def record(self, *args, **kwargs):
-        raise UnsupportedFeatureError('record is not available in this release; use query(...).fetchRecord()')
+    def record(self, pkey, *, ignoreMissing=False, virtual_columns=None,
+               sqlContextName=None, _storename=None, storename=None, authorize=None,
+               joinConditions=None):
+        """Prepare a GenroPy single-record read with lazy model relations.
+
+        Authorize the key before reading. Single records bypass the query's
+        partition, draft and logical deletion filters.
+        """
+        from .record_bag import SqlRecord
+        if _storename is not None and storename is not None:
+            raise ValueError('Specify only one of _storename and storename')
+        store = _storename if _storename is not None else storename
+        if store is None:
+            store = self.model.pkg.attributes.get('storename')
+        return SqlRecord(self, pkey, ignoreMissing, virtual_columns, sqlContextName,
+                         store, authorize, _copy(joinConditions or {}))
 
     @property
     def currentTrigger(self):

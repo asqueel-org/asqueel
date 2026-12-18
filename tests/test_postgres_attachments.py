@@ -257,3 +257,23 @@ def test_pending_trash_cannot_be_discarded_by_direct_delete(shared):
     result = shared.emptyAttachmentTrash(removed.append, before=datetime.now(timezone.utc))
     assert result['removed'] == [key]
     assert removed == ['pending']
+
+
+@pytest.mark.postgresql
+def test_lazy_attachment(shared):
+    with shared.open() as db:
+        doc = db.table('app.doc')
+        doc.insert(dict(id=1))
+        first = doc.addAttachment(1, filepath='managed/first.pdf')
+        second = doc.addAttachment(1, filepath='managed/second.pdf')
+        db.commit()
+        db.execute('UPDATE app.doc_atc SET __del_ts=now() WHERE id=:key', dict(key=second['id'])).close()
+        db.commit()
+        bag = doc.record(1).output('bag')
+        rows = bag['@atc_attachments']
+        assert list(rows.keys()) == [first['id']]
+        assert rows.get_node([first['id']]).value['@file_id']['filepath'] == 'managed/first.pdf'
+        hidden = doc.attachmentTable().record(second['id']).output('bag')
+        assert hidden['@file_id']['filepath'] == 'managed/second.pdf'
+        assert hidden['@maintable_id']['id'] == 1
+        assert not db.attachmentTrash().fetch()

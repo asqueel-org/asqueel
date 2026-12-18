@@ -7,7 +7,6 @@ import pytest
 from genro_bag import Bag
 
 from asqueel import RecordMultipleRowsError, RecordNotFoundError
-from asqueel.contracts import UnsupportedFeatureError
 from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
 ROWS = [
@@ -127,9 +126,11 @@ def test_fetch_record_with_for_update_reads_the_row(customers):
     customers.db.rollback()
 
 
-def test_legacy_record_is_absent_from_this_release(customers):
-    with pytest.raises(UnsupportedFeatureError, match='record is not available in this release'):
-        customers.record(pkey=1)
+def test_record_bag_matches_fetch_record_for_scalar_columns(customers):
+    row = query(customers, where='$code=:code', code='a').fetchRecord()
+    bag = customers.record(pkey=row['id']).output('bag')
+    assert isinstance(bag, Bag)
+    assert {node.label: node.value for node in bag} == dict(row)
 
 
 def test_delete_rereads_the_row_through_the_query_terminal(customers):

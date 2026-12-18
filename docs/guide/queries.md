@@ -857,8 +857,300 @@ does not count. There is no cache: every call executes the query.
 draft, logically deleted or out-of-partition row, pass `exclude_draft=False`,
 `exclude_logical_deleted=False` or `ignore_partition=True` to `query()`.
 
-Legacy `table.record()` is not available in this release and raises
-`UnsupportedFeatureError`. Its Bag output has no replacement.
+## Lazy record Bags
+
+Use `table.record(pkey=...)` to prepare a primary-key read. The call to
+`output('bag')` reads one row. Scalar nodes and relation nodes share the Bag.
+
+**Visibility follows GenroPy.** Single reads bypass the automatic partition,
+draft and logical deletion filters. This includes the root record, forward
+references, reverse one-to-one relations and loading a selection row by key.
+Collection queries still apply all three filters in the current environment.
+For example, a draft invoice can be opened by key while remaining absent
+from the customer's invoice list. Use `query(...).fetchRecord()` when a
+single row must satisfy the normal query filters.
+
+```python
+record = db.table('sales.customer').record(pkey=1)
+customer = record.output('bag', resolver_one='relOneResolver',
+                         resolver_many='relManyResolver')
+name = customer['name']                     # no additional query
+invoices = customer['@invoices']            # ordered selection
+invoice = invoices.get_node(['10']).value
+lines = invoice['@lines']
+line = lines.get_node(['100']).value
+assert line['@invoice_id']['id'] == 10
+```
+
+These labels assume the corresponding relations in the model. Both switches
+default to `True` for Python resolution. A string also sets `_resolver_name`
+for a client. `False` or `None` omits the corresponding nodes. Disabling
+`resolver_one` leaves selection rows as scalar Bags. Disabling `resolver_many`
+still permits reverse one-to-one reads.
+
+| Model edge | Switch | Key and result |
+| --- | --- | --- |
+| O | `resolver_one` | Read the parent's current `_auto_relation_value` field on each access. Match the referenced column, which need not be the primary key. |
+| M | `resolver_many` | Match the fixed `_relation_value` against the child FK. Use `_many_order_by` from the join or child table and break ties by primary key. |
+| M with `one_one` | `resolver_one` | Match the fixed `_relation_value` against the unique child FK and return one record. |
+
+Keep the database context open. Each relation caches its last
+result. A different FK or database environment triggers a new read.
+Use `customer.get_node('@invoices').reset_resolver()` to refresh a collection
+after writes. Opening a selection row rechecks its key and relation
+predicates against the database. Hold that returned record when editing it. A null relation key,
+missing target or empty selection yields an empty Bag. A missing root raises
+`RecordNotFoundError` unless `ignoreMissing=True`. Duplicate single targets
+raise `RecordMultipleRowsError`. The row API `query(...).fetchRecord()` keeps
+its existing semantics.
+
+### Custom joins in record Bags
+
+Declare the predicate on the forward relation. The same rule drives the
+inverse selection or reverse one-to-one lookup. As in GenroPy's SQL
+compiler, the first available option in `join_on`, `cnd`, `between` order
+replaces the usual key equality. Include that equality explicitly if needed.
+
+The next three examples use separate in-memory databases so you can
+experiment with the declarations without changing the shop model.
+
+```python
+from contextlib import contextmanager
+from asqueel import AsqueelDb, SqlDatabaseConfig
+
+@contextmanager
+def record_example(declare):
+    source = SqlDatabaseConfig()
+    root = source.source.db('records', implementation='sqlite')
+    root.connection('main', database=':memory:')
+    declare(root.packages().package('app', sqlschema='main', sqlprefix=False))
+    example = AsqueelDb(source).open()
+    try:
+        example.migrate()
+        example.commit()
+        yield example
+    finally:
+        example.shared.close()
+
+def declare_prices(app):
+    tier = app.table('tier', pkey='id')
+    tier.column('id', dtype='L')
+    tier.column('lo', dtype='L')
+    tier.column('hi', dtype='L')
+    bill = app.table('bill', pkey='id')
+    bill.column('id', dtype='L')
+    bill.column('amount', dtype='L')
+    bill.column('band', dtype='L').relation(
+        'app.tier.id', relation_name='prices',
+        between='$amount;@band.lo;@band.hi', many_order_by='$amount DESC')
+```
+
+Here `bill['@band']` on a record Bag looks up the tier containing the current
+amount, even if the physical `band` field is null. A lower bound is inclusive
+and an upper bound is exclusive. A null bound leaves that end open. For
+two inclusive ends use `cnd='#IN_RANGE($amount,@band.lo,@band.hi)'`.
+With two null bounds both forms match even a null amount. Overlapping tiers
+can produce a `RecordMultipleRowsError` on the single-record side.
+
+In a condition, `$amount` refers to the declaring table and `@band.lo` to
+the referenced table. Use the actual forward label if the relation has a
+custom name. Other single-record paths such as `@buyer.category` can also
+participate. The forward resolver reads the current source values and
+invalidates its cache when they change. The inverse resolver keeps the
+original parent values and applies the same predicate when a selection
+row opens. A path through a collection is not a scalar input.
+
+To restrict a particular read further, supply a **trusted server-side**
+filter on the target. For example, on the inverse side of the tier model:
+
+```python
+with record_example(declare_prices) as example:
+    example.table('app.tier').sql_insert(dict(id=2, lo=10, hi=20))
+    example.table('app.bill').sql_insert(dict(id=1, amount=15))
+    example.commit()
+    rec = example.table('app.tier').record(pkey=2)
+    rec.setJoinCondition('app.bill.band', 'app.tier.id',
+                         '$tbl.amount > :minimum', minimum=10)
+    prices = rec.output('bag')['@prices']
+    assert prices.get_node(['1']).value['amount'] == 15
+```
+
+The arguments identify the target field and then the source field.
+The filter is combined with the relation using AND. `$tbl.amount` and
+`$amount` both address the target in this extra filter. Pass
+`one_one=True` to treat a filtered reverse relation as a single record.
+Alternatively `record(joinConditions=...)` accepts a mapping keyed by a
+relation label or GenroPy's normalized target/source field pair, with
+`condition`, `params` and optional `one_one` entries. Label entries apply
+to matching labels on subsequent reads too. Each output captures its own
+filters. No SQL predicate or filter arguments travel in the resolver
+metadata. For custom joins, the server must reload the authorized source
+record and evaluate the model predicate. A client-supplied FK alone cannot
+describe these joins.
+
+### Composite record and relation keys
+
+Declare a `compositeColumn` on each side of a multi-column relation.
+The components match by their declared position. For instance, an invoice
+with primary key `identity` made of `company,day` can be referenced by a line
+with `invoice_ref` made of `org,issued`. The invoice can also have a scalar
+primary key and a separate unique composite target. A selection row uses
+the child's own primary key, independently of the relation key.
+
+```python
+from datetime import date
+
+def declare_invoices(app):
+    invoice = app.table('invoice', pkey='identity')
+    invoice.column('company')
+    invoice.column('day', dtype='D')
+    invoice.compositeColumn('identity', columns='company,day')
+    line = app.table('line', pkey='line_key')
+    line.column('org')
+    line.column('issued', dtype='D')
+    line.column('seq', dtype='L')
+    line.compositeColumn('line_key', columns='org,issued,seq')
+    line.compositeColumn('invoice_ref', columns='org,issued').relation(
+        'app.invoice.identity', relation_name='line')
+
+with record_example(declare_invoices) as example:
+    day = date(2026, 1, 1)
+    example.table('app.invoice').sql_insert(dict(company='A.1', day=day))
+    example.table('app.line').sql_insert(dict(org='A.1', issued=day, seq=0))
+    example.commit()
+    invoices = example.table('app.invoice')
+    key = invoices.pkeyValue(dict(company='A.1', day=date(2026, 1, 1)))
+    invoice = invoices.record(pkey=key).output('bag')
+    rows = invoice['@line']
+    line_key = example.table('app.line').pkeyValue(
+        dict(org='A.1', issued=date(2026, 1, 1), seq=0))
+    line = rows.get_node([line_key]).value
+    assert line['@invoice_ref']['identity'] == key
+```
+
+The GenroPy key is a **string** containing a typed JSON array, for example
+`["A.1", "2026-01-01::D"]`. In Python, JavaScript and Rust preserve this
+string in the row label, `_pkey` and `_relation_value`. Treat the label as a
+single path component even when a value contains a dot. The Python example
+uses a one-element path list for this reason.
+
+For a lossless Bag round trip use `Bag.from_tytx(rows.to_tytx())`.
+For GenroPy clients use the historical XML codec described below.
+The generic `Bag.from_xml` parser can interpret a JSON row label as a
+list or split a dotted key into a path. Avoid that parser for these rows.
+
+In the Python record Bag, editing a physical component updates all composite
+fields that include it. Assigning a serialized key updates its members.
+A missing component value makes the relation key null and yields an empty
+Bag. A root primary key must be complete. Incorrect arity raises `ValueError`.
+Forward nodes track the current composite field. Reverse nodes keep their
+original key. Each lookup binds one parameter per member, and ordering uses
+all the physical primary-key columns to break ties.
+
+### Client contract
+
+Serialize the returned Bag with `to_json()`, `to_tytx()` or `to_xml()`.
+For GenroPy XML use `toXml(unresolved=True)` with a GenroPy catalog.
+Before embedding a record or selection in another Bag, use
+`response.set_item('result', customer.for_wire())` to detach Python resolvers.
+The named node carries its attributes and a null value, without a second
+generic resolver. The fixture in `tests/application_table/genropy_6fa90fcf52.json`
+shows the three sets of attributes for GenroPy revision `6fa90fcf52`.
+
+Both JavaScript and Rust consumers read `mode`, `_from_fld` and `_target_fld`
+as model metadata. Preserve the type of `_relation_value`. A selection row
+has a text label and `_pkey`, a typed `_relation_value`, an empty `_from_fld`
+and a `_target_fld` pointing to the child's primary key. A row opens as a
+single record. These examples describe the dispatch decision after decoding.
+
+```javascript
+const key = attr._auto_relation_value
+    ? parent.getItem(attr._auto_relation_value)
+    : attr._relation_value
+const many = attr.mode === 'M' && !attr.one_one
+```
+
+```rust
+let key = match &attr.auto_relation_value {
+    Some(field) => parent.get(field),
+    None => attr.relation_value.as_ref(),
+};
+let many = attr.mode.as_deref() == Some("M") && !attr.one_one;
+```
+
+In Rust map the underscored wire names to optional fields and normalize
+`one_one` (true or `"*"`) to a boolean, defaulting to false. Gramlot owns
+the browser bindings and RPC dispatch. Bind only known resolver names.
+Pass a comma-separated `virtual_columns` list such as
+`'upper_name,@invoices.total'` to `record()`. Each hop strips one relation
+prefix. Forward virtual FK columns are projected automatically.
+SQL context, eager flags and resolver arguments are metadata. They do
+not execute application callbacks.
+
+### Store selection and record resolvers
+
+Asqueel currently reads only the root store. An explicit `_storename`
+(or its alias `storename`) on `record()` takes precedence over the package
+default and the environment. `False` and `'_main_db'` request the root.
+A connection named `main` is a connection target, not a store alias.
+An unsupported name, a list of stores or `'*'` raises
+`UnsupportedFeatureError` on output, before the root query, even with
+`ignoreMissing=True`. A non-root environment is also rejected. Never pass
+both spellings of the option.
+
+```python
+def declare_stores(app):
+    app.table('parent', pkey='id').column('id', dtype='L')
+    child = app.table('child', pkey='id')
+    child.column('id', dtype='L')
+    child.column('route')
+    child.column('parent_id', dtype='L').relation(
+        'app.parent.id', storefield='route', relation_name='children')
+    child.column('archive_id', dtype='L').relation(
+        'app.parent.id', storename='archive', relation_name='archived')
+
+with record_example(declare_stores) as example:
+    example.table('app.parent').sql_insert(dict(id=2))
+    example.table('app.child').sql_insert(
+        dict(id=1, parent_id=2, archive_id=2, route='_main_db'))
+    example.commit()
+    # The local record and its unresolved metadata can still be read.
+    bag = example.table('app.child').record(pkey=1, _storename='_main_db').output(
+        'bag', resolver_one='relOneResolver')
+    assert bag.get_node('@archive_id').attr['_storename'] == 'archive'
+    # Reading bag['@archive_id'] would raise UnsupportedFeatureError.
+```
+
+A fixed relation store overrides the target package default, which otherwise
+falls back to the inherited record store. A forward `storefield` names a
+local scalar field. Its current non-null value overrides the fixed choice
+on each access, including cache hits. A null value retains the default.
+A missing field raises an error. `storefield=False` selects the root.
+For the inverse relation, only children with a null or root discriminator
+match, including when a previously selected row is reopened.
+
+The server checks the model and current record independently of serialized
+`_storename` and `_storefield` attributes. A resolver cannot change its
+connection channel. A root request cannot run on another configured target.
+Inline SQL joins cannot switch to another store or follow a per-row store
+field. Use the record resolver for that field. These checks do not implement
+multistore execution or change the connection used for ordinary queries.
+
+### Server boundary
+
+Reconstruct the read from trusted model labels and authorized root keys.
+Use `record(..., authorize=can_read)` where `can_read(target_table, relation_label)`
+must return a truthy value on every access, including cache hits (the root label is `None`).
+The callback checks table and relation access. It receives no record key.
+Authorize individual keys and accessible related rows on the server before
+exposing single reads. The implicit query filters cannot enforce this boundary.
+Enforce application permissions and allowed fields in the server context.
+Never accept SQL, table names, order clauses, virtual columns or permission
+decisions directly from client attributes. Selection row reads recheck
+the relation and explicit join predicates as well as the primary key, even
+when the current partition has changed. Equality joins support scalar
+and composite relation keys. External relations requiring another database
+remain unsupported. Only the Bag output mode is supported.
 
 ## Inspect SQL and result metadata
 
