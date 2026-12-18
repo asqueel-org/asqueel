@@ -129,7 +129,7 @@ def test_declarative_options_are_preserved_without_new_columns_or_runtime_effect
     opts.broadcast('state')
     opts.archive()
     opts.enabled_when(preference='adm.dev.connection_log_enabled')
-    opts.numbering('id', parameters={'format': '$YYYY$NNNNN', 'starting_value': 1})
+    opts.numbering('id', enabled=False, parameters={'format': '$YYYY$NNNNN', 'starting_value': 1})
     db = AsqueelDb(builder)
     try:
         item = db.table('invc.customer')
@@ -187,7 +187,8 @@ def test_native_invoice_example_builds_live_objects_with_its_targets(monkeypatch
     before = config.source.to_json()
     db = AsqueelDb(config)
     try:
-        assert len(db.model.tables) == 10
+        assert len(db.model.tables) == 12
+        assert {'_asql_.counter', '_asql_.counter_block'} <= set(db.model.tables)
         assert db.table('adm.htmltemplate_atc').column('@maintable_id.id') is db.table('adm.htmltemplate').column('id')
         assert db.table('invc.invoice_row').column('@invoice_id.id') is db.table('invc.invoice').column('id')
         assert db.table('invc.product_type').column('hierarchical_description').dtype == 'T'

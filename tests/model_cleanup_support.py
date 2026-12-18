@@ -67,6 +67,14 @@ def golden(label, kind):
     return json.loads((GOLDEN / f'{label}.{kind}.json').read_text())
 
 
+def application_structure(data):
+    """Compare the original application schemas separately from generated numbering tables."""
+    data = normalized(data)
+    internal = data['root']['schemas'].pop('_asql_')
+    assert set(internal['tables']) == {'counter', 'counter_block'}
+    return data
+
+
 def normalized(data):
     """data as it reads back from a golden file."""
     return json.loads(json.dumps(data, sort_keys=True))

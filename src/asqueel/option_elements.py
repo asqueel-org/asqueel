@@ -75,8 +75,14 @@ class BehaviorOptionElements:
         ...
 
     @element(parent_tags='options', sub_tags='')
-    def numbering(self, field: str, *, parameters: dict | None = None, enabled: bool = True):
-        """Declare the parameters of a named numbering rule."""
+    def numbering(self, field: str, *, format: str | None = None, code: str | None = None,
+                  code_field: str | None = None, date_field: str | None = None,
+                  order_field: str | None = None, starting_value: int | None = None,
+                  date_tolerant: bool | None = None, recycle: bool | None = None,
+                  assignIfDraft: bool | None = None, releaseOnDraft: bool | None = None,
+                  showOnLoad: bool | None = None, method: str | None = None,
+                  parameters: dict | None = None, enabled: bool = True):
+        """Number a text field in a PostgreSQL series. The format determines the period."""
         ...
 
     @element(parent_tags='options', sub_tags='')

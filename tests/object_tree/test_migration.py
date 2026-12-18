@@ -9,6 +9,7 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 from asqueel_migration import SqlMigrator, StructureValidator
 from examples.test_invoice_pg import source
 from tests.object_tree.test_invoice import TABLES
+from tests.model_cleanup_support import application_structure
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = json.loads((ROOT / 'tests/oracles/test_invoice_pg/physical.json').read_text())
@@ -48,7 +49,7 @@ def test_every_table_matches_legacy_and_native_artifact(tree, structure, key):
 
 def test_whole_json_is_identical_to_both_references_and_current_renderer(tree, structure):
     assert StructureValidator().validate(structure) == structure
-    assert structure == LEGACY == SAVED
+    assert application_structure(structure) == LEGACY == SAVED
     old = AsqueelDb(source())
     try:
         assert structure == physical(old.model)
@@ -59,7 +60,7 @@ def test_whole_json_is_identical_to_both_references_and_current_renderer(tree, s
         tables = list(schema['tables'].values())
         counts[package] = [len(tables)] + [sum(len(t[k]) for t in tables)
                                           for k in ('columns', 'relations', 'indexes')]
-    assert counts == {'sys': [16, 188, 7, 56], 'adm': [40, 412, 32, 150], 'invc': [18, 189, 19, 76]}
+    assert counts == {'_asql_': [2, 13, 1, 2], 'sys': [16, 188, 7, 56], 'adm': [40, 412, 32, 150], 'invc': [18, 189, 19, 76]}
 
 
 def test_projection_uses_only_objects_and_does_not_mutate_them(monkeypatch):
@@ -92,7 +93,7 @@ def test_projection_uses_only_objects_and_does_not_mutate_them(monkeypatch):
     cols = {c.fullname: deepcopy(c.attributes) for t in model.tables.values() for c in t.columns.values()}
     joiners = model.relations.to_json()
     baseline = physical(model)
-    assert baseline == SAVED
+    assert application_structure(baseline) == SAVED
     assert attrs == {key: t.attributes for key, t in model.tables.items()}
     assert cols == {c.fullname: c.attributes for t in model.tables.values() for c in t.columns.values()}
     assert model.relations.to_json() == joiners
@@ -105,7 +106,7 @@ def test_projection_uses_only_objects_and_does_not_mutate_them(monkeypatch):
         db.config.builder.source.get_node('db.packages.invc.tables.customer.columns.account_name').attr['size'] = ':121'
         changed = physical(model)
         assert changed['root']['schemas']['invc']['tables']['invc_customer']['columns']['account_name']['attributes']['size'] == '0:121'
-        assert baseline == SAVED
+        assert application_structure(baseline) == SAVED
     finally:
         db.closeConnection()
 
@@ -152,6 +153,7 @@ def test_hierarchical_json_apply_introspect_rediff_and_evolution(pg_database, st
     first.applyChanges()
     assert prepared(pg_database, structure).getChanges() == ''
     actual = pg_database.get_json_struct()['root']['schemas']
+    assert set(actual.pop('_asql_')['tables']) == {'counter', 'counter_block'}
     assert sum(len(schema['tables']) for schema in actual.values()) == 74
     assert sum(len(t['columns']) for s in actual.values() for t in s['tables'].values()) == 789
     recipe = source()

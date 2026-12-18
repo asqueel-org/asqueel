@@ -44,7 +44,7 @@ def test_count_ignores_automatic_pkey(database):  # noqa: F811
 
 
 def test_all_74_tables_compile_count_without_static_formula_execution(database):  # noqa: F811
-    assert len(database.model.tables) == 74
+    assert len(database.model.tables) == (76 if database.adapter.dialect == 'postgres' else 74)
     for name in database.model.tables:
         result = database.compiler.count(name)
         assert [c.name for c in result.columns] == ['gnr_row_count']

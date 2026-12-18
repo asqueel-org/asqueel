@@ -8,8 +8,10 @@ from asqueel import AsqueelDb
 from tests.native_formulas.conftest import SQL_TYPES, TABLES
 
 
-# Collect native table identities without opening a database.
-KEYS = tuple(AsqueelDb(source()).model.tables)
+# All 74 application tables exist on both engines. The two generated
+# PostgreSQL numbering tables are exercised in test_postgres_numbering.
+KEYS = tuple(key for key in AsqueelDb(source()).model.tables
+             if key not in {'_asql_.counter', '_asql_.counter_block'})
 
 
 @pytest.fixture(scope='module', params=['db_pg', 'db_sqlite'])

@@ -188,8 +188,10 @@ def require_write_capabilities(table):
     from .contracts import UnsupportedFeatureError
     executed = {'sysFields', 'hierarchical', 'counter', 'relidx'}
     enabled = [name for name, option in table.options.items() if option.attributes.get('enabled', True)]
+    if any(table.options[name].tag == 'numbering' for name in enabled) and table.db.adapter.dialect != 'postgres':
+        raise UnsupportedFeatureError('numbering requires PostgreSQL')
     pending = [f'option {name}' for name in enabled
-               if name not in executed and table.options[name].tag not in ('fullText', 'embedding')]
+               if name not in executed and table.options[name].tag not in ('fullText', 'embedding', 'numbering')]
     for name, column in table.columns.items():
         pending.extend(f'{name}.{child.tag}' for child in column.values() if child.tag != 'relation')
         if column.attributes.get('default_from') is not None:

@@ -815,7 +815,7 @@ Declare a preference condition without evaluating it.
 
 ### `numbering`
 
-Declare the parameters of a named numbering rule.
+Number a text field in a PostgreSQL series. The format determines the period.
 
 - Contains: *nothing*
 - Child addressing: no children
@@ -825,6 +825,18 @@ Declare the parameters of a named numbering rule.
 | parameter | type | default | plane | description |
 | --- | --- | --- | --- | --- |
 | field | `str` | *required* | semantic |  |
+| format | `str \| None` | `None` | semantic |  |
+| code | `str \| None` | `None` | semantic |  |
+| code_field | `str \| None` | `None` | semantic |  |
+| date_field | `str \| None` | `None` | semantic |  |
+| order_field | `str \| None` | `None` | semantic |  |
+| starting_value | `int \| None` | `None` | semantic |  |
+| date_tolerant | `bool \| None` | `None` | semantic |  |
+| recycle | `bool \| None` | `None` | semantic |  |
+| assignIfDraft | `bool \| None` | `None` | semantic |  |
+| releaseOnDraft | `bool \| None` | `None` | semantic |  |
+| showOnLoad | `bool \| None` | `None` | semantic |  |
+| method | `str \| None` | `None` | semantic |  |
 | parameters | `dict \| None` | `None` | semantic |  |
 | enabled | `bool` | `True` | semantic |  |
 

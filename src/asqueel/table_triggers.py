@@ -1,7 +1,7 @@
 """Overridable write hooks of a table, as GenroPy TriggersMixin (fa35e5ad).
 
 Reference gnr/sql/gnrsqltable/triggers.py:117-185 and table.py:92-120. The
-base implementations do nothing: an application table overrides them. The
+counter hooks run declared numbering rules. Other base hooks do nothing. The
 write cycle in db_write.py calls them in the GenroPy order.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ from .errors import EXCEPTIONS
 
 
 class TriggersMixin:
-    """Table hooks called by the write cycle; every base hook is a no-op."""
+    """Table hooks called by the write cycle; overridable by application tables."""
 
     def trigger_onInserting(self, record):
         """Before the INSERT; changes to ``record`` reach the SQL."""
@@ -43,9 +43,13 @@ class TriggersMixin:
 
     def trigger_assignCounters(self, record=None, old_record=None):
         """Assign counter values before the INSERT or UPDATE."""
+        from .numbering import assign
+        assign(self, record, old_record)
 
     def trigger_releaseCounters(self, record=None):
         """Release counter values after the DELETE."""
+        from .numbering import deleted
+        deleted(self, record)
 
     def trigger_setTSNow(self, record, fldname, **kwargs):
         """sysFields timestamp: aware UTC for a ``DHZ`` column, naive local otherwise."""

@@ -16,6 +16,7 @@ from copy import deepcopy
 from .application_table import RecordNotFoundError
 from .common import sql_attribute_declared
 from .model_source import require_write_capabilities
+from .numbering import rules
 
 
 class WriteMixin:
@@ -29,13 +30,18 @@ class WriteMixin:
             self.write_compiler._guard_partition(tblobj.model, record, self.environment_snapshot(),
                                                    insert=True, ignore_partition=ignore_partition)
             tblobj._insert_defaults(record)
-            tblobj.checkPkey(record)
+            numbered = rules(tblobj)
+            if tblobj.model.pkey not in numbered:
+                tblobj.checkPkey(record)
             tblobj.protect_validate(record)
             tblobj._doFieldTriggers('onInserting', record)
             prepared = deepcopy(record)
             tblobj.trigger_onInserting(record)
+            if numbered:
+                self._protect_draft(tblobj, record)
             tblobj.trigger_assignCounters(record=record)
-            self._protect_draft(tblobj, record)
+            if not numbered:
+                self._protect_draft(tblobj, record)
             tblobj._finish_behaviors(record, prepared)
             before_sql = deepcopy(record)
             self._write(tblobj, record, self.write_compiler.insert(
@@ -52,7 +58,7 @@ class WriteMixin:
             if tblobj._behavior('hierarchical') is not None and old_record is None:
                 raise tblobj.exception('standard', msg='Updating a hierarchical record requires old_record')
             active_partition = self.write_compiler._partition(tblobj.model, self.environment_snapshot(), ignore_partition)
-            needs_snapshot = active_partition is not None or tblobj._behavior('hierarchical') is not None or any(
+            needs_snapshot = bool(rules(tblobj)) or active_partition is not None or tblobj._behavior('hierarchical') is not None or any(
                 column.attributes.get('readOnly') or column.attributes.get('unmodifiable')
                 or sql_attribute_declared(column.attributes, 'generatedExpression')
                 for column in tblobj.model.columns.values())
@@ -97,7 +103,8 @@ class WriteMixin:
         with self._write_operation(), self._trigger_operation('delete', tblobj, record=record, old_record=deepcopy(record)):
             tblobj._lock_behaviors()
             original = deepcopy(record)
-            if self.write_compiler._partition(tblobj.model, self.environment_snapshot(), ignore_partition) is not None:
+            numbered = rules(tblobj)
+            if numbered or self.write_compiler._partition(tblobj.model, self.environment_snapshot(), ignore_partition) is not None:
                 original = tblobj._reread(tblobj._record_key(record))
                 if original is None:
                     raise RecordNotFoundError(f'{tblobj.fullname}: no record to delete')
@@ -120,7 +127,7 @@ class WriteMixin:
                 raise RecordNotFoundError(f'{tblobj.fullname}: DELETE removed {rowcount} rows instead of 1')
             tblobj._doFieldTriggers('onDeleted', record)
             tblobj.trigger_onDeleted(record)
-            tblobj.trigger_releaseCounters(record)
+            tblobj.trigger_releaseCounters(original if numbered else record)
 
     @staticmethod
     def _protect_draft(tblobj, record):
