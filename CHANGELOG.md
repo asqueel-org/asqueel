@@ -6,6 +6,15 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.8] — 2026-12-18
+
+### Added
+
+- PostgreSQL entity numbering with transactional series, calendar periods,
+  strict manual codes, drafts and optional recycling. Active rules add
+  `_asql_.counter` and `_asql_.counter_block` to the migration plan.
+  See [Moving from Genropy](docs/guide/for-genropy.md) before importing data.
+
 ## [0.10.7] — 2026-12-18
 
 ### Added

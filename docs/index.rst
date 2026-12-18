@@ -76,6 +76,7 @@ Choose your starting point
    :maxdepth: 1
    :caption: Coming from another data layer
 
+   guide/for-genropy
    guide/for-sqlalchemy
    guide/for-django
    guide/for-peewee

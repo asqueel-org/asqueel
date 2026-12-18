@@ -62,6 +62,8 @@ def test_global_registry_matches_all_ordinary_legacy_relations(model):
     actual = {f'{p.label}.{t.label}.{r.label}': dict(r.attr)
               for p in model.relations for t in p.value for r in t.value}
     expected = {k: v for k, v in RELATIONS['relations'].items() if k not in GEP_REPLACEMENTS}
+    assert actual.pop('_asql_.counter.@blocks')['mode'] == 'M'
+    assert actual.pop('_asql_.counter_block.@counter_codekey')['mode'] == 'O'
     assert set(actual) - set(expected) == set(INHERITED_RELATIONS)
     for path, (many, one, mode) in INHERITED_RELATIONS.items():
         joiner = actual.pop(path)
@@ -123,8 +125,8 @@ def test_virtual_relation_keeps_its_own_metadata_and_parentpath(model, table_nam
 
 
 def test_declared_options_and_gep_relations_are_retained(model):
-    assert len(model.tables) == 74
-    assert sum(len(t.columns) for t in model.tables.values()) == 789
+    assert set(model.tables) == set(TABLES) | {'_asql_.counter', '_asql_.counter_block'}
+    assert sum(len(model.table(key).columns) for key in TABLES) == 789
     assert sum(len(t.virtual_columns) for t in model.tables.values()) == 522
     declared = source()
     for path, node in declared.source.query('#p,#n', deep=True):

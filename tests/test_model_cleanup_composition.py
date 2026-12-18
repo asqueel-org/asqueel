@@ -72,6 +72,11 @@ def test_the_examples_keep_their_model(label):
             columns = expected['tables']['invc.customer']['columns']
             for name, mode in [('access_token', 'X'), ('bank_account', 'R'), ('registration_id', 'Q')]:
                 columns[name]['attributes']['encrypted'] = mode
-        assert normalized(objects_dump(db)) == expected
+        actual = normalized(objects_dump(db))
+        if label == 'test_invoice_pg':
+            assert actual['tables'].pop('_asql_.counter')['pkey'] == 'codekey'
+            assert actual['tables'].pop('_asql_.counter_block')['pkey'] == 'id'
+            assert set(actual['relations'].pop('_asql_')['value']) == {'counter', 'counter_block'}
+        assert actual == expected
     finally:
         db.closeConnection()

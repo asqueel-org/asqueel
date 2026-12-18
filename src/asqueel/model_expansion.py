@@ -305,12 +305,15 @@ def _cached_fetch_catalog(database):
 
 
 def expand_options(builder, *, options_first=False):
-    database = SqlModelCatalog(builder).database
+    initial = SqlModelCatalog(builder)
+    database = initial.database
     if database is not None:
         with builder.contribution('@options'):
             _cached_fetch_catalog(database)
             from .fulltext import declare_catalog
             declare_catalog(database)
+            from .numbering import declare_counters, validate_columns
+            numbering = declare_counters(database, initial.tables)
     catalog = SqlModelCatalog(builder)
     for path, node in catalog.nodes:
         if node.node_tag in ('sysrecords', 'release') and node.get_attr('enabled', True):
@@ -322,6 +325,8 @@ def expand_options(builder, *, options_first=False):
         for owner in expansions.values():
             owner.system_columns()
             owner.local()
+            if database is not None:
+                validate_columns(owner, numbering.get(owner.key, ()))
         if database is not None:
             from .fulltext import expand_search
             from .embeddings import expand_embeddings
