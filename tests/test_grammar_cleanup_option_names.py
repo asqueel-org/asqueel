@@ -1,4 +1,4 @@
-"""Grammar cleanup, Phase 1: table options carry the legacy sysFields names; md5, audit, useProtectionTag and attachments are out."""
+"""Grammar cleanup, Phase 1: table options carry the legacy sysFields names; md5, audit and useProtectionTag are out."""
 import pytest
 
 from asqueel import AsqueelDb, SqlDatabaseConfig
@@ -8,7 +8,7 @@ RENAMED = {
     'sys_fields': 'sysFields', 'auto_counter': 'counter', 'relative_index': 'relidx',
     'dynamic_fields': 'df', 'full_update': 'fullUpd', 'system_records': 'sysrecords',
 }
-REMOVED = ['md5', 'audit', 'useProtectionTag', 'attachments',
+REMOVED = ['md5', 'audit', 'useProtectionTag',
            'record_hash', 'protection']
 
 
@@ -32,6 +32,12 @@ def test_the_removed_option_is_outside_the_grammar(name):
     _, item = table()
     with pytest.raises(AttributeError, match=f"'{name}'"):
         getattr(item.options(), name)()
+
+
+def test_attachments_is_a_declared_table_option():
+    config, item = table()
+    assert 'attachments' in config.table_options
+    assert item.options().attachments(download=True).get_attr('download') is True
 
 
 def test_the_legacy_names_are_the_option_keys_of_the_live_table():

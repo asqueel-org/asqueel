@@ -92,6 +92,20 @@ class AsqueelDb(WriteMixin):
         return migration_plan(self, allow_removals=allow_removals, foreignKeys=foreignKeys,
                               force=force, backup=backup)
 
+    def attachmentTrash(self):
+        """Query managed files detached from their last owner, including pending retries."""
+        from .attachments import REGISTRY
+        return self.table(REGISTRY).query(
+            where='$ref_count=0 AND $orphan_since IS NOT NULL AND NOT $is_foreign_document',
+            order_by='$orphan_since,$id')
+
+    def emptyAttachmentTrash(self, remove, *, before, limit=100, target='main'):
+        """Run one application-scheduled cleanup batch in its own transactions."""
+        from .attachments import empty_trash
+        if self.shared is not self:
+            raise ValueError('Run emptyAttachmentTrash on the shared database')
+        return empty_trash(self, remove, before, limit, target)
+
     def migrate(self, *, allow_removals=False, foreignKeys=True, force=False, backup=False):
         """Bring the live database to this model and return the result of the applied plan.
 

@@ -874,3 +874,18 @@ Maintain an embedding for a physical text field using a database profile.
 | field | `str` | *required* | semantic |  |
 | emb_type | `str` | `'text'` | semantic |  |
 | indexed | `bool \| dict` | `False` | semantic | False for exact search, True for HNSW or a dict with method and with_* options. |
+
+### `attachments`
+
+Generate a dedicated attachment table linked to the shared PostgreSQL file registry.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| types | `str \| None` | `None` | semantic | Optional legacy code:label list for the atc_type field. |
+| download | `bool` | `False` | semantic | Include the per-link atc_download flag. |
+| enabled | `bool` | `True` | semantic | Set to False to disable this declaration. |

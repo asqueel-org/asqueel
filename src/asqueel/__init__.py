@@ -33,7 +33,7 @@ from .errors import DeferredCommitError, MigrationError
 from .hosting import AsqueelDbMixin
 from .triggers import TriggerStack, TriggerStackItem
 
-__version__ = "0.10.8"
+__version__ = "0.10.9"
 
 __all__ = [
     "AsqueelDb", "ContextDb", "AsqueelDbMixin", "SqlDatabaseConfig",
