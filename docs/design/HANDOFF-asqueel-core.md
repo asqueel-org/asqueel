@@ -542,7 +542,7 @@ per il nome semplice: l'adeguamento resta da fare.
 
 | Area | Stato verificato nel codice |
 | --- | --- |
-| Dichiarazione modello | Contenitori espliciti `table.columns()`, `virtual_columns()`, `indexes()`; colonne, alias e formule/sottoquery già presenti. |
+| Dichiarazione modello | All’epoca i contenitori erano espliciti. Oggi si usano `table.column()`, `table.aliasColumn()`, `table.formulaColumn()`, `table.subQueryColumn()` e `table.index()`. |
 | Query | `IN/NOT IN` scalare, `DISTINCT`, `GROUP BY/HAVING`, terminale `count()`, alias, formule correlate e policy già implementati. |
 | Compilazione DML | `plan_insert`, `plan_update`, `plan_delete` e relative API compilate; assegnazioni e parametri separati dal testo SQL. |
 | Runtime | Profilo sincrono; connessioni nominate e ambiente isolati per thread; transazioni e callback esplicite. |

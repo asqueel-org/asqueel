@@ -25,6 +25,23 @@ def test_self_contained_offline_model_examples(page):
     exec(compile(python_blocks(page)[0], str(GUIDE / page), 'exec'), {})
 
 
+def test_model_examples_declare_fields_directly_on_tables():
+    root = GUIDE.parents[1]
+    paths = [root / 'README.md', *GUIDE.rglob('*.md'), *GUIDE.rglob('*.py'),
+             *(root / 'examples').rglob('*.py'), *(root / 'examples').rglob('*.md')]
+    container = r'\.(?:virtual_columns|columns|indexes|composites)\(\s*\)'
+    declaration = r'\.(?:column|\w+Column|index)\('
+    chain = re.compile(container + r'\s*' + declaration)
+    assignment = re.compile(r'\b(\w+)\s*=\s*[^\n]*?' + container + r';? *$', re.M)
+    indirect = []
+    for path in paths:
+        text = path.read_text()
+        if chain.search(text) or any(re.search(r'\b' + m[1] + declaration, text[m.end():])
+                                     for m in assignment.finditer(text)):
+            indirect.append(str(path.relative_to(root)))
+    assert not indirect, indirect
+
+
 def test_all_guide_python_fragments_have_valid_syntax():
     for path in GUIDE.glob('*.md'):
         for index, block in enumerate(python_blocks(path.name)):

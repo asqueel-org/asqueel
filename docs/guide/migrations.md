@@ -87,8 +87,8 @@ direction per column), `with_<name>` (a `WITH` storage option) and `unique`.
 `where` it is a partial unique index. Any other key raises.
 
 ```python
-columns.column('code', dtype='T', indexed=dict(where='code IS NOT NULL', sorting='DESC',
-                                               with_fillfactor=70))
+table.column('code', dtype='T', indexed=dict(where='code IS NOT NULL', sorting='DESC',
+                                             with_fillfactor=70))
 ```
 
 The [CLI](cli.md) provides `asqueel db plan NAME` and `asqueel db apply NAME`

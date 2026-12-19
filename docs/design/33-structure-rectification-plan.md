@@ -41,13 +41,12 @@ addr.formulaColumn('label', sql_formula="$street || ' ' || $city")
 `virtual_columns.<nome>` (`:1022-1027`); `index` in `indexes.<nome>` (`:1335`).
 Chi scrive il modello non vede i contenitori.
 
-Asqueel (`elements.py:146-219`):
+La versione esaminata nel piano richiedeva contenitori espliciti
+(`elements.py:146-219`). Oggi le stesse dichiarazioni si scrivono sulla tabella.
 
 ```python
-columns = table.columns()
-columns.column('state', ...)
-virtuals = table.virtual_columns()
-virtuals.formulaColumn('full_address', ...)
+table.column('state', dtype='T')
+table.formulaColumn('full_address', sql_formula="$street || ' ' || $city")
 ```
 
 L'unica motivazione scritta dei contenitori espliciti è evitare collisioni fra
@@ -131,8 +130,7 @@ Uso reale: 477 chiamate `.colgroup(` in 197 file di 24 repository indicizzati
   `column` → `columns`; colonne virtuali → `virtual_columns`; `index` →
   `indexes`; `compositeColumn` → contenitore interno delle composite. Il contenitore viene
   creato alla prima colonna.
-- La forma esplicita `table.columns()` / `table.virtual_columns()` non è più
-  accettata (nessuna grafia alternativa). Il test di contratto
+- Il piano proponeva di rifiutare i contenitori espliciti. Il test di contratto
   `tests/test_wf_phase18_explicit_collections.py:88-141` si inverte.
 - Path, catalog, validatori, modello risolto, migrazioni e configurazione
   restano invariati.
@@ -280,8 +278,8 @@ Decisione del 2026-10-02 (D11).
   `colgroup='<nome>'`; ordine di dichiarazione, nessun numero di posizione;
   colonne nei contenitori di oggi. Dettagli nel passo 4.
 - **D2 — Forma esplicita dei contenitori — DECISA (2026-10-02).** Rifiutata:
-  `tbl.columns()` e `tbl.virtual_columns()` non sono più accettati (nessuna
-  grafia alternativa). È un breaking change per asqueel 0.4.
+  il piano prevedeva di rimuovere la forma esplicita in Asqueel 0.4.
+  Il builder attuale mantiene la compatibilità. Gli esempi usano la forma diretta.
 - **D3 — `compositeColumn` — DECISA (2026-10-02).** Identico al legacy, un solo
   concetto per ogni chiave su più colonne: colonna virtuale con il valore
   serializzato `'["P1", 2024]'`, `static=True` di default (presente in `*`);

@@ -56,9 +56,9 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 
 def chat_archive(db):
     db.connection(name="/srv/data/chat.db", implementation="sqlite")
-    columns = db.packages().package("chat", sqlschema="chat", sqlprefix=False).tables().table("message", pkey="id").columns()
-    columns.column("id", dtype="L")
-    columns.column("text", dtype="T")
+    message = db.packages().package("chat", sqlschema="chat", sqlprefix=False).tables().table("message", pkey="id")
+    message.column("id", dtype="L")
+    message.column("text", dtype="T")
 
 
 class Configuration(Host):

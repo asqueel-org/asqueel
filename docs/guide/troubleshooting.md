@@ -28,7 +28,7 @@ do not interpolate the mapping into SQL yourself.
 |---|---|
 | Unknown or ambiguous table | Use its fully qualified logical name; inspect `db.model.tables`. |
 | Unknown column/relation | Use model names rather than physical names. A forward relation is named by its owning column: `@customer_id.name`. |
-| Duplicate collection or declaration | Reuse the handle returned by `columns()` / `virtual_columns()`; compose before resolving. |
+| Duplicate collection or declaration | Pass the table to each helper and declare fields directly on it. Check for duplicate names before resolving the model. |
 | Invalid relation target | The target must exist in the complete model and have a recognized primary/unique key. `one_one` is not proof of uniqueness. |
 | Layer does not override the expected value | Layers need the same root label and matching declaration paths. Read through `.config(...)`. |
 | Missing config value | `None` means missing in the config read stack; use `default=` for optional reads. |

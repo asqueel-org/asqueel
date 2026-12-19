@@ -47,19 +47,17 @@ SQLITE_DDL = (
 
 def declare_tables(schema_node):
     tables = schema_node.tables()
-    customer = tables.table('customer', pkey='id').columns()
+    customer = tables.table('customer', pkey='id')
     customer.column('id', dtype='L')
     customer.column('name', dtype='T', notnull=True)
     invoice = tables.table('invoice', pkey='id')
-    columns = invoice.columns()
-    columns.column('id', dtype='L')
-    columns.column('customer_id', dtype='L').relation(
+    invoice.column('id', dtype='L')
+    invoice.column('customer_id', dtype='L').relation(
         'sales.customer.id', foreign_key=True, x_name='customer')
-    columns.column('total', dtype='N', size='12,2', notnull=True)
-    columns.column('note', dtype='T')
-    virtuals = invoice.virtual_columns()
-    virtuals.formulaColumn('double_total', dtype='N', sql_formula='$total * 2')
-    virtuals.aliasColumn('client_name', relation_path='@customer.name')
+    invoice.column('total', dtype='N', size='12,2', notnull=True)
+    invoice.column('note', dtype='T')
+    invoice.formulaColumn('double_total', dtype='N', sql_formula='$total * 2')
+    invoice.aliasColumn('client_name', relation_path='@customer.name')
 
 
 def postgres_recipe(dsn, schema):

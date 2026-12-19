@@ -35,19 +35,18 @@ class Accounting(SqlDatabaseConfig):
     def main(self, root):
         tables = root.db('accounting').packages().package('app', sqlschema='app', sqlprefix=False).tables()
         invoice = tables.table('invoice', pkey='id')
-        invoice.columns().column('id', dtype='I')
-        columns = tables.table('line', pkey='id', draftField='draft').columns()
-        columns.column('id', dtype='I')
-        columns.column('invoice_id', dtype='I').relation(
+        invoice.column('id', dtype='I')
+        line = tables.table('line', pkey='id', draftField='draft')
+        line.column('id', dtype='I')
+        line.column('invoice_id', dtype='I').relation(
             'app.invoice.id', foreign_key=True)
-        columns.column('amount', dtype='N')
-        columns.column('draft', dtype='B')
-        virtuals = invoice.virtual_columns()
-        virtuals.formulaColumn('total', dtype='N', select=dict(
+        line.column('amount', dtype='N')
+        line.column('draft', dtype='B')
+        invoice.formulaColumn('total', dtype='N', select=dict(
             table='app.line', columns='SUM($amount)',
             where='$invoice_id=#THIS.id',
         ))
-        virtuals.formulaColumn('has_lines', dtype='B', exists=dict(
+        invoice.formulaColumn('has_lines', dtype='B', exists=dict(
             table='app.line', where='$invoice_id=#THIS.id',
         ))
 
@@ -189,8 +188,8 @@ Use `select_<name>` or `exists_<name>` and `#<name>` in a formula expression.
 and an `exists_<n>` cannot share a name:
 
 ```python
-# virtuals is the invoice's virtual_columns collection.
-virtuals.formulaColumn('total_above_minimum', dtype='N',
+# Add this formula to the invoice table in Accounting.main().
+invoice.formulaColumn('total_above_minimum', dtype='N',
     sql_formula='COALESCE(#amount, 0)',
     select_amount=dict(table='app.line', columns='SUM($amount)',
         where='$invoice_id=#THIS.id AND $amount >= :minimum'))

@@ -27,6 +27,11 @@ class SqlDbAdapter(SqlDbBaseAdapter):
     def exists_literal(self, value: bool) -> str:
         return '(TRUE::boolean)' if value else '(FALSE::boolean)'
 
+    def year_range(self, field, year, column):
+        if column is not None and column.dtype == 'D' and 1 <= year < 9999:
+            return f"{field} >= '{year:04d}-01-01' AND {field} < '{year + 1:04d}-01-01'"
+        return None
+
     def read_compiler(self, model, db):
         from ..postgres_compiler import PostgresQueryCompiler
         return PostgresQueryCompiler(model, self, _db=db)

@@ -13,9 +13,8 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 
 def customer_table(tables):
     table = tables.table('customer', pkey='id')
-    columns = table.columns()
-    columns.column('id', dtype='L')
-    columns.column(
+    table.column('id', dtype='L')
+    table.column(
         'name', dtype='T', notnull=True,
         name_long='Customer name',
     )
@@ -24,17 +23,15 @@ def customer_table(tables):
 
 def invoice_table(tables):
     table = tables.table('invoice', pkey='id')
-    columns = table.columns()
-    columns.column('id', dtype='L')
-    columns.column('customer_id', dtype='L').relation(
+    table.column('id', dtype='L')
+    table.column('customer_id', dtype='L').relation(
         'sales.customer.id', foreign_key=True,
     )
-    columns.column('total', dtype='N', size='12,2', notnull=True)
-    virtuals = table.virtual_columns()
-    virtuals.formulaColumn(
+    table.column('total', dtype='N', size='12,2', notnull=True)
+    table.formulaColumn(
         'double_total', dtype='N', sql_formula='$total * 2',
     )
-    table.indexes().index(name='invoice_total', columns={'total': 'DESC'})
+    table.index(name='invoice_total', columns={'total': 'DESC'})
     return table
 
 
@@ -65,8 +62,10 @@ The functions above can live in separate Python modules. Call each function
 with the same `tables` collection to compose the recipe. Construct the complete
 model before resolving it so relation targets are available. Duplicate names
 are errors; composition does not silently merge conflicting declarations.
-Create a collection such as `columns()` once per parent and retain its handle
-when several helper functions contribute to it.
+Declare fields and indexes directly on the table with `table.column()`,
+`table.aliasColumn()`, `table.formulaColumn()` and `table.index()`.
+The builder places each declaration in the appropriate collection.
+Pass the table to helper functions that add fields to it.
 
 ## Keep logical and physical names separate
 
@@ -118,9 +117,9 @@ Declaring the same virtual column with a different kind replaces its definition,
 as in the legacy model. Attributes not redefined by the new declaration remain:
 
 ```python
-virtuals.aliasColumn('customer_name', '@customer_id.name',
-                     dtype='T', name_long='Customer')
-virtuals.formulaColumn('customer_name', "'from_formula'")
+table.aliasColumn('customer_name', '@customer_id.name',
+                  dtype='T', name_long='Customer')
+table.formulaColumn('customer_name', "'from_formula'")
 ```
 
 `customer_name` is now a formula; `relation_path` is removed, while `dtype='T'`
@@ -141,8 +140,8 @@ replacement is still rejected.
 legacy model's target-and-override behavior:
 
 ```python
-# Add inside invoice_table(), before returning; reuse its virtuals handle.
-virtuals.aliasColumn(
+# Add inside invoice_table() before returning the table.
+table.aliasColumn(
     'customer_name', relation_path='@customer_id.name', name_long='Customer name',
 )
 ```

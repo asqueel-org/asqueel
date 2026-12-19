@@ -110,8 +110,8 @@ Physical columns, virtual columns and indexes are declared directly on the
 table, as in GenroPy. The internal containers (`columns`, `virtual_columns`,
 `indexes`) exist but are not written by the developer.
 
-- There is no explicit form `tbl.columns().column(...)` /
-  `tbl.virtual_columns()...`: the containers stay internal. **Decided.**
+- Use `tbl.column(...)` and `tbl.formulaColumn(...)` directly. The builder
+  manages the containers. **Decided.**
 - A name used by a physical and a virtual column of the same table is an error.
   **Decided.** GenroPy's `_override=True` is used where a package
   modifies another package's table; it comes with package composition.

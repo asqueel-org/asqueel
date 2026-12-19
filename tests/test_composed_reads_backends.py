@@ -25,11 +25,9 @@ NAMED_SET_OPERATIONS = (("union", add), ("unionAll", or_), ("intersect", and_), 
 PRODUCT_COLUMNS = "$product_id,SUM($quantity) AS units,SUM($tot_price) AS revenue"
 PRODUCT_QUERY = dict(table="app.invoice_row", columns=PRODUCT_COLUMNS,
                      where="@invoice_id.who=:var_customer", group_by="$product_id")
-TOP_PRODUCT = ("@(query=(table='app.invoice_row',columns=(" + PRODUCT_COLUMNS + "),"
-               "where=@invoice_id.who=#THIS.id,group_by=$product_id),order_by=$revenue DESC)")
-
 
 TABLES = {
+    "payment": "id integer, who integer, paid_on date, status varchar(12), amount integer",
     "product": "id integer, description text",
     "invoice_row": "id integer, invoice_id integer, product_id integer, quantity integer, tot_price integer",
     "region": "id integer, name text",
@@ -41,6 +39,9 @@ TABLES = {
     "sale": "id integer, org_id integer, office_no integer, amount integer",
 }
 ROWS = {
+    "payment": ("(1,1,'2022-01-01','paid',10),(2,1,'2022-12-31','paid',20),"
+                "(3,1,'2024-02-29','open',NULL),(4,1,'2026-01-01','paid',90),"
+                "(5,2,'2025-01-01','open',40),(6,3,NULL,'paid',50)"),
     "product": "(1,'Pen'),(2,'Book')",
     "invoice_row": "(1,10,1,30,100),(2,10,2,1,55),(3,11,2,3,70),(4,12,2,2,35),(5,12,1,8,35),(6,14,2,5,20)",
     "region": "(1,'West'),(2,'East')",
@@ -112,6 +113,15 @@ def model(dialect, server=None):
     customer.formulaColumn("preferred", "COALESCE($region_id, 1)", dtype="I").relation("app.region.id")
     customer.column("name", dtype="T")
     customer.formulaColumn("score", "CASE WHEN $id>2 THEN $preferred*10 ELSE $id END", dtype="I")
+    payment = pkg.table("payment", pkey="id")
+    payment.column("id", dtype="I")
+    payment.column("who", dtype="I").relation("app.customer.id", relation_name="payments")
+    payment.column("paid_on", dtype="D")
+    payment.column("status", dtype="A")
+    payment.column("amount", dtype="I")
+    payment.formulaColumn("double_amount", "$amount*2", dtype="I")
+    customer.virtualRelation("eligible", relation="@payments", condition="$amount>=:minimum")
+    customer.virtualRelation("latest_pair", relation="@payments", order_by="$id DESC", limit=2)
     customer.virtualRelation("recent", table="app.invoice_row", condition="@invoice_id.who=:var_owner",
                              var_owner="$id", order_by="$id DESC", limit=2)
     customer.virtualRelation("newest", relation="@app_invoice_who", condition="$total>=:floor",
@@ -122,6 +132,14 @@ def model(dialect, server=None):
                              order_by="$revenue DESC", limit=2)
     customer.virtualRelation("top_product", query=PRODUCT_QUERY, var_customer="$id",
                              order_by="$revenue DESC", limit=1)
+    for param in ("low", "high"):
+        customer.virtualRelation(
+            f"top_{param}", order_by="$revenue DESC", limit=1,
+            query=dict(PRODUCT_QUERY, where=f"@invoice_id.who=#THIS.id AND $quantity>:{param}",
+                       having="SUM($tot_price)>=:floor"))
+    customer.virtualRelation("top_supplier", limit=1, order_by="$amount DESC", query=dict(
+        table="app.invoice_row", columns="@invoice_id.vendor AS supplier,SUM($tot_price) AS amount",
+        where="@invoice_id.who=#THIS.id", group_by="@invoice_id.vendor"))
     customer.virtualRelation("products", query=PRODUCT_QUERY, var_customer="$id")
     customer.virtualRelation("qualified_product", query=PRODUCT_QUERY, var_customer="$id",
                              condition="$revenue>:var_threshold", var_threshold="$id * 15",
@@ -149,6 +167,11 @@ def model(dialect, server=None):
     invoice.column("who", dtype="I").relation("app.customer.id")
     invoice.column("vendor", dtype="I").relation("app.supplier.id")
     invoice.column("total", dtype="I")
+    invoice.virtualRelation("item_totals", relation="@items",
+                            query=dict(columns=PRODUCT_COLUMNS, group_by="$product_id"))
+    for i, columns in enumerate(("$product_id,$quantity", "SUM($quantity) AS units")):
+        invoice.virtualRelation(f"bad_group_{i}", relation="@items", limit=1,
+                                query=dict(columns=columns, group_by="$product_id"))
     invoice.virtualRelation("biggest", relation="@app_line_invoice_id", order_by="$qty DESC", limit=1)
     invoice.formulaColumn("matched", "$who", dtype="I").relation(
         "app.customer.id", cnd="$who=@matched.id AND @matched.@region_id.id IS NOT NULL")
@@ -967,12 +990,100 @@ def test_public_relation_names_across_reads(db):
     assert outer.fetch(floor=80, row_factory=tuple)[0] == (1, 150, 100)
 
 
+def test_pivot_years(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@payments.aggr(count() AS n,sum($amount) AS total,"
+                "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))", order_by="$id")
+    assert [c["name"] for c in q.columns] == ["id", "n_2022", "total_2022", "n_2023", "total_2023",
+                                             "n_2024", "total_2024", "n_2025", "total_2025"]
+    assert q.fetch(row_factory=tuple) == [(1, 2, 30, 0, None, 1, None, 0, None),
+                                          (2, 0, None, 0, None, 0, None, 1, 40),
+                                          (3, 0, None, 0, None, 0, None, 0, None),
+                                          (4, 0, None, 0, None, 0, None, 0, None)]
+    sql = q.sqltext
+    assert sql.count(db.adapter.adaptSqlName("payment") + " AS ") == 1
+    if db.adapter.dialect == "postgres":
+        assert sql.count("FILTER (WHERE") == 8 and sql.count("GROUP BY") == 1
+    assert q.query("$id,$n_2024,$total_2022", where="$n_2024>0").fetch(row_factory=tuple) == [(1, 1, 30)]
+
+
+def test_pivot_matches_independent_aggregates(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@payments.aggr(count() AS n,sum($amount) AS total,"
+                "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))", order_by="$id")
+    measures = []
+    for year in range(2022, 2026):
+        for fn in ("COUNT(*)", "SUM(p.amount)"):
+            measures.append(f"(SELECT {fn} FROM payment p WHERE p.who=c.id "
+                            f"AND p.paid_on>='{year}-01-01' AND p.paid_on<'{year+1}-01-01') "
+                            f"AS m{len(measures)}")
+    cur = db.execute("SELECT c.id, " + ", ".join(measures) + " FROM customer c ORDER BY c.id")
+    try:
+        expected = [tuple(row) for row in cur.fetchall()]
+    finally:
+        cur.close()
+    assert len(expected) == 4
+    assert q.fetch(row_factory=tuple) == expected
+
+
+def test_pivot_month_and_day(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@payments.aggr(pivot=(extract(month from $paid_on), [12,1,2]), count() AS n),"
+                "@payments.aggr(sum($amount) AS x,pivot=(EXTRACT(DAY FROM $paid_on),[1,31]))",
+                where="$id=1")
+    assert [c["name"] for c in q.columns] == ["id", "n_12", "n_1", "n_2", "x_1", "x_31"]
+    assert q.fetch(row_factory=tuple) == [(1, 1, 2, 1, 100, 20)]
+    sql = q.sqltext.upper()
+    expected = {"sqlite": "STRFTIME(", "mssql": "DATEPART("}
+    assert expected.get(db.adapter.dialect, "EXTRACT(") in sql
+
+
+def test_pivot_virtual_rebind_and_limit(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@eligible.aggr(count() AS n,sum($double_amount) AS s,"
+                "pivot=($status,['open','paid']))", order_by="$id", limit=2)
+    assert q.fetch(minimum=20, row_factory=tuple) == [(1, 0, None, 2, 220), (2, 1, 80, 0, None)]
+    assert q.fetch(minimum=60, row_factory=tuple) == [(1, 0, None, 1, 180), (2, 0, None, 0, None)]
+    q = t.query("@latest_pair.aggr(count() AS n,sum($amount) AS s,pivot=($status,['paid','open']))",
+                where="$id=1")
+    assert q.fetch(row_factory=tuple) == [(1, 90, 1, None)]
+
+
+def test_pivot_projected_group(db):
+    q = db.table("app.customer").query(
+        "@products.aggr(sum($revenue) AS rev,pivot=($product_id,[2,1,3]))", where="$id=1")
+    assert q.fetch(row_factory=tuple) == [(125, 100, None)]
+
+
+def test_table_measures_share_window(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@regional.aggr(count() AS n,sum($total) AS amount),@regional.count() AS again",
+                order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 150, 2), (2, 1, 70, 1), (3, 1, 20, 1), (4, 0, None, 0)]
+    if db.adapter.dialect == "postgres":
+        assert q.sqltext.count("LEFT JOIN LATERAL") == q.sqltext.count("COUNT(") == 1
+        single = t.query("$id,@regional.sum($total) AS amount", order_by="$id", limit=1)
+        assert "LATERAL" not in single.sqltext
+        assert single.fetch(row_factory=tuple) == [(1, 150)]
+
+
+def test_reject_inline_sources(db):
+    t = db.table("app.customer")
+    for expr in ("@(table='app.invoice',condition=$who=#THIS.id).id",
+                 "@(query=(table='app.invoice',columns=$id,where=$who=#THIS.id)).id",
+                 "@app_invoice_who.@(query=(columns=$id)).id",
+                 "@app_invoice_who.@(table='app.invoice').id"):
+        for opts in (dict(columns=f"{expr} AS bad"), dict(where=f"{expr}>1"), dict(order_by=expr)):
+            with pytest.raises(ValueError, match="requires a relation|Invalid or repeated"):
+                t.query(**opts).compiled
+
+
 def test_direct_selection_names_and_union(db):
     t = db.table("app.customer")
-    inline = "@(table='app.invoice',condition=$who=#THIS.id,order_by=$total DESC).id"
+    inline = "@app_invoice_who.@(order_by=$total DESC).id"
     q = t.query(f"$id,{inline},@app_invoice_who.@max($total,$id ASC).id", order_by="$id")
     assert [c["name"] for c in q.columns] == [
-        "id", "_at_app_invoice_who_total_desc_id", "_at_app_invoice_who_at_max_total_id_asc_id"]
+        "id", "_at_app_invoice_who_at_total_desc_id", "_at_app_invoice_who_at_max_total_id_asc_id"]
     assert q.fetch(row_factory=tuple) == [(1, 10, 10), (2, 12, 12), (3, 14, 14), (4, None, None)]
     cols = "$id,@app_invoice_who.count(),@app_invoice_who.sum($total)"
     left = t.query(cols, where="$id<=2")
@@ -1174,9 +1285,9 @@ def test_limited_collection_groups(db):
 
 def test_query_top_product(db):
     t = db.table("app.customer")
-    q = t.query(f"$id,@top_product.product_id AS product,{TOP_PRODUCT}.units AS units,"
-                f"@top_product.revenue AS revenue,{TOP_PRODUCT}.@product_id.description AS description",
-                where=f"({TOP_PRODUCT}.revenue>=:minimum OR @top_product.product_id IS NULL)",
+    q = t.query("$id,@top_product.product_id AS product,@top_product.units AS units,"
+                "@top_product.revenue AS revenue,@top_product.@product_id.description AS description",
+                where="(@top_product.revenue>=:minimum OR @top_product.product_id IS NULL)",
                 order_by="@top_product.revenue DESC,$id")
     assert q.sqltext.count("GROUP BY") == 1
     assert q.sqltext.count("SUM(") == 2
@@ -1188,9 +1299,11 @@ def test_query_top_product(db):
 
 def test_query_inherited_inline(db):
     t = db.table("app.invoice")
-    top = f"@items.@(query=(columns=({PRODUCT_COLUMNS}),group_by=$product_id),order_by=$revenue DESC)"
+    top = "@item_totals.@(order_by=$revenue DESC)"
     q = t.query(f"$id,{top}.product_id AS product,{top}.units AS units", order_by="$id")
-    assert q.sqltext.count("GROUP BY") == 1
+    # SQLite groups the per-owner winners after computing the product totals.
+    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    assert q.sqltext.count("SUM(") == 2
     assert q.fetch(row_factory=tuple) == [(10, 1, 30), (11, 2, 3), (12, 1, 8), (13, None, None), (14, 2, 5)]
 
 
@@ -1214,12 +1327,8 @@ def test_query_top_product_cte_and_key_navigation(db):
 
 def test_query_choices_bindings_and_having(db):
     t = db.table("app.customer")
-    def pick(param):
-        return (f"@(query=(table='app.invoice_row',columns=({PRODUCT_COLUMNS}),"
-                f"where=@invoice_id.who=#THIS.id AND $quantity>:{param},group_by=$product_id,"
-                "having=SUM($tot_price)>=:floor),order_by=$revenue DESC)")
-    q = t.query(f"$id,{pick('low')}.product_id AS a,{pick('high')}.product_id AS b,"
-                f"{pick('low')}.units AS n", where="$id=1")
+    q = t.query("$id,@top_low.product_id AS a,@top_high.product_id AS b,"
+                "@top_low.units AS n", where="$id=1")
     assert q.sqltext.count("GROUP BY") == 2
     assert q.fetch(low=0, high=1, floor=10, row_factory=tuple) == [(1, 2, 1, 4)]
     assert q.fetch(low=1, high=0, floor=110, row_factory=tuple) == [(1, None, 2, None)]
@@ -1250,15 +1359,15 @@ def test_query_post_group_owner_condition(db):
 
 
 def test_query_inline_condition_on_group(db):
-    pick = TOP_PRODUCT.replace(",order_by=", ",condition=$revenue>#THIS.id*15,order_by=")
+    pick = "@products.@($revenue>#THIS.id*15, order_by=$revenue DESC)"
     q = db.table("app.customer").query(f"$id,{pick}.revenue AS amount", order_by="$id")
     assert q.fetch(row_factory=tuple) == [(1, 125), (2, 35), (3, None), (4, None)]
 
 
 def test_query_choice_requires_valid_group_keys(db):
     t = db.table("app.invoice")
-    for columns in ("$product_id,$quantity", "SUM($quantity) AS units"):
-        pick = f"@items.@(query=(columns=({columns}),group_by=$product_id))"
+    for i in range(2):
+        pick = f"@bad_group_{i}"
         with pytest.raises(ValueError, match="group_by key|group key"):
             t.query(f"{pick}.units AS qty").compiled
 
@@ -1275,9 +1384,7 @@ def test_query_projected_table(db):
 
 def test_query_grouped_relation_path_and_alias(db):
     t = db.table("app.customer")
-    pick = ("@(query=(table='app.invoice_row',columns=(@invoice_id.vendor AS supplier,"
-            "SUM($tot_price) AS amount),where=@invoice_id.who=#THIS.id,"
-            "group_by=@invoice_id.vendor),order_by=$amount DESC)")
+    pick = "@top_supplier"
     q = t.query(f"$id,{pick}.@supplier.name AS item,{pick}.amount AS amount", order_by="$id")
     assert q.sqltext.count("GROUP BY") == 1
     assert q.fetch(row_factory=tuple) == [(1, "Vendor", 155), (2, "Vendor", 70),
@@ -1317,7 +1424,7 @@ def test_one_filtered_chain_and_outer_reads(db):
 def test_one_direct_and_implicit_key(db):
     t = db.table("app.customer")
     q = t.query("$id,@specific.total AS chosen,@app_invoice_who.@().id AS earliest,"
-                "@(table='app.invoice',condition=$who=#THIS.id,order_by=$total DESC).id AS highest",
+                "@app_invoice_who.@(order_by=$total DESC).id AS highest",
                 order_by="$id")
     assert q.fetch(wanted=11, row_factory=tuple) == [
         (1, 50, 10, 10), (2, None, 12, 12), (3, None, 14, 14), (4, None, None, None)]

@@ -27,10 +27,10 @@ class Shop(SqlDatabaseConfig):
     def main(self, root):
         database = root.db("example", implementation="postgres", conninfo=os.environ["ASQUEEL_DSN"])
         tables = database.packages().package("sales", sqlschema=schema_name, sqlprefix=False).tables()
-        columns = tables.table("customer", pkey="id").columns()
-        columns.column("id", dtype="L")
-        columns.column("name", dtype="T", notnull=True,
-                       name_long='Customer name')
+        customer = tables.table("customer", pkey="id")
+        customer.column("id", dtype="L")
+        customer.column("name", dtype="T", notnull=True,
+                        name_long='Customer name')
 
 
 db = AsqueelDb(Shop)

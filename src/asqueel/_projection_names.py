@@ -35,14 +35,6 @@ def choice_name(path, choice):
         if edge:
             name += path_name(edge)
         name += '_at' if spec.operator == '@' else path_name(spec.operator)
-        if spec.query:
-            name += '_query'
-            if spec.query.get('table'):
-                name += '_' + path_name(spec.query['table'])
-            if spec.query.get('group_by'):
-                name += '_' + value_name(spec.query['group_by'])
-        if spec.table:
-            name += '_' + path_name(spec.table)
         if spec.condition and (fields := value_name(spec.condition)):
             name += '_' + fields
         default = {'@max': 'DESC', '@min': 'ASC'}.get(spec.operator)

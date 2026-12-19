@@ -61,9 +61,9 @@ import {openNodeSQLite} from '@asqueel/asqueel-js/adapters/node';
 const model = defineModel(root => {
     const pkg = root.db({name: 'notes'}).packages()
         .package({name: 'app', sqlschema: 'main', sqlprefix: 'app'});
-    const columns = pkg.tables().table({name: 'note', pkey: 'id'}).columns();
-    columns.column({name: 'id', dtype: 'I'});
-    columns.column({name: 'body', dtype: 'T'});
+    const note = pkg.tables().table({name: 'note', pkey: 'id'});
+    note.column({name: 'id', dtype: 'I'});
+    note.column({name: 'body', dtype: 'T'});
 });
 const adapter = openNodeSQLite(':memory:');
 try {

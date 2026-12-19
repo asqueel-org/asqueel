@@ -54,6 +54,16 @@ class _PostgresContext(_TreeContext):
                 self.page_lookups[target_sql] = self.field(table, alias, key)
         return alias
 
+    def share_table_measures(self, curr, path):
+        # Keep a single scalar deferred so PostgreSQL can evaluate it after LIMIT.
+        if not self.share_aggregates:
+            return False
+        measures = (item for item in self._many_columns.values()
+                    if item["curr"] is curr and item["path"] == path
+                    and isinstance(item["expression"], str)
+                    and not item.get("aggregate") and "predicate" not in item)
+        return next(measures, None) is not None and next(measures, None) is not None
+
     def child_expression(
         self,
         plan,

@@ -25,9 +25,8 @@ class Shop(SqlDatabaseConfig):
 
     def customer(self, tables):
         customer = tables.table("customer", pkey="id")
-        columns = customer.columns()
-        columns.column("id", dtype="L")
-        columns.column("name", dtype="T", notnull=True)
+        customer.column("id", dtype="L")
+        customer.column("name", dtype="T", notnull=True)
         # Filtered subsets of the inverse relation "invoices", for aggr().
         customer.virtualRelation("large_invoices", relation="@invoices", condition="$total > 30")
         customer.virtualRelation(
@@ -36,30 +35,28 @@ class Shop(SqlDatabaseConfig):
 
     def invoice(self, tables):
         invoice = tables.table("invoice", pkey="id")
-        columns = invoice.columns()
-        columns.column("id", dtype="L")
-        columns.column("customer_id", dtype="L").relation(
+        invoice.column("id", dtype="L")
+        invoice.column("customer_id", dtype="L").relation(
             "sales.customer.id", foreign_key=True, relation_name="invoices",
         )
-        columns.column("total", dtype="N", size="12,2", notnull=True)
-        columns.column("note", dtype="T")
-        virtuals = invoice.virtual_columns()
-        virtuals.formulaColumn("double_total", dtype="N", sql_formula="$total * 2")
-        virtuals.formulaColumn("line_total", dtype="N", select=dict(
+        invoice.column("total", dtype="N", size="12,2", notnull=True)
+        invoice.column("note", dtype="T")
+        invoice.formulaColumn("double_total", dtype="N", sql_formula="$total * 2")
+        invoice.formulaColumn("line_total", dtype="N", select=dict(
             table="sales.line", columns="SUM($amount)",
             where="$invoice_id=#THIS.id",
         ))
-        virtuals.formulaColumn("has_lines", dtype="B", exists=dict(
+        invoice.formulaColumn("has_lines", dtype="B", exists=dict(
             table="sales.line", where="$invoice_id=#THIS.id",
         ))
 
     def line(self, tables):
-        columns = tables.table("line", pkey="id").columns()
-        columns.column("id", dtype="L")
-        columns.column("invoice_id", dtype="L").relation(
+        line = tables.table("line", pkey="id")
+        line.column("id", dtype="L")
+        line.column("invoice_id", dtype="L").relation(
             "sales.invoice.id", foreign_key=True, relation_name="lines",
         )
-        columns.column("amount", dtype="N", size="12,2")
+        line.column("amount", dtype="N", size="12,2")
 # model-end
 
 
