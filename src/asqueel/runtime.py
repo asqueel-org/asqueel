@@ -29,6 +29,24 @@ class _ConnectionState(TypedDict):
     session: Any
 
 
+def _named_row_maker(index):
+    # SqlCursor builds a dense, unique index once. Keep the driver width
+    # separate because callers can add local columns between fetches.
+    width = len(index)
+
+    def make_row(values) -> NamedList:
+        if len(values) != width:
+            raise ValueError('Row width does not match cursor description')
+        # Toolbox NamedList.__init__ revalidates the index and copies the
+        # input twice. Only use this fast path for driver rows.
+        row = list.__new__(NamedList)
+        list.__init__(row, values)
+        row._index = index
+        return row
+
+    return make_row
+
+
 class SqlCursor:
     """The open cursor returned by ``db.execute``: rows read by name, as the legacy dict cursor.
 
@@ -40,7 +58,8 @@ class SqlCursor:
         self._state = state
         self._connection = state['connection']
         self._cursor = cursor
-        self._index: dict[str, int] = {}
+        self._make_row = None
+        self._names = None
         self._encrypted = {c.name: c.encrypted for c in columns if c.encrypted}
         if cursor.description is None:
             if columns:
@@ -51,7 +70,24 @@ class SqlCursor:
             raise ValueError('Result columns must have unique names; use explicit aliases')
         if columns and [column.name for column in columns] != names:
             raise ValueError('Compiled result columns do not match cursor column names and order')
-        self._index = {name: position for position, name in enumerate(names)}
+        self._names = names
+        self._install = getattr(db.adapter, 'install_row_maker', None)
+
+    def _prepare_rows(self, row_factory=NamedList):
+        """Install the maker once, after validation and before the first read."""
+        names = self._names
+        if names is None:
+            return
+        if row_factory is NamedList:
+            make_row = _named_row_maker({name: i for i, name in enumerate(names)})
+        elif row_factory is tuple:
+            make_row = tuple
+        else:
+            def make_row(values):
+                return dict(zip(names, values, strict=True))
+        if self._install is None or not self._install(self._cursor, make_row):
+            self._make_row = make_row
+        self._names = None
 
     @property
     def description(self):
@@ -75,7 +111,7 @@ class SqlCursor:
         self._cursor.close()
         self._state['cursors'].discard(self)
 
-    def _fetch(self, method, *args):
+    def _fetch(self, method, *args, row_factory=NamedList):
         state = self._state
         # A fetch uses the connection as a statement does: one at a time per session.
         with state['lock']:
@@ -83,6 +119,8 @@ class SqlCursor:
                 raise TransactionStateError('Connection is already executing an operation')
             state['executing'] = True
         try:
+            if self._names is not None:
+                self._prepare_rows(row_factory)
             return method(*args)
         except BaseException as error:
             # Roll back only the transaction this cursor belongs to, not one opened after it.
@@ -93,22 +131,37 @@ class SqlCursor:
         finally:
             state['executing'] = False
 
-    def _row(self, values) -> NamedList:
-        row = NamedList(self._index, values)
+    def _rows(self, values) -> list[NamedList]:
+        make_row = self._make_row
+        rows: list[NamedList] = values if make_row is None else [make_row(row) for row in values]
+        if self._encrypted:
+            for row in rows:
+                self._db.encryptor.decrypt_row(row, self._encrypted)
+        return rows
+
+    def fetchone(self) -> NamedList | None:
+        values = self._fetch(self._cursor.fetchone)
+        if values is None:
+            return None
+        row: NamedList = values if self._make_row is None else self._make_row(values)
         if self._encrypted:
             self._db.encryptor.decrypt_row(row, self._encrypted)
         return row
 
-    def fetchone(self) -> NamedList | None:
-        row = self._fetch(self._cursor.fetchone)
-        return None if row is None else self._row(row)
-
     def fetchmany(self, size: int | None = None) -> list[NamedList]:
-        rows = self._fetch(self._cursor.fetchmany, *(() if size is None else (size,)))
-        return [self._row(row) for row in rows]
+        return self._rows(self._fetch(self._cursor.fetchmany, *(() if size is None else (size,))))
 
     def fetchall(self) -> list[NamedList]:
-        return [self._row(row) for row in self._fetch(self._cursor.fetchall)]
+        return self._rows(self._fetch(self._cursor.fetchall))
+
+    def _fetchall_as(self, row_factory):
+        """One-shot query.fetch cursor, closed by the caller after this read."""
+        if self._encrypted or self._names is None:
+            raise ValueError('Expected a fresh cursor without encrypted columns')
+        rows = self._fetch(self._cursor.fetchall, row_factory=row_factory)
+        if self._make_row is not None:
+            return [self._make_row(row) for row in rows]
+        return rows
 
     def __iter__(self) -> Iterator[NamedList]:
         while (row := self.fetchone()) is not None:

@@ -68,13 +68,17 @@ db.compiler.share_grouped_top = False
 key. It can group by the foreign key for a full read or an aggregate ranking.
 A parent filter or a simple page keeps the lookup correlated. Supported
 inverse filters include ISO date bounds and a comparison with a per-parent
-`SUM / NULLIF(COUNT(*), 0)` threshold. Empty groups preserve zero counts
-and null sums.
+`AVG($field)` or `SUM / NULLIF(COUNT(*), 0)` threshold. A shared AVG must
+read the same unfiltered relation. It still ignores NULL values. Empty
+groups preserve zero counts and null sums.
 
 `share_grouped_top` reuses a group key selected by descending sum and then
 ascending key with `LIMIT 1`. A relation can join on the selected key.
-A dependent sum with the same source, joins and correlation can be projected
-in the same group. Two rankings across joined tables can use separate
+The same group can project dependent aggregates over other fields.
+For example, to find the product with the highest revenue per customer
+and return its quantity, a single lateral lookup can group by product,
+order by `SUM($tot_price) DESC, $product_id` and also compute `SUM($quantity)`.
+Two rankings across joined tables can use separate
 `DISTINCT ON` queries for a full read. These options do not add a new
 relation syntax.
 
@@ -85,13 +89,33 @@ Local scalar constants declared in subquery `sqlparams` can match by type
 and value even when their generated names differ. Public and environment
 parameters match by name. Two inputs `:a` and `:b` remain independent
 when their defaults coincide, so a later `fetch(b=500)` is safe.
-A dependent sum can share the ranking calculation when it uses the same
-measure and restrictions. For a different measure, the compiler reuses the
-winning key and evaluates the sum only for that group.
+A dependent aggregate must use the same source, joins, parent key and
+restrictions, followed by equality between the group key and the chosen key.
+The compiler recognizes `COUNT(*)`, `COUNT($field)`, `MIN`, `MAX`, `AVG`
+and `SUM` of supported physical columns. If no group exists or the selected
+key is NULL, equality matches no rows. Counts return zero and the other
+aggregates return NULL. A different sum or average over an unconstrained
+numeric column stays separate to avoid overflow on losing groups. Additional
+expressions such as `SUM($quantity * $price)` also stay separate.
 
-Either option enables the per-SELECT registry for repeated scalar expressions
-and [existence tests](queries.md#reuse-an-existence-test-on-postgresql).
-Turning both off retains the earlier sharing of basic correlated aggregates.
+On PostgreSQL either option enables reuse of repeated scalar expressions
+and [existence tests](queries.md#reuse-an-existence-test). Turning both off
+retains the earlier sharing of basic correlated aggregates. The registry
+is local to one SELECT on every adapter. It compares resolved SQL and
+binding identities before reusing a test. The adapter supplies the SQL
+for boolean values in a result column or sort key.
+
+For a projected test used in a disjunction, the registry can build an
+inner SELECT with the flag and the parent fields needed outside. It moves
+only independent, mandatory conditions inside. It keeps negated groups
+and disjunctions intact. MySQL and DuckDB accept the plain derived table.
+PostgreSQL adds `OFFSET 0` and SQLite adds `LIMIT -1 OFFSET 0` to prevent
+flattening the two levels. SQL Server uses `CROSS APPLY`.
+
+The derived strategy requires a simple projection without joins, grouping,
+locking or `DISTINCT`. The registry skips it for unrecognized predicates
+and nested sources. With a limit or offset it also requires the first
+sort key to be a shared flag. The outer query retains the original page.
 
 Use matching database types and equality semantics on both sides of each
 relation. Grouping a case-insensitive child key can merge values that compare
@@ -130,6 +154,13 @@ The agreed references are `$column` and `@relation.column`. Logical quoted-field
 syntax and advanced wildcards are not supported. `*` expands physical columns,
 followed by declared static virtual columns. It omits X fields unless
 `bagFields=True` or `for_update=True`. An explicit projection stays explicit.
+
+When a complete sort expression matches a computed column in the same SELECT,
+the compiler can order by its position. For example, `columns="$id,$qty*$price AS total"`
+with `order_by="$qty*$price DESC"` can produce `ORDER BY 2 DESC`. The match uses
+resolved fields and parameter identities. Two different input parameters stay
+independent even when their initial values agree. Unknown functions and raw
+subqueries keep their original sort expressions.
 
 Relations toward one use the legacy join resolution and aliases. A to-many
 relation operation is written `@relation.operation(...)`. Dispatch looks for

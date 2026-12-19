@@ -91,7 +91,7 @@ def parent_page(ctx, plan):
         ):
             return None
 
-    token = r"\x00(?:measure|sum|top)\d+\x00"
+    token = r"\x00(?:measure|winner|top)\d+\x00"
     projection = rf'[ (]*(?:"\w+"\."\w+"|{token})[ )]* AS (?:"\w+"|\w+)'
     if not all(re.fullmatch(projection, item.strip()) for item in plan.columns.split(",")):
         return None

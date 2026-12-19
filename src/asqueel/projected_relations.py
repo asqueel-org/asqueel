@@ -52,6 +52,10 @@ class ProjectedRelation:
                 return None
         return replace(self, tokens=tuple(parts))
 
+    @property
+    def local_slots(self):
+        return {min(token.slots) for token in self.tokens if isinstance(token, _Local)}
+
     def sql(self, fields, outer_alias, target_alias, quote):
         parts = []
         for token in self.tokens:

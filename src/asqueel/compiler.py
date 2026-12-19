@@ -8,7 +8,8 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from types import MappingProxyType
+from itertools import count
+from types import MappingProxyType, SimpleNamespace
 import re
 from typing import Any
 
@@ -19,8 +20,12 @@ from .contracts import ResultColumn, RowPolicies, UnsupportedFeatureError
 from .fulltext_query import TextSearch
 from .object_tree import DbModel
 from .common import split_names
+from ._projection_names import REQUIRES_ALIAS, choice_name, measure_name, path_name
+from ._row_choice import Selection, ordering, selection
 from ._sql_bindings import SqlBindings
 from ._sql_parameters import parameter_matches
+from ._sql_predicates import is_predicate
+from ._subquery_registry import SubqueryRegistry, reusable_exists, reuse_projected_order
 from ._many_aggregates import SCALAR_AGGREGATES, aggregate_columns, scalar_aggregate
 from .sql_compiled_query import SqlCompiledQuery
 
@@ -114,7 +119,8 @@ def _parse_row_policies(attributes: Mapping[str, Any]) -> RowPolicies:
         if attributes.get(key)})
 
 
-_MANY_CALL = re.compile(r'(@\w+(?:\.@?\w+)*)\.(\w+)\s*\(')
+_ROW_CHOICES = {'@min', '@max', '@'}
+_MANY_CALL = re.compile(r'(@\w+(?:\.@?\w+)*)\.(@min|@max|@|\w+)\s*\(|(?P<direct>@)\s*\(')
 _CALL_BOUNDARIES = re.compile(r"'[^']*'|\"[^\"]*\"|[()]")
 _THIS = re.compile(r'#THIS\.([\w\.@]+)')
 _IN_RANGE = re.compile(r"#IN_RANGE\s*\(\s*((?:\$|@|\:)?[\w\.\@]+)\s*,\s*((?:\$|@|\:)?[\w\.\@]+)\s*,\s*((?:\$|@|\:)?[\w\.\@]+)\s*\)\s*", re.MULTILINE)
@@ -122,7 +128,6 @@ _PERIOD = re.compile(r"#PERIOD\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*,\s*:?(\w+)\)")
 _BAG = re.compile(r"#BAG\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*\)(\s*AS\s*(\w*))?")
 _BAGCOLS = re.compile(r"#BAGCOLS\s*\(\s*((?:\$|@)?[\w\.\@]+)\s*\)(\s*AS\s*(\w*))?")
 _ENV = re.compile(r"#ENV\(([^,)]+)(,[^),]+)?\)")
-_COLREL = re.compile(r'([@$]\w+(?:\.\w+)*)')
 _TEMPLATE = re.compile(r'#TEMPLATE\s*\(')
 _TEMPLATE_LITERAL = re.compile(r"\s*'((?:[^']|'')*)'\s*", re.S)
 _TEMPLATE_ARGUMENT = re.compile(r'(.+)\s+as\s+(\w+)\s*', re.I | re.S)
@@ -225,13 +230,17 @@ class ManySource:
 
 @dataclass
 class RowChoice:
-    steps: list[tuple[str | None, str, str]]
+    steps: list[tuple[str | None, Selection]]
     field: str
+    aggregate: str | None = None
     column: Any = None
+    origin: Any = None
 
 
 class _TreeContext:
-    supports_row_choices = False
+    registry_class = SubqueryRegistry
+    share_exists = True
+    as_source = False
     model_source = True
     projection_paths = None
 
@@ -248,16 +257,25 @@ class _TreeContext:
         self.consumed_inputs = self.bindings.consumed
         self.environment_keys = parent.environment_keys if parent else set()
         self.parent = parent
+        self.subquery_ids = parent.subquery_ids if parent else count()
+        self.scalars = self.registry_class()
         self.alias_prefix = alias_prefix
         self.basealias = alias_prefix + '0'
         self.active_formulas = parent.active_formulas if parent else set()
         self.formula_definitions = parent.formula_definitions if parent else {}
         self.formula_bindings = {}
         self.period_parameters = {}
-        self.references = FieldReferences()
         self._many_columns = {}
+        self.references = FieldReferences(table.columns, table.virtual_columns, self._many_columns)
+        self._many_names = {}
+        self.row_choices = {}
+        self.row_fields = {}
+        self.collection_registry = {}
         self.aliases = {self.sql_fullname(table): self.basealias}
         self.cpl: SqlCompiledQuery = SqlCompiledQuery(self.sql_fullname(table), maintable_as=self.basealias, dialect=adapter.dialect)
+        self._join_sink = self.cpl.joins
+        self._nested_edges = {}
+        self._pending_edges = set()
         self.cpl.relationDict = self.references.paths
 
     def sql_fullname(self, table):
@@ -276,10 +294,11 @@ class _TreeContext:
 
     def field(self, table, alias, name):
         column = self.physical_column(table, name)
+        self._remember_field(table, alias, name)
         quote = self.adapter.adaptSqlName
         return '%s.%s' % (quote(alias), quote(column.sqlname))
 
-    def get_field_alias(self, path, curr=None, basealias=None, parent=None):
+    def get_field_alias(self, path, curr=None, basealias=None):
         """getFieldAlias: traverse relations, then physical field or alias recursion."""
         if curr is None and path in self._many_columns:
             return self._compile_many_column(self.basealias, self.bindings, **self._many_columns[path])
@@ -288,7 +307,7 @@ class _TreeContext:
         *pathlist, name = path.removeprefix('$').split('.')
         if pathlist:
             basealias, curr = self._find_relation_alias(
-                list(pathlist), curr, basealias, [], parent)
+                pathlist, curr, basealias)
         table = self.model.table(curr.tbl_name, pkg=curr.pkg_name)
         column = table.virtual_columns.get(name) or table.composites.get(name)
         if column is None:
@@ -300,7 +319,7 @@ class _TreeContext:
         try:
             if column.attributes.get('relation_path'):
                 return self.get_field_alias(column.attributes['relation_path'], curr,
-                                            basealias, '.'.join(pathlist))
+                                            basealias)
             return self.formula(table, column, curr, basealias)
         finally:
             self.active_formulas.remove(key)
@@ -328,7 +347,7 @@ class _TreeContext:
                     aggregates = aggregate_columns(split_sql(aggr), column.fullname)
                     if len(aggregates) != 1:
                         raise ValueError(f'{column.fullname}: subQueryColumn aggr takes one aggregate')
-                    (columns, _, attrs['mode']), = aggregates
+                    (columns, _, attrs['mode'], _), = aggregates
                     query = dict(query, columns=columns)
                 definition = (None, query, None, {})
             elif column.tag == 'compositeColumn':
@@ -430,7 +449,7 @@ class _TreeContext:
         return f'{field} AS {alias}' if alias else field
 
     def subquery(self, definition, owner, alias, bindings, *, exists=False,
-                 aggregate=None, row_alias=None, many_source=None, authored=False, plan_only=False):
+                 aggregate=None, row_alias=None, many_source=None, authored=False, plan_only=False, projected_source=False):
         """getFieldAlias select_* branch: correlated child, same SELECT compiler."""
         from_method = isinstance(definition, str)
         if from_method:
@@ -484,7 +503,11 @@ class _TreeContext:
         options.setdefault('exclude_draft', False)
         options.setdefault('exclude_logical_deleted', False)
         options.setdefault('ignore_partition', True)
+        if projected_source:
+            child.projection_paths = {}
         plan = child.select_plan(columns, where=where, **options)
+        if projected_source:
+            return plan, child
         if plan_only:
             return plan
         if aggregate not in ('json', 'xml', 'to_json', 'to_xml', 'join') and not exists:
@@ -504,7 +527,12 @@ class _TreeContext:
                          aggregate, exists, row_alias, cast, *, many_source=None, grouping=None, ordering=None):
         sql = plan.get_sqltext(self.adapter)
         if exists:
-            return f'EXISTS  ( {sql} ) '
+            expr = f'EXISTS  ( {sql} ) '
+            reusable = bool(self.share_exists and correlation and alias == self.basealias
+                            and columns == '1' and reusable_exists(child, plan))
+            if reusable or self.adapter.requires_exists_value:
+                return self.scalars.register(self, expr, exists=True, reusable=reusable)
+            return expr
         if aggregate == 'join':
             return self.adapter.join_sql_subquery(sql, child.basealias + '_rows')
         if aggregate == 'to_json':
@@ -518,17 +546,16 @@ class _TreeContext:
                                                        [c.name for c in plan.result_columns])
         return f' CAST( ( {sql} ) AS {cast}) ' if cast else f' ( {sql} ) '
 
-    def _find_relation_alias(self, pathlist, curr, basealias, newpath, parent=None):
-        name = pathlist.pop(0)
-        node = curr.get_node(name)
-        if node is None:
-            raise ValueError(f'Relation {name} not found')
-        alias, newpath = self._get_relation_alias(node, newpath, basealias, parent)
-        curr = curr[name]
-        if pathlist:
-            return self._find_relation_alias(pathlist, curr, alias, newpath,
-                                             f'{parent}.{name}' if parent else name)
-        return alias, curr
+    def _find_relation_alias(self, pathlist, curr, basealias):
+        path = ()
+        for name in pathlist:
+            node = curr.get_node(name)
+            if node is None:
+                raise ValueError(f'Relation {name} not found')
+            path += (node.attr['joiner']['many_relation'],)
+            basealias = self._get_relation_alias(node, basealias, path)
+            curr = curr[name]
+        return basealias, curr
 
     @staticmethod
     def _is_many(joiner):
@@ -553,6 +580,7 @@ class _TreeContext:
         return self.adapter.adaptSqlName(column.sqlname)
 
     def _join_source_column(self, table, name, alias):
+        self._remember_field(table, alias, name)
         return self._sql_column(table, name)
 
     def _allocate_alias(self, key):
@@ -560,17 +588,25 @@ class _TreeContext:
         self.aliases[key] = alias
         return alias
 
-    def _get_relation_alias(self, node, path, basealias, parent=None):
-        """_getRelationAlias, retaining allocation order and physical path keys."""
+    def _get_relation_alias(self, node, basealias, path):
+        """Keep the legacy traversal key separate from the owner of the ON."""
         joiner = node.attr['joiner']
         if self._is_many(joiner):
             raise UnsupportedFeatureError(
                 f'{node.label}: a path through the many relation {node.label} is not available in this release')
-        newpath = path + [joiner['many_relation'].split('.', 1)[-1]]
-        key = tuple(newpath + [basealias])
+        edge = (joiner['mode'], joiner['many_relation'])
+        if edge in self._pending_edges:
+            raise UnsupportedFeatureError(f'Cyclic JOIN condition at {node.label}')
+        # A dependency already bound inside a joined table is visible to
+        # subsequent projections too, even via the full path from the root.
+        if (basealias, edge) in self._nested_edges:
+            return self._nested_edges[basealias, edge]
+        key = ('relation', basealias, joiner['mode'], path)
         if key in self.aliases:
-            return self.aliases[key], newpath
+            return self.aliases[key]
         alias = self._allocate_alias(key)
+        if self._join_sink is not self.cpl.joins:
+            self._nested_edges[basealias, edge] = alias
         target, origin = ((joiner['one_relation'], joiner['many_relation'])
                           if joiner['mode'] == 'O' else
                           (joiner['many_relation'], joiner['one_relation']))
@@ -597,41 +633,128 @@ class _TreeContext:
         adapted_alias, adapted_base = quote(alias), quote(basealias)
         # Native joiners include absent keys with None. Never mutate the shared joiner.
         condition = model_join_condition(joiner)
-        if condition:
-            pass
+        children = []
+        if condition or not pairs:
+            computed = None if condition else from_table.virtual_columns.get(from_column)
+            if not condition:
+                condition = f'(${from_column})={adapted_alias}.{target_sqlcolumn}'
+            self._pending_edges.add(edge)
+            try:
+                condition = self._resolve_join_condition(condition, from_table, basealias,
+                                                         node.label, target_table, alias, children)
+            finally:
+                self._pending_edges.remove(edge)
+            if (basealias != self.basealias and from_table.pkeys
+                    and not self._requires_owner(from_table, basealias, condition, computed)):
+                pk = self.field(from_table, basealias, from_table.pkeys[0])
+                condition = f'{pk} IS NOT NULL AND ({condition})'
+            condition = self.adapter.join_predicate(condition)
         elif joiner.get('case_insensitive') == 'Y':
-            condition = f'lower({adapted_alias}.{target_sqlcolumn}) = lower({adapted_base}.{from_sqlcolumn})'
-        elif pairs:
+            condition = ' AND '.join(
+                f'lower({adapted_alias}.{right}) = lower({adapted_base}.{left})'
+                for left, right in pairs)
+        else:
             condition = ' AND '.join(f'({adapted_base}.{left})={adapted_alias}.{right}'
                                      for left, right in pairs)
-        else:
-            condition = f'(${from_column})={adapted_alias}.{target_sqlcolumn}'
+        source = f'{self.sql_fullname(target_table)} AS {adapted_alias}'
+        if children:
+            source = '(' + ' '.join([source, *children]) + ')'
+        self._join_sink.append(f'LEFT JOIN {source} ON ({condition})')
+        return alias
+
+    def _resolve_join_condition(self, condition, owner, alias, edge, target, target_alias, children):
+        """Resolve local fields and relation paths before leaving the owner scope."""
         self.bindings.check_sql(condition)
         self._check_macros(condition)
-        if parent:
-            condition = _COLREL.sub(lambda m: parent + '.' + m[0].replace('$', ''), condition)
-        condition = self.expand_many_operations(condition)
-        condition = self.bindings.substitute(condition)
-        joinrefs = FieldReferences()
-        condition = joinrefs.discover(condition)
-        for field in joinrefs.paths.values():
-            self.get_field_alias(field)
-        self.references.paths.update(joinrefs.paths)
-        self.cpl.joins.append(
-            f'LEFT JOIN {self.sql_fullname(target_table)} AS {adapted_alias} ON ({condition})')
-        return alias, newpath
+        curr = owner.relations
+        condition = self.expand_many_operations(condition, curr=curr)
+        refs = FieldReferences()
+        condition = refs.discover(self.bindings.substitute(condition))
+
+        def resolve(path):
+            many = self._many_columns.get(path)
+            route = many['path'] if many else path
+            if route.startswith(edge + '.'):
+                # Joins reached from the target belong to the right operand.
+                # Those reached from the owner must precede the current JOIN.
+                previous = self._join_sink
+                self._join_sink = children
+                try:
+                    tail = route[len(edge) + 1:]
+                    if many:
+                        options = dict(many, curr=target.relations, path=tail)
+                        return self._compile_many_column(target_alias, self.bindings, **options)
+                    return self.get_field_alias(tail, target.relations, target_alias)
+                finally:
+                    self._join_sink = previous
+            if many:
+                return self._compile_many_column(alias, self.bindings, **many)
+            return self.get_field_alias(path, curr, alias)
+
+        refs.resolve(resolve)
+        condition = refs.substitute(condition)
+        return condition
+
+    def _requires_owner(self, owner, alias, condition, computed):
+        """Recognize strict comparisons that already reject a missing owner."""
+        if computed is not None:
+            # A scalar field lookup correlated by equality returns NULL when
+            # no child matches. COUNT or COALESCE can still return a value.
+            select = computed.attributes.get('select')
+            if not isinstance(select, Mapping) or not re.fullmatch(r'\$\w+', str(select.get('columns'))):
+                return False
+            key = re.fullmatch(r'\$\w+\s*=\s*#THIS\.(\w+)', select['where'])
+            return bool(key and key[1] in owner.columns)
+        base = re.escape(self.adapter.adaptSqlName(alias))
+        comparison = rf'{base}\."\w+"\s*[=<>]+\s*(?:"\w+"\."\w+"|:\w+|\d+)'
+        return bool(re.fullmatch(rf'{comparison}(?:\s+AND\s+{comparison})*', condition, re.I))
 
     def _dispatch_many_operation(self, relation, operation, arguments, **context):
         """Resolve scalar calls in the child scope, then dispatch other operations by name."""
         if operation in SCALAR_AGGREGATES:
+            expression = scalar_aggregate(operation, arguments)
+            default = (measure_name(context['path'], arguments[0] if arguments else '', operation)
+                       if context['projection'] else None)
             return self._defer_many(relation, context['curr'], context['path'],
-                                    expression=scalar_aggregate(operation, arguments))
+                                    expression=expression, default=default)
         handler = getattr(self, f'many_{operation}', None)
         if handler is None:
             label = getattr(relation, 'label', None) or relation.name
             raise UnsupportedFeatureError(
                 f'{label}.{operation}(...): many_{operation} is not available in this release')
         return handler(relation, arguments, **context)
+
+    def _many_path(self, origin, path):
+        return origin, path.split('.')
+
+    def _named_choice(self, curr, name):
+        node = self._virtual_relation(curr, name)
+        if node is not None and (node.attributes.get('limit') == 1 or node.attributes.get('one_one')):
+            return node
+        return None
+
+    def _named_choices(self, expression, origin):
+        """Expand only the current scope. Child arguments resolve in their own SELECT."""
+        if '@' not in expression:
+            return expression
+        first = _MANY_CALL.search(expression)
+        stop = first.end() if first else len(expression)
+        for match in re.finditer(r'(?<![.\w])(?:@\w+\.)+', expression[:stop]):
+            curr = origin
+            end = match.start()
+            for name in match[0][:-1].split('.'):
+                end += len(name) + 1
+                if self._named_choice(curr, name) is not None:
+                    if not expression.startswith('@(', end):
+                        return expression[:end] + '@().' + expression[end:]
+                    break
+                if end == match.end():
+                    break
+                edge = curr.get_node(name)
+                if edge is None or self._is_many(edge.attr['joiner']):
+                    break
+                curr = curr[name]
+        return expression
 
     def expand_many_operations(self, expression, *, curr=None, projection=False):
         """Recognize relation.operation(arguments) before legacy field discovery.
@@ -643,9 +766,26 @@ class _TreeContext:
         if not expression:
             return expression
         origin = self.table.relations if curr is None else curr
+        expression = self._named_choices(expression, origin)
         for match in _MANY_CALL.finditer(expression):
-            curr = origin
-            segments = match[1].split('.')
+            if match['direct']:
+                arguments, end = self._many_arguments(expression, match.end(), '@')
+                choice, end = self._row_path(expression, '@', arguments, end)
+                spec = choice.steps[0][1]
+                if spec.query is not None:
+                    attrs = dict(name='@', query=spec.query, condition=spec.condition, limit=1)
+                else:
+                    if not spec.table or not spec.condition:
+                        raise ValueError('Standalone @() requires table and condition')
+                    attrs = dict(name='@', table=spec.table, condition=spec.condition)
+                direct = SimpleNamespace(tag='virtualRelation', attributes=attrs)
+                default = choice_name('', choice) if projection else None
+                choice.steps[0] = (None, Selection('', spec.order))
+                token = self._defer_many(direct, origin, '@', expression=choice, default=default)
+                return expression[:match.start()] + token + self.expand_many_operations(
+                    expression[end:], curr=origin, projection=projection)
+
+            curr, segments = self._many_path(origin, match[1])
             node = None
             for index, name in enumerate(segments):
                 node = curr.get_node(name)
@@ -662,17 +802,21 @@ class _TreeContext:
                 if index != len(segments) - 1:
                     curr = curr[name]
             else:
-                if not many and (match[2] in SCALAR_AGGREGATES or match[2] in ('exists', 'first', 'last')):
-                    raise UnsupportedFeatureError(f'{match[1]}: {match[2]} requires a relation towards many')
+                operation = match[2]
+                if not many and (operation in SCALAR_AGGREGATES or operation == 'exists'
+                                 or operation in _ROW_CHOICES):
+                    raise UnsupportedFeatureError(f'{match[1]}: {operation} requires a relation towards many')
                 if many:
-                    operation = match[2]
                     arguments, end = self._many_arguments(expression, match.end(), match[1])
                     order_by = None
-                    if operation in ('first', 'last'):
-                        if not self.supports_row_choices:
-                            raise UnsupportedFeatureError(f'{operation} requires PostgreSQL')
+                    if operation in _ROW_CHOICES:
                         choice, end = self._row_path(expression, operation, arguments, end)
-                        expanded = self._defer_many(node, origin, match[1], expression=choice)
+                        if any(step.table for _, step in choice.steps):
+                            raise ValueError('table is only valid on a standalone @()')
+                        if self._named_choice(curr, segments[-1]) is not None and not arguments:
+                            choice.steps[0] = (None, Selection('', (), operator=''))
+                        default = choice_name(match[1], choice) if projection else None
+                        expanded = self._defer_many(node, origin, match[1], expression=choice, default=default)
                         return (expression[:match.start()] + expanded
                                 + self.expand_many_operations(expression[end:], curr=origin,
                                                               projection=projection))
@@ -701,18 +845,21 @@ class _TreeContext:
         return expression
 
     def _row_path(self, text, operation, args, end):
-        """Read one ordering field per inverse edge and a final result field."""
+        """Resolve the lexicographic sort and keep each inverse edge in its own scope."""
         steps = []
         relation = None
         while True:
-            if len(args) != 1 or not re.fullmatch(r'\$\w+', args[0].strip()):
-                raise ValueError(f'{operation} requires exactly one $field without ASC or DESC')
-            steps.append((relation, operation, args[0].strip()[1:]))
-            more = re.match(r'\.(@\w+)\.(first|last)\s*\(', text[end:])
+            spec = selection(operation, args)
+            steps.append((relation, spec))
+            more = _MANY_CALL.match(text, end + 1) if text.startswith('.', end) else None
             if not more:
                 break
-            relation, operation = more.groups()
-            args, end = self._many_arguments(text, end + more.end(), relation)
+            relation, operation = more[1], more[2]
+            args, end = self._many_arguments(text, more.end(), relation)
+            if operation in SCALAR_AGGREGATES:
+                return RowChoice(steps, relation, scalar_aggregate(operation, args)), end
+            if operation not in _ROW_CHOICES:
+                raise UnsupportedFeatureError(f'Unsupported operation after a row choice: {operation}')
         field = re.match(r'\.((?:@\w+\.)*\w+)\b(?![.(])', text[end:])
         if not field:
             raise ValueError(f'{operation} requires a result field after the call')
@@ -736,12 +883,125 @@ class _TreeContext:
                 return args, boundary.end()
         raise ValueError(f'{path}: missing closing parenthesis')
 
-    def _defer_many(self, relation, curr, path, **options):
+    def _choice_edge(self, curr, path):
+        *prefix, edge = path.split(".")
+        for name in prefix:
+            node = curr.get_node(name)
+            if node is None or self._is_many(node.attr["joiner"]):
+                raise UnsupportedFeatureError(f"Expected a to-one relation before {edge}: {name}")
+            curr = curr[name]
+        relation = curr.get_node(edge)
+        if relation is None:
+            relation = self._virtual_relation(curr, edge)
+        if relation is None:
+            raise ValueError(f"Unknown relation {edge}")
+        return relation
+
+    def _chosen_field(self, alias, bindings, relation, curr, path, choice, present=None):
+        """Share a single optional row per owner, correlation, filter and ordering."""
+        for index, (edge, spec) in enumerate(choice.steps):
+            if edge:
+                path = edge
+                relation = self._choice_edge(curr, edge)
+            attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
+            projected = attrs.get('query') is not None
+            if projected and (index + 1 != len(choice.steps) or choice.aggregate is not None):
+                raise UnsupportedFeatureError('Navigate query results through a projected key')
+            if (attrs.get('limit') or 0) > 1 or (projected and attrs.get('limit') != 1 and not attrs.get('one_one')):
+                from ._limited_relation import collection, select_member
+                if spec.query is not None:
+                    raise UnsupportedFeatureError('Inline query over a collection query')
+                group = collection(self, alias, bindings, relation, curr, path)
+                terminal = index + 1 == len(choice.steps) and choice.aggregate is None
+                member = select_member(self, group, spec, present, choice, terminal)
+                if isinstance(member, str):
+                    return member
+                alias, target, pk = member
+                curr = target.relations
+                present = self.field(target, alias, pk)
+                continue
+            if spec.query is not None or projected:
+                from ._relation_query import select_query_field
+                if index + 1 != len(choice.steps) or choice.aggregate is not None:
+                    raise UnsupportedFeatureError('Navigate query results through a projected key')
+                return select_query_field(self, alias, bindings, relation, curr, path, choice, spec, present)
+            owner, base, target, where, _ = self._many_source(
+                relation, curr, alias, path, '@', spec.condition
+            )
+            if not target.pkey:
+                raise ValueError(f"Row selection requires a primary key on {target.fullname}")
+            keys = target.physical_columns(target.pkey)
+            terms = spec.order
+            if not terms and attrs.get('order_by'):
+                terms = ordering(split_sql(attrs['order_by']))
+            direction = terms[0][1] if terms else 'ASC'
+            complete = dict(terms)
+            for name in keys:
+                complete.setdefault('$' + name, direction)
+            if present is not None:
+                where = (f"({where}) AND " if where else "") + f"{present} IS NOT NULL"
+            key = ("choice", base, target.fullname, where, tuple(complete.items()),
+                   tuple(bindings.names.items()))
+            if key not in self.row_choices:
+                order = ", ".join(self.adapter.choice_order(expr, direction)
+                                  for expr, direction in complete.items())
+                plan = self.subquery(
+                    dict(table=target.fullname, columns="1", where=where, order_by=order, limit=1),
+                    owner, base, bindings, plan_only=True,
+                )
+                selected = self._allocate_alias(key)
+                quote = self.adapter.adaptSqlName
+                plan.columns = f"\x00fields{selected}\x00"
+                self.row_fields[selected] = (plan.columns, quote(plan.maintable_as), {})
+                self._join_sink.append(
+                    self.adapter.choice_join(plan, quote(selected), [self._sql_column(target, k) for k in keys],
+                                             physical_table=self.sql_fullname(target))
+                )
+                self.row_choices[key] = selected, target, keys[0]
+            alias, target, pk = self.row_choices[key]
+            curr = target.relations
+            present = self.field(target, alias, pk)
+        name = choice.field
+        head, dot, tail = name.partition('.')
+        if dot and (nested := self._named_choice(curr, head)) is not None:
+            suffix = RowChoice([(None, Selection('', ()))], tail, choice.aggregate)
+            result = self._chosen_field(alias, bindings, nested, curr, head, suffix, present)
+            choice.column = suffix.column
+            choice.origin = suffix.origin
+            return result
+        if choice.aggregate is not None:
+            value = self._compile_many_column(
+                alias, bindings, relation=self._choice_edge(curr, name), curr=curr,
+                path=name, expression=choice.aggregate,
+            )
+            return f"(CASE WHEN {present} IS NOT NULL THEN {value} END)"
+        value = self.get_field_alias(name, curr, alias)
+        choice.column = target.column(name)
+        if name in target.virtual_columns:
+            return f"(CASE WHEN {present} IS NOT NULL THEN {value} END)"
+        return value
+
+    def _remember_field(self, table, alias, name):
+        if alias in self.row_fields:
+            self.row_fields[alias][2][self.adapter.adaptSqlName(table.columns[name].sqlname)] = None
+
+    def _finish_choices(self, plan):
+        # Select only the fields needed by all references, including the next edge.
+        for marker, base, fields in self.row_fields.values():
+            columns = ", ".join(f"{base}.{name}" for name in fields)
+            plan.joins = [join.replace(marker, columns) for join in plan.joins]
+
+    def _defer_many(self, relation, curr, path, *, default=None, **options):
         """Resolve child fields only after the parent has discovered its own fields."""
         owner = self.model.table(curr.tbl_name, pkg=curr.pkg_name)
         token = f'_many_{len(self._many_columns)}'
-        while token in owner.columns or token in owner.virtual_columns or token in self._many_columns:
+        while (token in owner.columns or token in owner.virtual_columns or token in self._many_columns
+               or token in getattr(self, "exposed", ())):
             token = '_' + token
+        # A nested aggregate is compiled in an internal SELECT. The caller
+        # can only name the complete expression in the enclosing projection.
+        if default is not None and (default is not REQUIRES_ALIAS or self.parent is None):
+            self._many_names[token] = default
         self._many_columns[token] = dict(relation=relation, curr=curr, path=path, **options)
         return '$' + token
 
@@ -750,7 +1010,8 @@ class _TreeContext:
         if len(arguments) > 1:
             raise ValueError(f'{path}.exists() accepts at most one condition')
         predicate = arguments[0].strip() if arguments else ''
-        return self._defer_many(relation, curr, path, expression='1', predicate=predicate)
+        default = path_name(path) + '_exists' if projection else None
+        return self._defer_many(relation, curr, path, expression='1', predicate=predicate, default=default)
 
     def many_aggr(self, relation, arguments, *, curr, path, projection=False, order_by=None):
         """Only a projection can expand into several named results."""
@@ -758,10 +1019,10 @@ class _TreeContext:
             raise UnsupportedFeatureError('aggr is supported only in projections')
         measures = aggregate_columns(arguments, path)
         columns = []
-        for expression, name, aggregate in measures:
+        for expression, name, aggregate, default in measures:
             token = self._defer_many(relation, curr, path, expression=expression,
-                                     aggregate=aggregate, order_by=order_by)
-            columns.append(f'{token} AS {self.adapter.asTranslator(name)}')
+                                     aggregate=aggregate, order_by=order_by, default=default)
+            columns.append(f'{token} AS {self.adapter.asTranslator(name)}' if name else token)
         return ','.join(columns)
 
     def _virtual_relation(self, curr, name):
@@ -806,6 +1067,8 @@ class _TreeContext:
             if key in visited:
                 raise ValueError(f'Cyclic virtual relation: {".".join(key)}')
             visited.add(key)
+            if (attrs.get('limit') or 0) > 1 and len(visited) > 1:
+                raise UnsupportedFeatureError('Cannot flatten a virtual relation over a limited collection')
             if attrs.get('ask'):
                 raise UnsupportedFeatureError('Virtual aggregates with ask are not supported')
             if attrs.get('table'):
@@ -821,7 +1084,7 @@ class _TreeContext:
                 break
             parts = attrs['relation'].split('.')
             if len(parts) > 1:
-                alias, curr = self._find_relation_alias(parts[:-1], curr, alias, [])
+                alias, curr = self._find_relation_alias(parts[:-1], curr, alias)
             relation = curr.get_node(parts[-1])
             if relation is None:
                 relation = self._virtual_relation(curr, parts[-1])
@@ -861,7 +1124,7 @@ class _TreeContext:
     def _many_source(self, relation, curr, alias, path, operation, predicate=None):
         prefix = path.split('.')[:-1]
         if prefix:
-            alias, curr = self._find_relation_alias(prefix, curr, alias, [])
+            alias, curr = self._find_relation_alias(prefix, curr, alias)
         source = None
         relation, curr, alias, conditions = self._many_base_relation(relation, curr, alias)
         if predicate:
@@ -882,11 +1145,18 @@ class _TreeContext:
         """Correlate a many edge with its owner, then use the select_* algorithm."""
         if isinstance(expression, RowChoice):
             return self._chosen_field(alias, bindings, relation, curr, path, expression)
+        attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
+        if (attrs.get('limit') or 0) > 1 or attrs.get('query') is not None:
+            from ._limited_relation import limited_expression
+            return limited_expression(self, alias, bindings, relation, curr, path, expression,
+                                      aggregate, order_by, predicate)
         exists = predicate is not None
         curr, alias, target, where, source = self._many_source(
             relation, curr, alias, path, 'exists' if exists else 'aggr', predicate)
         options = dict(table=target.fullname, columns=expression, where=where)
         if aggregate in ('join', 'to_json', 'to_xml'):
+            if order_by is None and getattr(relation, 'tag', None) == 'virtualRelation':
+                order_by = relation.attributes.get('order_by')
             # Row order belongs to the correlated SELECT, not the outer query.
             options['order_by'] = (order_by if order_by is not None else
                                    target.attributes.get('order_by'))
@@ -904,8 +1174,12 @@ class _TreeContext:
 
     def result_column(self, field, name):
         if field in self._many_columns:
+            if 'predicate' in self._many_columns[field]:
+                return ResultColumn(name, 'B')
             expression = self._many_columns[field]['expression']
             if isinstance(expression, RowChoice) and expression.column is not None:
+                if isinstance(expression.column, ResultColumn):
+                    return replace(expression.column, name=name)
                 return model_result_column(expression.column, name)
             return ResultColumn(name)
         path = self.references.paths[field]
@@ -914,7 +1188,9 @@ class _TreeContext:
 
     def projection(self, columns):
         result, metadata = [], []
-        for column in projection_columns(columns, self.adapter.asTranslator):
+        names = {field: path_name(path) for field, path in self.references.paths.items() if path.startswith('@')}
+        names.update(self._many_names)
+        for column in projection_columns(columns, self.adapter.asTranslator, names):
             parts = split_sql(column, ' AS ')
             item = None
             if len(parts) == 2:
@@ -929,6 +1205,8 @@ class _TreeContext:
                 if name is not None:
                     field = re.fullmatch(r'\$(\w+)', value)
                     item = self.result_column(field[1], name) if field else ResultColumn(name)
+                    if not field and is_predicate(self.references.substitute(value, safe=True)):
+                        item = ResultColumn(name, 'B')
                     if field and self.projection_paths is not None:
                         self.projection_paths[name] = self.references.paths.get(field[1])
             if item is not None:
@@ -1041,7 +1319,6 @@ class _TreeContext:
         self.cpl.columns, self.cpl.result_columns = self.projection(columns)
         self.cpl.where = self.references.substitute(where) if where else ''
         self.cpl.order_by = self.references.substitute(order_by) if order_by else ''
-        self.cpl.joins = [self.references.substitute(join) for join in self.cpl.joins]
         self.cpl.group_by = self.references.substitute(group_by) if group_by else ''
         self.cpl.having = self.references.substitute(having) if having else ''
         self.cpl.distinct = 'DISTINCT ' if distinct else ''
@@ -1051,6 +1328,8 @@ class _TreeContext:
                      if self.table.pkey else tuple(self.table.columns))
             self.cpl.lock_column = self.adapter.adaptSqlName(self.table.columns[names[0]].sqlname)
         self.cpl.limit, self.cpl.offset = limit, offset
+        for measures in self.collection_registry.values():
+            measures.render(self, self.cpl)
         for clause in (self.cpl.columns, self.cpl.where, self.cpl.order_by,
                        self.cpl.group_by, self.cpl.having, *self.cpl.joins):
             for match in parameter_matches(clause, self.adapter.dialect):
@@ -1067,7 +1346,14 @@ class _TreeContext:
         self.cpl.environment_keys = tuple(sorted(self.environment_keys))
         self.cpl.input_parameters = tuple(sorted(self.consumed_inputs))
         self.cpl.local_parameters = tuple(sorted(self.bindings.state['generated']))
+        reuse_projected_order(self.cpl, self.bindings)
+        self._finish_choices(self.cpl)
+        self.finalize_subqueries(self.cpl)
         return self.cpl
+
+    def finalize_subqueries(self, plan):
+        if self.scalars.expressions:
+            self.scalars.render(self, plan)
 
     def star_columns(self, *, bagFields):
         """Legacy starColumns: physical fields, then static virtual columns."""

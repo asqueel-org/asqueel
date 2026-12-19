@@ -31,6 +31,21 @@ MANY = {'inverse', 'inverse_reuse', 'inverse_forward', 'group_inverse',
         'count_inverse_filter', 'default_inverse'}
 
 
+def relation_aliases(expected, request):
+    """#130 changes public path aliases only. Keep the original SQL fixtures intact."""
+    sql = expected['sql']
+    names = {}
+    for path in re.findall(r'@\w+(?:\.@\w+)*\.\w+', request['columns'] or ''):
+        old = re.sub(r'\W', '_', path)
+        new = '_at_'.join(path.split('.@')).replace('.', '_').replace('@', '_at_')
+        sql = sql.replace(f'AS "{old}"', f'AS "{new}"')
+        names[old] = new
+    result = dict(expected, sql=sql)
+    if expected.get('columns'):
+        result['columns'] = [names.get(name, name) for name in expected['columns']]
+    return result
+
+
 def normalized(sql):
     return ' '.join(re.sub(r'\bAS (t\d+(?:_t\d+)*)\b', r'AS "\1"', sql).split())
 
@@ -97,6 +112,7 @@ def test_legacy_sql_and_kwargs_contract(database, name, monkeypatch):
             request['columns'], sqlparams=request['params'], addPkeyColumn=True, **request['options'])
     actual = query._compile(database.compiler.count) if request['count'] else query.compiled
     sql, params = actual.sql, dict(actual.params)
+    expected = relation_aliases(expected, request)
     expected_sql = expected['sql']
     expected_params = {k: v for k, v in expected['params'].items() if k != 'jc_kwargs'}
     if name == 'macro_range':

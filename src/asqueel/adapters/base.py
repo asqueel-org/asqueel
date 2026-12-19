@@ -59,12 +59,64 @@ class SqlDbAdapter:
 
     dialect = ''
     binding = ''
+    #: Required after ORDER BY in a derived table without a limit or offset.
+    ordered_subquery_suffix = ''
+    requires_exists_value = False
+    share_exists_source = False
+    # Opt in to a derived SELECT for disjunctions. Some optimizers need a
+    # dialect-specific suffix to keep the two SELECT scopes separate.
+    exists_derived_suffix: str | None = None
     capabilities: frozenset[str] = frozenset()
     #: ``onUpdate_sql`` of a relation that does not declare one, as legacy.
     on_update_sql_default: str | None = 'cascade'
 
     def read_compiler(self, model, db):
         return QueryCompiler(model, self, _db=db)
+
+    def choice_order(self, expression, direction):
+        return f"{expression} {direction} NULLS LAST"
+
+    def choice_join(self, plan, alias, keys, *, physical_table=None):
+        return f"LEFT JOIN LATERAL ({plan.get_sqltext(self)}) AS {alias} ON true"
+
+    def collection_join(self, source, rows, outer, alias, owner, projected, target, windows):
+        rows.columns = rows.columns.replace('\x00partition\x00', '')
+        rows.maintable = f'({source.get_sqltext(self)})'
+        return self.query_choice_join(rows, outer, alias, owner)
+
+    def can_pick_member(self, column):
+        return column.dtype in ('A', 'C', 'T', 'I', 'L', 'N', 'R', 'D', 'H', 'DH')
+
+    def picked_value(self, test, value):
+        return f'MAX(CASE WHEN {test} THEN {value} END)'
+
+    def collection_json(self, fields, position, windows):
+        raise UnsupportedFeatureError(f'{self.dialect}: ordered to_json is not available')
+
+    def collection_json_default(self, value):
+        return f"COALESCE({value}, '[]')"
+
+    def json_arguments(self, fields):
+        return ', '.join("'" + name.replace("'", "''") + "', " + value for name, value in fields)
+
+    def query_choice_join(self, source, outer, alias, owner):
+        outer.maintable = f"({source.get_sqltext(self)})"
+        return self.choice_join(outer, alias, ())
+
+    def join_predicate(self, condition: str) -> str:
+        """A model predicate resolved against both sides of a LEFT JOIN."""
+        return condition
+
+    def exists_literal(self, value: bool) -> str:
+        """Value of an existence test already decided by a mandatory predicate."""
+        return '1' if value else '0'
+
+    def boolean_inputs(self, plan, fields):
+        """Adapt projected boolean values used as predicates in a consuming SELECT."""
+
+    def exists_value(self, predicate: str) -> str:
+        """Expression for a complete EXISTS or NOT EXISTS used as a value."""
+        return predicate
 
     def __init__(self, dbroot, **options):
         self.dbroot = dbroot
@@ -82,12 +134,7 @@ class SqlDbAdapter:
             raise UnsupportedFeatureError(f'{self.dialect}: unsupported capability {capability}')
 
     def asTranslator(self, as_: str) -> str:
-        """Legacy asTranslator: quote result aliases; let the DB handle length.
-
-        A generated expression alias can exceed PostgreSQL's identifier length,
-        as in the existing priced_rows_pct scalar subquery. Physical identifiers
-        keep their separate adaptSqlName validation.
-        """
+        """Quote a result name after the compiler allocates automatic aliases."""
         return '"' + as_.replace('"', '""') + '"'
 
     def adaptSqlName(self, name: str) -> str:

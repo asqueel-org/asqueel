@@ -90,7 +90,8 @@ def test_child_clauses_and_cast_use_legacy_aliases(db):
     compiled = db.table('app.owner').query('$grouped,$distinct_child,$casted').compiled
     assert 'GROUP BY "t0_t0"."owner_id"' in compiled.sql
     assert 'HAVING SUM("t0_t0"."amount")' in compiled.sql
-    assert 'ORDER BY SUM("t0_t0"."amount") DESC' in compiled.sql
+    assert 'SELECT SUM("t0_t0"."amount") AS' in compiled.sql
+    assert 'ORDER BY 1 DESC' in compiled.sql
     assert 'LIMIT 2' in compiled.sql and 'OFFSET 1' in compiled.sql
     assert 'SELECT DISTINCT "t0_t0"."amount"' in compiled.sql
     assert 'CAST( ( SELECT' in compiled.sql and 'AS numeric)' in compiled.sql

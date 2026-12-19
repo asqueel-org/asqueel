@@ -26,15 +26,15 @@ def query(model, expression, customer=1, **options):
 
 
 VALUE_CASES = [
-    ('count()', ['_invoices_count'], [4]),
+    ('count()', ['_at_invoices_count'], [4]),
     ('count() AS n', ['n'], [4]),
     ('sum($total), avg($total), min($total), max($total)',
-     ['_invoices_total_sum', '_invoices_total_avg', '_invoices_total_min', '_invoices_total_max'], [100, 25, 10, 40]),
+     ['_at_invoices_total_sum', '_at_invoices_total_avg', '_at_invoices_total_min', '_at_invoices_total_max'], [100, 25, 10, 40]),
     ('sum($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [100, 7]),
-    ('sum($total, $qty)', ['_invoices_total_sum', '_invoices_qty_sum'], [100, 7]),
-    ('avg($total, $qty)', ['_invoices_total_avg', '_invoices_qty_avg'], [25, 1.75]),
-    ('min($total, $qty)', ['_invoices_total_min', '_invoices_qty_min'], [10, 1]),
-    ('max($total, $qty)', ['_invoices_total_max', '_invoices_qty_max'], [40, 3]),
+    ('sum($total, $qty)', ['_at_invoices_total_sum', '_at_invoices_qty_sum'], [100, 7]),
+    ('avg($total, $qty)', ['_at_invoices_total_avg', '_at_invoices_qty_avg'], [25, 1.75]),
+    ('min($total, $qty)', ['_at_invoices_total_min', '_at_invoices_qty_min'], [10, 1]),
+    ('max($total, $qty)', ['_at_invoices_total_max', '_at_invoices_qty_max'], [40, 3]),
     ('avg($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [25, 1.75]),
     ('min($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [10, 1]),
     ('max($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [40, 3]),
@@ -44,15 +44,14 @@ VALUE_CASES = [
     ('sum($adjusted) AS adjusted', ['adjusted'], [220]),
     ('sum(@vat_id.rate) AS taxes', ['taxes'], [60]),
     ('sum($tax_rate) AS taxes', ['taxes'], [60]),
-    ('min(total), avg(qty)', ['_invoices_total_min', '_invoices_qty_avg'], [10, 1.75]),
-    ("join($code, ',')", ['_invoices_code_join'], ['xx,,zz,']),
+    ('min(total), avg(qty)', ['_at_invoices_total_min', '_at_invoices_qty_avg'], [10, 1.75]),
+    ("join($code, ',')", ['_at_invoices_code_join'], ['xx,,zz,']),
     ("join($code, ',', '-empty-') AS codes", ['codes'], ['xx,-empty-,zz,-empty-']),
     ("join($code, ',', 'null') AS codes", ['codes'], ['xx,null,zz,null']),
     ("join($code, ',', '') AS codes", ['codes'], ['xx,,zz,']),
-    ("join($code, ';', '-empty-')", ['_invoices_code_join'], ['xx;-empty-;zz;-empty-']),
+    ("join($code, ';', '-empty-')", ['_at_invoices_code_join'], ['xx;-empty-;zz;-empty-']),
     ('count() AS result, sum($total) AS result', ['result'], [100]),
-    ("join($code, ','), join($code, ';')", ['_invoices_code_join'], ['xx;;zz;']),
-    ('sum($total) AS amount, avg($qty)', ['amount', '_invoices_qty_avg'], [100, 1.75]),
+    ('sum($total) AS amount, avg($qty)', ['amount', '_at_invoices_qty_avg'], [100, 1.75]),
 ]
 
 
@@ -129,13 +128,13 @@ def test_json_star_is_query_star_including_static_columns(model, connection):
     expected = [dict(zip(names, row)) for row in rows]
     assert 'double_total' in names and 'adjusted' not in names
     actual_names, actual = execute(connection, query(model, '@invoices.aggr(to_json())'))
-    assert actual_names == ['_invoices_json']
+    assert actual_names == ['_at_invoices_json']
     assert json_value(actual[0][0]) == expected
 
 
 def test_json_without_rows_is_empty_array(model, connection):
     names, rows = execute(connection, query(model, '@invoices.aggr(to_json())', customer=2))
-    assert names == ['_invoices_json']
+    assert names == ['_at_invoices_json']
     assert json_value(rows[0][0]) == []
 
 
@@ -158,7 +157,7 @@ def test_xml_labels_follow_order_without_selecting_primary_key(model, connection
 def test_xml_star_and_empty_bag(model, connection, xml_backend):
     star_names, _ = execute(connection, model.table('app.invoice').query())
     names, rows = execute(connection, query(model, '@invoices.aggr(to_xml())'))
-    assert names == ['_invoices_xml']
+    assert names == ['_at_invoices_xml']
     root = ET.fromstring(rows[0][0])
     assert root.tag == 'GenRoBag' and len(root) == 4
     assert [field.tag for field in root[0]] == star_names
@@ -275,3 +274,7 @@ def test_scalar_aggregate_in_filter_and_order(model, connection):
     assert execute(connection, q)[1] == [(2,)]
     q = table.query('$id', where='@large_invoices.count() > 0')
     assert execute(connection, q)[1] == [(1,)]
+
+def test_repeated_generated_names_require_explicit_aliases(model):
+    with pytest.raises(ValueError, match="explicit AS"):
+        query(model, "@invoices.aggr(join($code, ','), join($code, ';'))").compiled

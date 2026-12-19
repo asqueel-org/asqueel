@@ -8,6 +8,8 @@ Database quoting and parameter preparation do not belong to this module.
 import re
 from string import Template
 
+from ._projection_names import REQUIRES_ALIAS, compact_names
+
 
 COLFINDER = re.compile(r'(\W|^)\$(\w+)')
 RELFINDER = re.compile(r'([^A-Za-z0-9_]|^)(\@(\w[\w.@:]+))')
@@ -20,24 +22,58 @@ def col_to_as(column):
     return '_' + name if name[0].isdigit() else name
 
 
-def projection_columns(columns, quote_alias):
-    """Legacy ordered col_dict, recognizing outer AS with the existing splitter."""
-    result = {}
-    for column in dict.fromkeys(col for col in split_sql(columns) if col):
-        column = column.strip()
+def projection_columns(columns, quote_alias, names=None):
+    """Assign public names after discovery, before expanding any SQL tokens."""
+    def public_name(key):
+        value = names.get(key) if names else None
+        if value is REQUIRES_ALIAS:
+            raise ValueError('A relation aggregate with a computed argument requires an explicit AS alias')
+        return value
+
+    entries = []
+    reserved = set()
+    generated = set()
+    long_names = set()
+    for column in dict.fromkeys(col.strip() for col in split_sql(columns) if col):
         parts = split_sql(column, ' AS ')
-        if len(parts) == 1:
-            name = (column[1:] if column.startswith('$')
-                    and column[1:].replace('_', '').isalnum() else col_to_as(column))
-            alias = quote_alias(name)
-            column = '%s AS %s' % (column, alias)
-        else:
+        if len(parts) > 1:
             written = ' AS '.join(parts[1:]).strip()
             alias = quote_alias(written)
+            name = written[1:-1].replace('""', '"') if written.startswith('"') else written
+            reserved.add(name.casefold())
             if re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', written) and written != written.lower():
-                # Quote a written alias with capitals, so every backend keeps its case.
-                # A lowercase alias is the same name quoted or not.
                 column = '%s AS %s' % (parts[0].strip(), alias)
+            entries.append((column, alias, None))
+            continue
+        field = re.fullmatch(r'\$(\w+)', column)
+        public = public_name(field[1]) if field else None
+        if public:
+            name = public
+        elif field:
+            name = field[1]
+        else:
+            text = COLFINDER.sub(lambda m: m[1] + (public_name(m[2]) or '$' + m[2]), column) if names else column
+            name = col_to_as(text)
+            public = text != column
+        if public or len(name.encode()) > 63:
+            if name.casefold() in generated:
+                raise ValueError(f'Duplicate generated column {name!r}. Use an explicit AS alias')
+            generated.add(name.casefold())
+            if len(name.encode()) > 63:
+                long_names.add(name)
+        else:
+            reserved.add(name.casefold())
+        entries.append((column, None, name))
+
+    conflicts = generated & reserved
+    if conflicts:
+        raise ValueError(f'Duplicate generated column {min(conflicts)!r}. Use an explicit AS alias')
+    shortened = compact_names(long_names, reserved | generated) if long_names else {}
+    result = {}
+    for column, alias, name in entries:
+        if alias is None:
+            alias = quote_alias(shortened.get(name, name))
+            column = '%s AS %s' % (column, alias)
         result[alias] = column
     return tuple(result.values())
 
@@ -70,9 +106,10 @@ def embed_field_parameters(sql, params, table):
 class FieldReferences:
     """One SELECT's relationDict and colPars, never stored on the model."""
 
-    def __init__(self):
+    def __init__(self, *reserved):
         self.paths = {}
         self.resolved = {}
+        self.reserved = reserved
 
     def discover(self, sql):
         """Legacy updateFieldDict; includes references inside SQL text/quotes."""
@@ -83,6 +120,10 @@ class FieldReferences:
         for match in RELFINDER.finditer(sql):
             name = match.group(2)
             alias = col_to_as(name)
+            # Flattening can produce the same internal token for a physical
+            # field and a path, or for two paths with different segment breaks.
+            while self.paths.get(alias, name) != name or any(alias in group for group in self.reserved):
+                alias = '_' + alias
             self.paths[alias] = name
             sql = sql.replace(name, '$%s' % alias, 1)
         return sql

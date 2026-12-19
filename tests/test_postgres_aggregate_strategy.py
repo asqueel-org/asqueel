@@ -39,6 +39,12 @@ def people():
     parent.virtualRelation(
         "large", relation="@facts", condition="$amount > :var_limit", var_limit="$threshold"
     )
+    parent.formulaColumn("mean", "@facts.avg($amount)", dtype="N")
+    parent.virtualRelation("above_mean", relation="@facts", condition="$amount > :var_limit",
+                           var_limit="$mean")
+    parent.formulaColumn("recent_mean", "@recent.avg($amount)", dtype="N")
+    parent.virtualRelation("above_recent", relation="@facts", condition="$amount > :var_limit",
+                           var_limit="$recent_mean")
     parent.virtualRelation("large_recent", relation="@large", condition="$day >= '2025-01-01'")
     for name in ("id", "amount"):
         fact.column(name, dtype="I")
@@ -66,6 +72,8 @@ def people():
     sale.column("cid", dtype="I").relation("app.parent.id", relation_name="sales")
     for field in ("id", "product", "amount"):
         sale.column(field, dtype="I")
+    sale.column("units", dtype="I")
+    sale.column("price", dtype="N", size="14,2")
     for name, key, target in (("by_product", "$product", "fact"), ("by_sale", "$id", "sale")):
         parent.formulaColumn(
             name,
@@ -113,6 +121,23 @@ def people():
             where="$cid=#THIS.id AND $product=#THIS.winner",
         ),
     )
+    for name, expr in (
+        ("units", "SUM($units)"), ("avg_units", "AVG($units)"),
+        ("min_units", "MIN($units)"), ("max_units", "MAX($units)"),
+        ("n_units", "COUNT($units)"), ("n_rows", "COUNT(*)"),
+        ("price_sum", "SUM($price)"), ("adjusted", "SUM($units + 1)"),
+    ):
+        parent.formulaColumn(
+            name, dtype="N",
+            select=dict(table="app.sale", columns=expr,
+                        where="@cid.id=#THIS.id AND $product=#THIS.by_product"),
+        )
+    for param in ("a", "b"):
+        parent.formulaColumn(
+            "filtered_" + param, dtype="L",
+            select=dict(table="app.sale", columns="SUM($units)",
+                        where=f"$cid=#THIS.id AND $amount>=:{param} AND $product=#THIS.pick_left"),
+        )
     for label, param, value in [
         ("low", "floor", 2),
         ("same", "other", 2),
@@ -177,6 +202,8 @@ def people():
         for statement in [
             "CREATE TEMP TABLE sale(id integer,cid integer,product integer,amount integer)",
             "INSERT INTO sale VALUES (1,1,1,2),(2,1,1,3),(3,1,2,5),(4,2,2,8)",
+            "ALTER TABLE sale ADD COLUMN units integer, ADD COLUMN price numeric(14,2)",
+            "UPDATE sale SET units=CASE id WHEN 1 THEN 3 WHEN 2 THEN 7 WHEN 3 THEN 42 END, price=id",
             "CREATE TEMP TABLE parent(id integer,alt integer,k integer,chosen integer)",
             "CREATE TEMP TABLE fact(id integer,cid integer,amount integer,day date)",
             "INSERT INTO parent(id,alt) VALUES (1,2),(2,3),(3,1),(4,NULL)",
@@ -840,3 +867,100 @@ def test_exists_sort_does_not_replace_partial_or_volatile_expressions(people):
     volatile = "@facts.exists(random()>0.5)"
     q = people.query(f"$id,{volatile} AS present", order_by=volatile)
     assert q.sqltext.count("EXISTS") == 2
+
+
+@pytest.mark.parametrize("options", [{}, {"where": "$id<=:bound", "bound": 2}, {"limit": 1}])
+def test_shared_mean_threshold_keeps_null_semantics(people, options):
+    q = people.query(
+        "$id,@above_mean.count() AS n,@above_mean.sum($amount) AS total",
+        order_by="$id", **options,
+    )
+    assert q.sqltext.count("AVG(") == 1
+    assert ("LEFT JOIN LATERAL" in q.sqltext) == bool(options)
+    # Customer 1 has 9 and NULL. AVG is 9, while SUM / COUNT(*) is 4.5.
+    rows = [tuple(row) for row in q.fetch()]
+    assert rows == [(i, 0, None) for i in range(1, 1 + options.get("limit", options.get("bound", 4)))]
+    filtered = people.query("$id,@above_recent.count() AS n,@above_recent.sum($amount) AS total",
+                            order_by="$id")
+    assert filtered.sqltext.count("AVG(") == 2
+    assert tuple(filtered.fetch()[0]) == (1, 0, None)
+
+
+def test_winner_aggregates_share_joined_source_and_keep_types(people, monkeypatch):
+    # Products 1 and 2 tie on revenue. Product 1 wins by key, not by units.
+    columns = ("$id,$by_product,$units,$avg_units,$min_units,$max_units,"
+               "$n_units,$n_rows,$price_sum,@by_product.amount AS fact_value")
+    people.db.execute("INSERT INTO sale VALUES (5,3,NULL,99,88,9), (6,3,1,1,7,1)").close()
+    try:
+        results = []
+        for enabled in (False, True):
+            monkeypatch.setattr(people.db.compiler, "share_grouped_top", enabled)
+            q = people.query(columns, order_by="$id")
+            with people.db._connection_state["connection"].execute(
+                q.sqltext, dict(q.compiled.params)
+            ) as cur:
+                results.append((cur.fetchall(), [(d.name, d.type_code) for d in cur.description]))
+        assert results[0] == results[1]
+        assert results[1][0] == [
+            (1, 1, 10, 5, 3, 7, 2, 2, 3, 9),
+            (2, 2, None, None, None, None, 0, 1, 4, None),
+            (3, None, None, None, None, None, 0, 0, None, None),
+            (4, None, None, None, None, None, 0, 0, None, None),
+        ]
+        assert q.sqltext.count("LEFT JOIN LATERAL") == 1
+        assert q.sqltext.count("SELECT") == 2, q.sqltext
+    finally:
+        people.db.rollback()
+
+
+@pytest.mark.parametrize("options", [{}, {"where": "$id=:key", "key": 1},
+                                     {"limit": 1}, {"limit": 1, "offset": 1}])
+def test_winner_projection_keeps_selective_lookups(people, monkeypatch, options):
+    args = dict(columns="$id,$by_product,$units", order_by="$id", **options)
+    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
+    expected = people.query(**args).fetch()
+    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
+    q = people.query(**args)
+    assert q.fetch() == expected
+    assert q.sqltext.count("LEFT JOIN LATERAL") == q.sqltext.count('"pg_temp"."sale"') == 1
+    assert "DISTINCT ON" not in q.sqltext
+    if "limit" in options:
+        assert q.sqltext.index("LIMIT 1") < q.sqltext.index("LEFT JOIN LATERAL")
+
+
+def test_winner_filters_and_repeated_measure(people):
+    q = people.query("$id,$pick_left,$filtered_a,$filtered_b", where="$filtered_a > 0",
+                     order_by="$filtered_a DESC,$id")
+    plan = q.compiled
+    assert q.sqltext.count("SELECT") == 3, q.sqltext
+    assert q.sqltext.count('SUM("t0_t0"."units")') == 2
+    assert q.fetch(row_factory=tuple, a=2, b=5) == [(1, 1, 10, None)]
+    assert q.fetch(row_factory=tuple, a=5, b=2) == [(1, 2, 42, 42)]
+    assert q.compiled is plan
+
+
+def test_winner_expression_kept_scalar(people):
+    q = people.query("$by_product,$adjusted", where="$id=1")
+    assert q.fetch(row_factory=tuple) == [(1, 12)]
+    assert q.sqltext.count("SELECT") >= 3
+
+
+def test_winner_aggregate_belongs_to_its_own_ranking(people, monkeypatch):
+    columns = "$id,$by_product,$units,$by_sale,@by_sale.amount AS value,$n_rows"
+    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
+    expected = people.query(columns, order_by="$id").fetch(row_factory=tuple)
+    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
+    q = people.query(columns, order_by="$id")
+    assert q.sqltext.count("DISTINCT ON") == 2
+    assert q.sqltext.count("SELECT") == 3
+    assert q.fetch(row_factory=tuple) == expected
+    assert expected[0] == (1, 1, 10, 3, 5, 2)
+
+
+def test_winner_aggregate_selective_derived_read(people):
+    inner = people.query("$id,$by_product,$units,$n_rows")
+    q = inner.query(where="$id=:selected", order_by="$id")
+    assert q.sqltext.count("LEFT JOIN LATERAL") == 1
+    assert q.sqltext.count('"pg_temp"."sale"') == 1
+    assert q.fetch(row_factory=tuple, selected=1) == [(1, 1, 10, 2)]
+    assert q.fetch(row_factory=tuple, selected=4) == [(4, None, None, 0)]

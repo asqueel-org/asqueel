@@ -1,5 +1,8 @@
 """Public result metadata. Same model and expectations as asqueel-js query-columns.test.js."""
+import pytest
+
 from asqueel import AsqueelDb, SqlDatabaseConfig
+from asqueel._legacy_sql import projection_columns
 
 
 def test_query_columns():
@@ -21,7 +24,7 @@ def test_query_columns():
             projection = '$id, @state.name, @state.name AS StateName, $id AS "City ID", $id + 1 AS next_id'
             query = table.query(projection, order_by='$id')
             identifier = dict(name='id', dtype='I', source='app.city.id', name_long='Identifier', name_short=None)
-            related = dict(name='_state_name', dtype='T', source='app.state.name',
+            related = dict(name='_at_state_name', dtype='T', source='app.state.name',
                            name_long='State name', name_short='State')
             expected = [identifier, related, dict(related, name='StateName'), dict(identifier, name='City ID'),
                         dict(name='next_id', dtype=None, source=None, name_long=None, name_short=None)]
@@ -45,3 +48,21 @@ def test_query_columns():
             db.commit()
     finally:
         owner.close()
+
+def test_generated_names_respect_utf8_and_reserved_suffixes():
+    def aliases(names):
+        values = {f"x{i}": name for i, name in enumerate(names)}
+        sql = ",".join("$" + key for key in values)
+        return [col.split(" AS ")[1] for col in projection_columns(sql, str, values)]
+
+    prefix = "_at_" + "a" * 55
+    short = prefix + "éé"
+    long = prefix + "ééé"
+    assert len(short.encode()) == 63
+    assert aliases([short, long]) == [short, prefix + "_01"]
+    common = "b" * 60
+    names = [common + f"_{i:03d}" for i in range(255)]
+    results = aliases(names)
+    assert results == [common + f"_{i:02x}" for i in range(1, 256)]
+    with pytest.raises(ValueError, match="No free suffix"):
+        aliases(names + [common + "_zzz"])

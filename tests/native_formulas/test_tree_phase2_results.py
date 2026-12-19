@@ -7,6 +7,7 @@ import pytest
 from asqueel import AsqueelDb
 from asqueel.contracts import CompiledQuery
 from examples.test_invoice_pg import source
+from tests.object_tree.test_legacy_rewrite_contracts import relation_aliases
 from tests.native_formulas.conftest import SQL_TYPES
 from tests.object_tree.test_legacy_rewrite_contracts import ORACLE, READY
 
@@ -53,7 +54,7 @@ def test_tree_select_matches_legacy_rows(databases, name):
     actual = tree.table(request['table']).query(
         request['columns'], sqlparams=request['params'],
         **dict(request['options'], **({'addPkeyColumn': True} if name == 'default_pkey' else {}))).compiled
-    reference = CompiledQuery(expected['sql'],
+    reference = CompiledQuery(relation_aliases(expected, request)['sql'],
                               {k: v for k, v in expected['params'].items() if k != 'jc_kwargs'},
                               dialect=execution.adapter.dialect, binding=execution.adapter.binding)
     # The tree only compiles. Execution uses the isolated fixture connection,

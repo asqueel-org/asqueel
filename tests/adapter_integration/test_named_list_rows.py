@@ -83,3 +83,131 @@ def test_returning_dict_and_fetch_record_named_list_keep_their_declared_interfac
 def test_duplicate_names_rejected_consistently(shop):
     with pytest.raises(ValueError, match='unique names'):
         shop.db.execute('SELECT 1 AS duplicate, 2 AS duplicate')
+
+
+@pytest.mark.parametrize('method', ['cursor', 'servercursor'])
+def test_local_column_between_driver_batches(shop, method):
+    query = shop.query(columns='$id,$note', order_by='$id', limit=3)
+    cursor = getattr(query, method)()
+    try:
+        first = cursor.fetchone()
+        first['local'] = 'edited'
+        second, = cursor.fetchmany(1)
+        third, = cursor.fetchall()
+        assert cursor.fetchone() is None
+        assert type(first) is type(second) is type(third) is NamedList
+        assert first._index is second._index is third._index
+        assert [row['id'] for row in (first, second, third)] == [10, 11, 12]
+        assert second['note'] is None
+        assert second['local'] is third['local'] is None
+        third['local'] = 'next'
+        assert first['local'] == 'edited'
+    finally:
+        cursor.close()
+
+
+def test_fetch_row_factory_is_per_call(shop, monkeypatch):
+    from dataclasses import dataclass
+    from asqueel import runtime
+
+    @dataclass
+    class Item:
+        code: int
+        label: str | None
+
+    query = shop.query(columns='$id AS code,$note AS label', where='$id IN :ids', order_by='$id')
+    compiled = query.compiled
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, '_named_row_maker', lambda _: pytest.fail('unexpected NamedList'))
+        pairs = query.fetch(row_factory=tuple, ids=[10, 11])
+        assert type(pairs) is list and all(type(row) is tuple for row in pairs)
+        assert pairs == [(10, 'First order'), (11, None)]
+        assert query.fetch(row_factory=dict, ids=[11]) == [{'code': 11, 'label': None}]
+        assert query.fetch(row_factory=Item, ids=[11]) == [Item(11, None)]
+        assert query.fetch(row_factory=tuple, ids=[]) == []
+    assert query.compiled is compiled
+    assert type(query.fetch(ids=[10])[0]) is NamedList
+    assert type(query.fetch(row_factory=NamedList, ids=[10])[0]) is NamedList
+
+
+def test_row_factory_reserved_name_and_errors(shop, monkeypatch):
+    query = shop.query(columns='$id', where='$id=:row_factory')
+    assert query.fetch(row_factory=tuple, sqlparams={'row_factory': 10}) == [(10,)]
+
+    def unexpected_execution(*args, **kwargs):
+        pytest.fail('invalid fetch options reached the driver')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shop.db.adapter, 'execute', unexpected_execution)
+        with pytest.raises(TypeError, match='row_factory'):
+            query.fetch(row_factory='tuple')
+        for options in ({'destination': 'unused'}, {'destinationName': 'user:unused'}):
+            with pytest.raises(ValueError, match='row_factory'):
+                query.fetch(row_factory=tuple, **options)
+
+
+def test_factory_failure_preserves_pending_write_and_closes_cursor(shop, monkeypatch):
+    from asqueel.runtime import SqlCursor
+
+    shop.db.execute(f'INSERT INTO {shop.invoice_sql} (id, total) VALUES (16, 1)').close()
+    query = shop.query(columns='$id', where='$id IN (10,16)', order_by='$id')
+    closed = []
+    close = SqlCursor.close
+
+    def track_close(cursor):
+        close(cursor)
+        closed.append(cursor)
+
+    seen = []
+
+    def fail_on_second(*, id):
+        assert len(closed) == 1
+        seen.append(id)
+        if id == 16:
+            raise RuntimeError('custom factory')
+        return id
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlCursor, 'close', track_close)
+        with pytest.raises(RuntimeError, match='custom factory'):
+            query.fetch(row_factory=fail_on_second)
+    assert seen == [10, 16]
+    assert query.fetch(row_factory=tuple) == [(10,), (16,)]
+    shop.db.rollback()
+    assert query.fetch(row_factory=tuple) == [(10,)]
+
+
+def test_factory_aliases_and_nested_reads(shop):
+    query = shop.query(columns='$note AS "Note value",$id AS "ID"', where='$id=:key')
+    assert query.fetch(row_factory=tuple, key=11) == [(None, 11)]
+    assert query.fetch(row_factory=dict, key=11) == [{'Note value': None, 'ID': 11}]
+
+    def read_again(**fields):
+        assert list(fields) == ['Note value', 'ID']
+        return fields['ID'], query.fetch(row_factory=tuple, key=10)[0][0]
+
+    assert query.fetch(row_factory=read_again, key=11) == [(11, 'First order')]
+    assert query.fetch(row_factory=read_again, key=99) == []
+    assert type(query.fetch(key=10)[0]) is NamedList
+
+
+def test_row_factory_reaches_driver_and_fallback(shop, monkeypatch):
+    adapter = shop.db.adapter
+    install = adapter.install_row_maker
+    installed = []
+
+    def track(cursor, maker):
+        assert install(cursor, maker)
+        installed.append(maker)
+        return True
+
+    query = shop.query(columns='$id', where='$id=10')
+    monkeypatch.setattr(adapter, 'install_row_maker', track)
+    assert query.fetch(row_factory=tuple) == [(10,)]
+    assert installed == [tuple]
+    assert query.fetch(row_factory=dict) == [{'id': 10}]
+    assert installed[1]((10,)) == {'id': 10}
+    monkeypatch.setattr(adapter, 'install_row_maker', None)
+    assert query.fetch(row_factory=tuple) == [(10,)]
+    assert query.fetch(row_factory=dict) == [{'id': 10}]
+    assert type(query.fetch()[0]) is NamedList

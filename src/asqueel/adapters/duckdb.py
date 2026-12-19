@@ -153,12 +153,16 @@ class _Cursor:
 class SqlDbAdapter(SqlDbBaseAdapter):
     dialect = 'duckdb'
     binding = 'duckdb_named'
+    exists_derived_suffix = ''
     capabilities = frozenset({
         'select', 'insert', 'update', 'delete', 'returning_insert',
         'returning_update', 'returning_delete', 'default_values', 'left_join', 'limit', 'offset',
     })
     # DuckDB foreign keys have no ON UPDATE action.
     on_update_sql_default = None
+
+    def exists_literal(self, value: bool) -> str:
+        return 'TRUE' if value else 'FALSE'
 
     def connect(self, conninfo='', *, dbname=None, **options):
         import duckdb
@@ -215,6 +219,13 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         return (f"(SELECT coalesce(substr(string_agg(concat({row}.separator, {row}.value), ''), "
                 f"1 + length(coalesce(first({row}.separator), ''))), '') FROM ({sql}) AS {row} "
                 f'WHERE {row}.value IS NOT NULL)')
+
+    def picked_value(self, test, value):
+        return f'first({value}) FILTER (WHERE {test})'
+
+    def collection_json(self, fields, position, windows):
+        order = f' ORDER BY {position}' if position else ''
+        return f'to_json(list(json_object({self.json_arguments(fields)}){order}))'
 
     def json_sql_subquery(self, sql, alias, columns):
         row = self.adaptSqlName(alias)

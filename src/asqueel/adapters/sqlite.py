@@ -29,6 +29,8 @@ class SqlDbAdapter(SqlDbBaseAdapter):
 
     dialect = 'sqlite'
     binding = 'sqlite_named'
+    # Prevent flattening without imposing a maximum number of rows.
+    exists_derived_suffix = ' LIMIT -1 OFFSET 0'
     capabilities = frozenset({
         'select', 'insert', 'update', 'delete', 'returning_insert',
         'returning_update', 'returning_delete', 'left_join', 'limit', 'offset',
@@ -120,6 +122,12 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         # Acquire the write reservation without changing rows or ending the transaction.
         connection.execute(f'UPDATE {query.lock_table} SET {query.lock_column}={query.lock_column} WHERE 0')
 
+    def install_row_maker(self, cursor, make_row) -> bool:
+        if not isinstance(cursor, sqlite3.Cursor):
+            return False
+        cursor.row_factory = None if make_row is tuple else lambda _, values: make_row(values)
+        return True
+
     def execute(self, connection, query, cursorname=None):
         """SQLite has no server-side cursors: ``cursorname`` is ignored, as legacy."""
         self.validate(query)
@@ -170,6 +178,16 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         return (f"(SELECT COALESCE(group_concat({row}.value, {row}.separator), '') "
                 f'FROM ({sql}) AS {row})')
 
+    def collection_json(self, fields, position, windows):
+        aggregate = f'json_group_array(json_object({self.json_arguments(fields)}))'
+        if not position:
+            return aggregate
+        # Aggregate ORDER BY requires SQLite 3.44. A full window also
+        # preserves JSON object values on supported versions from 3.35.
+        name = self.adaptSqlName(f'__asq_json_{len(windows)}')
+        windows[name] = (aggregate, position)
+        return f'MAX({name})'
+
     def json_sql_subquery(self, sql, alias, columns):
         """Build JSON objects from the query's selected names and native values."""
         row = self.adaptSqlName(alias)
@@ -204,6 +222,108 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         terms = [f"'{text.replace(chr(39), chr(39) * 2)}'" if literal
                  else f"COALESCE(CAST(({text}) AS TEXT), '')" for text, literal in parts]
         return f"({' || '.join(terms) or chr(39) * 2})"
+
+    def collection_join(self, source, rows, outer, alias, owner, projected, target, windows):
+        """Without LATERAL, rank by owner before grouping the retained rows."""
+        table, parent, keys = owner()
+        if not keys:
+            raise UnsupportedFeatureError('SQLite limited aggregation requires an owner primary key')
+        q = self.adaptSqlName
+        inner = projected or source
+        inner.joins.append(f'JOIN {table} AS {q(parent)} ON 1=1')
+        used = {c.sqlname.casefold() for c in target.columns.values()}
+        used.update(c.name.casefold() for c in inner.result_columns)
+
+        def private(name):
+            while name.casefold() in used:
+                name += '_'
+            return q(name)
+
+        partitions, groups, tests = [], [], []
+        for i, key in enumerate(keys):
+            name = private(f'__asq_owner_{i}')
+            inner.columns += f', {key} AS {name}'
+            if inner.group_by:
+                inner.group_by += ', ' + key
+            part = key
+            if projected:
+                part = f'{q(source.maintable_as)}.{name}'
+                source.columns += f', {part} AS {name}'
+            partitions.append(part)
+            group = f'{q(outer.maintable_as)}.{name}'
+            rows.columns += f', {group} AS {name}'
+            outer.columns += f', {group} AS {name}'
+            groups.append(group)
+            tests.append(f'{alias}.{name} = {key}')
+        if projected:
+            source.maintable = f'({inner.get_sqltext(self)})'
+            on = ' AND '.join(f'{part} = {key}' for part, key in zip(partitions, keys, strict=True))
+            source.joins.append(f'JOIN {table} AS {q(parent)} ON {on}')
+        if source.limit:
+            rank = private('__asq_rank')
+            source.columns += (f', ROW_NUMBER() OVER (PARTITION BY {", ".join(partitions)} '
+                               f'ORDER BY {source.order_by}) AS {rank}')
+            rows.where = f'{q(rows.maintable_as)}.{rank} <= {source.limit}'
+            source.order_by, source.limit = '', None
+        partition = f'PARTITION BY {", ".join(groups)} '
+        rows.columns = rows.columns.replace('\x00partition\x00', partition)
+        if q(parent) + '.' in rows.columns:
+            on = ' AND '.join(f'{part} = {key}' for part, key in zip(groups, keys, strict=True))
+            rows.joins.append(f'JOIN {table} AS {q(parent)} ON {on}')
+        rows.maintable = f'({source.get_sqltext(self)})'
+        outer.maintable = f'({rows.get_sqltext(self)})'
+        if windows:
+            columns = [f'{q(rows.maintable_as)}.*']
+            for name, (aggregate, position) in windows.items():
+                columns.append(f'{aggregate} OVER ({partition}ORDER BY {position} '
+                               f'ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS {name}')
+            outer.maintable = (f'(SELECT {", ".join(columns)} FROM {outer.maintable} '
+                               f'AS {q(rows.maintable_as)})')
+        outer.group_by = ', '.join(groups)
+        return f'LEFT JOIN ({outer.get_sqltext(self)}) AS {alias} ON ' + ' AND '.join(tests)
+
+    def query_choice_join(self, source, outer, alias, owner):
+        """Rank the projected groups once per owner, retaining native SQLite types."""
+        table, parent, keys = owner()
+        if not keys:
+            raise UnsupportedFeatureError('SQLite query selection requires an owner primary key')
+        q = self.adaptSqlName
+        source.joins.append(f'JOIN {table} AS {q(parent)} ON 1=1')
+        partitions, tests = [], []
+        names = {field.name.casefold() for field in source.result_columns}
+
+        def private(name):
+            while name.casefold() in names:
+                name += '_'
+            return q(name)
+
+        for index, key in enumerate(keys):
+            name = private(f'__asq_owner_{index}')
+            source.columns += f', {key} AS {name}'
+            if source.group_by:
+                source.group_by += ', ' + key
+            partitions.append(f'{q(outer.maintable_as)}.{name}')
+            tests.append(f'{alias}.{name} = {key}')
+        if q(parent) + '.' in outer.where:
+            # A post-group condition can bind another field of the owner.
+            # The ranking SELECT is a separate scope from the grouped SELECT.
+            on = ' AND '.join(f'{part} = {key}' for part, key in zip(partitions, keys, strict=True))
+            outer.joins.append(f'JOIN {table} AS {q(parent)} ON {on}')
+        rank = private('__asq_rank')
+        outer.columns += ', ' + ', '.join(partitions)
+        outer.columns += (f', ROW_NUMBER() OVER (PARTITION BY {", ".join(partitions)} '
+                          f'ORDER BY {outer.order_by}) AS {rank}')
+        outer.order_by, outer.limit = '', None
+        outer.maintable = f'({source.get_sqltext(self)})'
+        tests.append(f'{alias}.{rank} = 1')
+        return f'LEFT JOIN ({outer.get_sqltext(self)}) AS {alias} ON ' + ' AND '.join(tests)
+
+    def choice_join(self, plan, alias, keys, *, physical_table=None):
+        # SQLite has no LATERAL. Compare the entire key to one correlated row.
+        base = self.adaptSqlName(plan.maintable_as)
+        plan.columns = ", ".join(f"{base}.{key}" for key in keys)
+        match = ", ".join(f"{alias}.{key}" for key in keys)
+        return f"LEFT JOIN {physical_table or plan.maintable} AS {alias} ON ({match}) = ({plan.get_sqltext(self)})"
 
     def compileSql(self, maintable, columns, distinct='', joins=None, where=None,
                    group_by=None, having=None, order_by=None, limit=None, offset=None,

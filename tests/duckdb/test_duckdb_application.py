@@ -183,3 +183,13 @@ def test_compiled_query_runs_directly_on_duckdb():
     query = adapter.prepare_sql('SELECT :id AS first, :ID AS second', {'id': 2, 'ID': 3}, {})
     with duckdb.connect(':memory:') as native:
         assert native.execute(query.sql, dict(query.params)).fetchone() == (2, 3)
+
+
+def test_fetch_row_factory_without_driver_hook(db):
+    customers = db.table('sales.customer')
+    customers.sql_insert([{'id': 1, 'name': 'Ada'}, {'id': 2, 'name': None}])
+    query = customers.query('$name AS label, $id', order_by='$id')
+    assert query.fetch(row_factory=tuple) == [('Ada', 1), (None, 2)]
+    assert query.fetch(row_factory=dict) == [{'label': 'Ada', 'id': 1}, {'label': None, 'id': 2}]
+    assert query.fetch(row_factory=lambda label, id: label or str(id)) == ['Ada', '2']
+    assert query.fetch()[0]['label'] == 'Ada'
