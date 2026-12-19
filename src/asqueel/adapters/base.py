@@ -73,6 +73,12 @@ class SqlDbAdapter:
     def read_compiler(self, model, db):
         return QueryCompiler(model, self, _db=db)
 
+    def extract_part(self, part, field):
+        return f'EXTRACT({part} FROM {field})'
+
+    def year_range(self, field, year, column):
+        return None
+
     def choice_order(self, expression, direction):
         return f"{expression} {direction} NULLS LAST"
 

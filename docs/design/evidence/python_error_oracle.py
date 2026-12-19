@@ -127,9 +127,9 @@ def native_factory(dsn):
     (folder / 'model' / 'item.py').write_text(
         'class Table:\n'
         '    def config_db(self, pkg):\n'
-        "        columns = pkg.tables().table('item', pkey='id').columns()\n"
-        "        columns.column('id', dtype='I')\n"
-        "        columns.column('name', dtype='T')\n" + hooks)
+        "        item = pkg.tables().table('item', pkey='id')\n"
+        "        item.column('id', dtype='I')\n"
+        "        item.column('name', dtype='T')\n" + hooks)
 
     class Native:
         directory = layout  # the folder lives as long as Native

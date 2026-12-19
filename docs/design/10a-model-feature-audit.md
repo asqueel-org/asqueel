@@ -74,7 +74,7 @@ Fonti nuove principali: `N:src/asqueel/elements.py:258`, `:275`, `:295`, `:312`,
 ## Prove riproducibili sul percorso dichiarazione → compiler
 
 Prova offline effettivamente eseguita: creare `SqlBuilder`, una tabella `p.t`
-con PK `id`, aggiungere una virtuale `v` a `table.virtual_columns()`, chiamare
+con PK `id`, aggiungere una virtuale `v` alla tabella, chiamare
 `resolve_model(builder)` e poi `PostgresCompiler(model).select('p.t', columns='$v')`.
 
 | Dichiarazione di v | Risultato osservato |

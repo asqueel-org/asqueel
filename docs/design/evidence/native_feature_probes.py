@@ -12,33 +12,31 @@ def recipe_for(feature):
     class Recipe(SqlDatabaseConfig):
         def main(self, root):
             tables = root.db('audit').schemas().schema('app').tables()
-            customer = tables.table('customer', pkey='id').columns()
+            customer = tables.table('customer', pkey='id')
             customer.column('id', dtype='I')
             customer.column('name', dtype='T')
             table = tables.table('invoice', pkey='id')
-            columns = table.columns()
-            columns.column('id', dtype='I')
-            columns.column('amount', dtype='N')
-            columns.column('customer_id', dtype='I').relation(
+            table.column('id', dtype='I')
+            table.column('amount', dtype='N')
+            table.column('customer_id', dtype='I').relation(
                 'app.customer.id', x_name='customer', foreign_key=True)
-            virtuals = table.virtual_columns()
             if feature == 'formula':
-                virtuals.formulaColumn('double', sql_formula='$amount * 2', dtype='N')
+                table.formulaColumn('double', sql_formula='$amount * 2', dtype='N')
             elif feature == 'formula_chain':
-                virtuals.formulaColumn('double', sql_formula='$amount * 2', dtype='N')
-                virtuals.formulaColumn('quad', sql_formula='$double * 2', dtype='N')
+                table.formulaColumn('double', sql_formula='$amount * 2', dtype='N')
+                table.formulaColumn('quad', sql_formula='$double * 2', dtype='N')
             elif feature == 'alias':
-                virtuals.aliasColumn('customer_name', relation_path='@customer.name')
+                table.aliasColumn('customer_name', relation_path='@customer.name')
             elif feature == 'formula_select':
-                virtuals.formulaColumn('value', select='SELECT 1', dtype='I')
+                table.formulaColumn('value', select='SELECT 1', dtype='I')
             elif feature == 'formula_exists':
-                virtuals.formulaColumn('value', exists='SELECT 1', dtype='B')
+                table.formulaColumn('value', exists='SELECT 1', dtype='B')
             elif feature == 'subquery':
-                virtuals.subQueryColumn('value', query='SELECT 1', mode='json')
+                table.subQueryColumn('value', query='SELECT 1', mode='json')
             elif feature == 'python':
-                virtuals.pyColumn('value', py_method='compute_value', dtype='N')
+                table.pyColumn('value', py_method='compute_value', dtype='N')
             elif feature == 'composite_value':
-                table.composites().compositeColumn('key_pair', columns='id,customer_id')
+                table.compositeColumn('key_pair', columns='id,customer_id')
     return Recipe
 
 

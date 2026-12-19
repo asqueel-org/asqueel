@@ -104,6 +104,7 @@ def test_invalid_virtual_choices(options):
 
 
 @pytest.mark.parametrize("selector", [
+    "@(query=(columns=$id))", "@(group_by=$id)", "@(columns=$id)",
     "@(limit=2)", "@(limit=0)", "@(order_by=)", "@(unknown=$id)", "@(table='app.invoice')",
     "@(order_by=$id,order_by=$total)", "@($total>0, $id>1)",
 ])
@@ -143,3 +144,28 @@ def test_query_source_rejects_ambiguous_or_incomplete_declarations(opts):
     with pytest.raises(ValueError):
         customer.virtualRelation("bad", **opts)
         config.validate_source()
+
+
+@pytest.mark.parametrize("spec", [
+    "pivot=($year,[])", "pivot=($year,[2026:2022])", "pivot=($year,[1:999999999])",
+    "pivot=($year, :years)", "pivot=($year,[1,1])", "pivot=($year,['paid','Paid'])",
+    "pivot=($year,[1]), pivot=($year,[2])", "pivot=(EXTRACT(WHAT FROM $year),[1])",
+    "pivot=($year,[1,'two'])", "pivot=($year,[1,])", "pivot=($year,[bad])",
+])
+def test_invalid_pivot(spec):
+    recipe, _, _ = source()
+    t = AsqueelDb(recipe).table("app.customer")
+    with pytest.raises(ValueError, match="pivot"):
+        t.query(f"@invoices.aggr(count() AS n,{spec})").compiled
+
+
+def test_pivot_names_and_collisions():
+    recipe, _, _ = source()
+    t = AsqueelDb(recipe).table("app.customer")
+    columns = "@invoices.aggr(sum($total),pivot=($year,[2025,2022]))"
+    assert [c["name"] for c in t.query(columns).columns] == ["_at_invoices_total_sum_2025",
+                                                            "_at_invoices_total_sum_2022"]
+    with pytest.raises(ValueError, match="Duplicate"):
+        t.query(f"$id AS _at_invoices_total_sum_2025,{columns}").compiled
+    with pytest.raises(ValueError, match="scalar"):
+        t.query("@invoices.aggr(to_json($id) AS rows,pivot=($year,[1]))").compiled

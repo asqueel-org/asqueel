@@ -10,32 +10,29 @@ from .read_composition import _derived_type, _fields, _origins, _Rows, join_proj
 from .projected_relations import ColumnOrigin
 
 
-def _source(ctx, alias, relation, curr, path, inline=None):
+def _source(ctx, alias, relation, curr, path):
     attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
     if attrs.get('ask'):
         raise UnsupportedFeatureError('Virtual aggregates with ask are not supported')
-    if inline is not None and attrs.get('query') is not None:
-        raise ValueError('This relation already has a query source')
-    query = dict(inline if inline is not None else attrs['query'])
-    inherited = inline is not None or bool(attrs.get('relation'))
+    query = dict(attrs['query'])
+    inherited = bool(attrs.get('relation'))
     validate_query(query, inherited=inherited)
     where = query.get('where', '')
     ctx.bindings.check_sql(where)
-    if inline is None:
-        # A simple owner binding and #THIS.field describe the same correlation.
-        def bind(match):
-            value = attrs.get(match['parameter'])
-            if match['parameter'].startswith('var_') and isinstance(value, str) and re.fullmatch(r'\$\w+', value):
-                return '#THIS.' + value[1:]
-            return match[0]
 
-        where = substitute_parameters(where, bind, ctx.adapter.dialect)
-        where = ctx._virtual_many_condition(dict(attrs, condition=where), curr, alias) or ''
+    # A simple owner binding and #THIS.field describe the same correlation.
+    def bind(match):
+        value = attrs.get(match['parameter'])
+        if match['parameter'].startswith('var_') and isinstance(value, str) and re.fullmatch(r'\$\w+', value):
+            return '#THIS.' + value[1:]
+        return match[0]
+
+    where = substitute_parameters(where, bind, ctx.adapter.dialect)
+    where = ctx._virtual_many_condition(dict(attrs, condition=where), curr, alias) or ''
     if inherited:
-        if inline is None:
-            prefix = path.rpartition('.')[0]
-            path = '.'.join(filter(None, (prefix, attrs['relation'])))
-            relation = ctx._choice_edge(curr, path)
+        prefix = path.rpartition('.')[0]
+        path = '.'.join(filter(None, (prefix, attrs['relation'])))
+        relation = ctx._choice_edge(curr, path)
         if getattr(relation, 'tag', None) == 'virtualRelation' and (relation.attributes.get('limit') or 0) > 1:
             raise UnsupportedFeatureError('Cannot flatten a query over a limited collection')
         curr, alias, target, where, _ = ctx._many_source(relation, curr, alias, path, '@', where)
@@ -100,12 +97,12 @@ def _owner_source(ctx, owner, base):
 
 def select_query_field(ctx, alias, bindings, relation, curr, path, choice, spec, present):
     attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
-    owner, base, target, query = _source(ctx, alias, relation, curr, path, spec.query)
+    owner, base, target, query = _source(ctx, alias, relation, curr, path)
     order = spec.order
     if not order and attrs.get('order_by'):
         order = ordering(split_sql(attrs['order_by']))
     condition = spec.condition
-    if spec.query is None and attrs.get('condition'):
+    if attrs.get('condition'):
         extra = ctx._virtual_many_condition(attrs, curr, alias)
         condition = f'({extra}) AND ({condition})' if condition else extra
     if condition:

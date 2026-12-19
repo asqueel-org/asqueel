@@ -178,6 +178,10 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         return (f"(SELECT COALESCE(group_concat({row}.value, {row}.separator), '') "
                 f'FROM ({sql}) AS {row})')
 
+    def extract_part(self, part, field):
+        fmt = dict(YEAR='%Y', MONTH='%m', DAY='%d', HOUR='%H', MINUTE='%M', SECOND='%S')[part]
+        return f"CAST(strftime('{fmt}', {field}) AS INTEGER)"
+
     def collection_json(self, fields, position, windows):
         aggregate = f'json_group_array(json_object({self.json_arguments(fields)}))'
         if not position:

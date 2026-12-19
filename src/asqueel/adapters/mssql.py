@@ -203,6 +203,9 @@ class SqlDbAdapter(SqlDbBaseAdapter):
     def can_pick_member(self, column):
         return super().can_pick_member(column) and column.dtype != 'T'
 
+    def extract_part(self, part, field):
+        return f'DATEPART({part}, {field})'
+
     def choice_order(self, expression, direction):
         return f"CASE WHEN {expression} IS NULL THEN 1 ELSE 0 END, {expression} {direction}"
 

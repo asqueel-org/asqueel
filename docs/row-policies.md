@@ -14,11 +14,10 @@ table = tables.table('invoice', pkey='id',
     x_partition=dict(field='organization_id', current='organization',
                      allowed='allowed_organizations', include_null=True),
     x_draft_field='draft', x_logical_deletion_field='deleted_at')
-columns = table.columns()
-columns.column('id', dtype='L')
-columns.column('organization_id', dtype='L')
-columns.column('draft', dtype='B')
-columns.column('deleted_at', dtype='DHZ')
+table.column('id', dtype='L')
+table.column('organization_id', dtype='L')
+table.column('draft', dtype='B')
+table.column('deleted_at', dtype='DHZ')
 ```
 
 `x_partitions=[...]` permette più dimensioni, combinate in AND; non si può

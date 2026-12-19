@@ -21,7 +21,7 @@ def _order(ctx, attrs, keys):
 
 
 def limited_source(ctx, alias, bindings, relation, curr, path):
-    attrs = relation.attributes
+    attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
     kind = ctx.child_context_type()
     projected = query = direct_options = None
     if attrs.get('query') is not None:
@@ -40,8 +40,8 @@ def limited_source(ctx, alias, bindings, relation, curr, path):
         consumer.set_projection(rows.inner_rows, kind)
     else:
         owner, base, target, where, _ = ctx._many_source(relation, curr, alias, path, 'aggr')
-        sort = _order(ctx, attrs, target.pkeys)
-        direct_options = dict(table=target.fullname, where=where, order_by=sort, limit=attrs['limit'])
+        sort = _order(ctx, attrs, target.pkeys) if attrs.get('limit') else None
+        direct_options = dict(table=target.fullname, where=where, order_by=sort, limit=attrs.get('limit'))
         source = ctx.subquery(dict(direct_options, columns='1'), owner, base, bindings, plan_only=True)
         source.columns = ctx.adapter.adaptSqlName(source.maintable_as) + '.*'
         consumer = kind(ctx.model, target, None, ctx.adapter, ctx.snapshot, parent=ctx,
@@ -84,11 +84,14 @@ class Collection:
         quote = self.consumer.adapter.adaptSqlName
         return f'{quote(self.alias)}.{quote(name)}'
 
-    def measure(self, expression):
+    def measure(self, expression, condition=None):
         # The scalar grammar produces exactly one top-level aggregate call.
         function, arg = expression[:-1].split('(', 1)
         distinct = arg.startswith('DISTINCT ')
         arg = arg.removeprefix('DISTINCT ')
+        if condition:
+            item = '1' if arg == '*' else arg
+            arg = f'CASE WHEN {condition} THEN {item} END'
         value = '*' if arg == '*' else self.value(arg)
         ref = self.output(f"{function}({'DISTINCT ' if distinct else ''}{value})")
         return f'COALESCE({ref}, 0)' if function == 'COUNT' else ref

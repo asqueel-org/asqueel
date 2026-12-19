@@ -27,9 +27,8 @@ class Shop(SqlDatabaseConfig):
         table = database.packages().package("sales", sqlschema="sales", sqlprefix=False).tables().table(
             "customer", pkey="id", name_long="Customers",
         )
-        columns = table.columns()
-        columns.column("id", dtype="L")
-        columns.column("name", dtype="T", name_long='Name')
+        table.column("id", dtype="L")
+        table.column("name", dtype="T", name_long='Name')
 
 
 db = AsqueelDb(Shop)

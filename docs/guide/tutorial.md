@@ -66,8 +66,8 @@ Import the public application interfaces and standard Python value types:
 :::
 
 Define the model in a recipe. `main()` creates the schema and calls one method
-per table. Each method defines that table's columns, relations and formulas,
-reusing its `columns()` and `virtual_columns()` handles:
+per table. Each method declares columns, relations and formulas directly
+on its table.
 
 :::{literalinclude} _examples/shop_tutorial.py
 :language: python

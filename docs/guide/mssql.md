@@ -25,9 +25,9 @@ class Recipe(SqlDatabaseConfig):
         db = root.db('example', implementation='mssql')
         db.connection('main', database='example', host='127.0.0.1', port=1433,
                       user='app', password='secret')
-        columns = db.packages().package('app', sqlschema='app', sqlprefix=False).tables().table('item', pkey='id').columns()
-        columns.column('id', dtype='I')
-        columns.column('name', dtype='T')
+        item = db.packages().package('app', sqlschema='app', sqlprefix=False).tables().table('item', pkey='id')
+        item.column('id', dtype='I')
+        item.column('name', dtype='T')
 ```
 
 SQL Server takes connection fields; a `dsn` or conninfo string is refused.

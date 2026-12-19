@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from itertools import count
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 import re
 from typing import Any
 
@@ -26,6 +26,7 @@ from ._sql_bindings import SqlBindings
 from ._sql_parameters import parameter_matches
 from ._sql_predicates import is_predicate
 from ._subquery_registry import SubqueryRegistry, reusable_exists, reuse_projected_order
+from ._pivot import expand_measures
 from ._many_aggregates import SCALAR_AGGREGATES, aggregate_columns, scalar_aggregate
 from .sql_compiled_query import SqlCompiledQuery
 
@@ -769,22 +770,7 @@ class _TreeContext:
         expression = self._named_choices(expression, origin)
         for match in _MANY_CALL.finditer(expression):
             if match['direct']:
-                arguments, end = self._many_arguments(expression, match.end(), '@')
-                choice, end = self._row_path(expression, '@', arguments, end)
-                spec = choice.steps[0][1]
-                if spec.query is not None:
-                    attrs = dict(name='@', query=spec.query, condition=spec.condition, limit=1)
-                else:
-                    if not spec.table or not spec.condition:
-                        raise ValueError('Standalone @() requires table and condition')
-                    attrs = dict(name='@', table=spec.table, condition=spec.condition)
-                direct = SimpleNamespace(tag='virtualRelation', attributes=attrs)
-                default = choice_name('', choice) if projection else None
-                choice.steps[0] = (None, Selection('', spec.order))
-                token = self._defer_many(direct, origin, '@', expression=choice, default=default)
-                return expression[:match.start()] + token + self.expand_many_operations(
-                    expression[end:], curr=origin, projection=projection)
-
+                raise ValueError('A row selector requires a relation: @relation.@(...).field')
             curr, segments = self._many_path(origin, match[1])
             node = None
             for index, name in enumerate(segments):
@@ -811,8 +797,6 @@ class _TreeContext:
                     order_by = None
                     if operation in _ROW_CHOICES:
                         choice, end = self._row_path(expression, operation, arguments, end)
-                        if any(step.table for _, step in choice.steps):
-                            raise ValueError('table is only valid on a standalone @()')
                         if self._named_choice(curr, segments[-1]) is not None and not arguments:
                             choice.steps[0] = (None, Selection('', (), operator=''))
                         default = choice_name(match[1], choice) if projection else None
@@ -909,8 +893,6 @@ class _TreeContext:
                 raise UnsupportedFeatureError('Navigate query results through a projected key')
             if (attrs.get('limit') or 0) > 1 or (projected and attrs.get('limit') != 1 and not attrs.get('one_one')):
                 from ._limited_relation import collection, select_member
-                if spec.query is not None:
-                    raise UnsupportedFeatureError('Inline query over a collection query')
                 group = collection(self, alias, bindings, relation, curr, path)
                 terminal = index + 1 == len(choice.steps) and choice.aggregate is None
                 member = select_member(self, group, spec, present, choice, terminal)
@@ -920,10 +902,8 @@ class _TreeContext:
                 curr = target.relations
                 present = self.field(target, alias, pk)
                 continue
-            if spec.query is not None or projected:
+            if projected:
                 from ._relation_query import select_query_field
-                if index + 1 != len(choice.steps) or choice.aggregate is not None:
-                    raise UnsupportedFeatureError('Navigate query results through a projected key')
                 return select_query_field(self, alias, bindings, relation, curr, path, choice, spec, present)
             owner, base, target, where, _ = self._many_source(
                 relation, curr, alias, path, '@', spec.condition
@@ -1017,10 +997,9 @@ class _TreeContext:
         """Only a projection can expand into several named results."""
         if not projection:
             raise UnsupportedFeatureError('aggr is supported only in projections')
-        measures = aggregate_columns(arguments, path)
         columns = []
-        for expression, name, aggregate, default in measures:
-            token = self._defer_many(relation, curr, path, expression=expression,
+        for expression, name, aggregate, default, bucket in expand_measures(arguments, path):
+            token = self._defer_many(relation, curr, path, expression=expression, bucket=bucket,
                                      aggregate=aggregate, order_by=order_by, default=default)
             columns.append(f'{token} AS {self.adapter.asTranslator(name)}' if name else token)
         return ','.join(columns)
@@ -1140,19 +1119,36 @@ class _TreeContext:
                 where = ' AND '.join(f'({item})' for item in [where, *conditions])
         return curr, alias, target, where, source
 
+    def share_table_measures(self, curr, path):
+        return False
+
     def _compile_many_column(self, alias, bindings, *, relation, curr, path, expression,
-                             aggregate=None, order_by=None, predicate=None):
+                             aggregate=None, order_by=None, predicate=None, bucket=None):
         """Correlate a many edge with its owner, then use the select_* algorithm."""
         if isinstance(expression, RowChoice):
             return self._chosen_field(alias, bindings, relation, curr, path, expression)
         attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
-        if (attrs.get('limit') or 0) > 1 or attrs.get('query') is not None:
+        condition = predicate
+        if bucket is not None:
+            # Preserve the grouped plan when a date bucket is an indexable interval.
+            if not attrs and bucket.part == 'YEAR' and bucket.field.startswith('$'):
+                target = self.model.table(relation.attr['joiner']['many_relation'])
+                field = target.columns.get(bucket.field[1:])
+                condition = self.adapter.year_range(bucket.field, bucket.value, field)
+            if condition is None:
+                from ._limited_relation import collection
+                group = collection(self, alias, bindings, relation, curr, path)
+                return group.measure(expression, condition=bucket.condition(self.adapter))
+        direct_measures = (attrs.get('table') and not attrs.get('limit')
+                           and aggregate is None and predicate is None
+                           and self.share_table_measures(curr, path))
+        if direct_measures or (attrs.get('limit') or 0) > 1 or attrs.get('query') is not None:
             from ._limited_relation import limited_expression
             return limited_expression(self, alias, bindings, relation, curr, path, expression,
                                       aggregate, order_by, predicate)
         exists = predicate is not None
         curr, alias, target, where, source = self._many_source(
-            relation, curr, alias, path, 'exists' if exists else 'aggr', predicate)
+            relation, curr, alias, path, 'exists' if exists else 'aggr', condition)
         options = dict(table=target.fullname, columns=expression, where=where)
         if aggregate in ('join', 'to_json', 'to_xml'):
             if order_by is None and getattr(relation, 'tag', None) == 'virtualRelation':

@@ -6,6 +6,26 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.13] — 2026-12-19
+
+### Added
+
+- `@invoices.aggr(count() AS n, sum($total) AS total, pivot=(EXTRACT(YEAR FROM $date), [2022:2026]))`
+  expands measures in domain order on all five Python adapters (#75).
+  The range includes 2022 through 2025. Explicit lists also work.
+
+### Changed
+
+- Row selectors require a relation, for example
+  `@invoices.@($total > 10, order_by=$date DESC).id`. Move standalone
+  sources and inline `table=` or `query=` options to a named
+  `virtualRelation` in the Python model. Existing `@max` and `@min`
+  selectors on relations keep their syntax.
+- Examples now declare columns, formulas and indexes directly on the table.
+  The explicit collection forms remain supported (#132).
+- PostgreSQL shares scalar measures on a virtual relation declared with
+  `table=`, including the previous 90 days in benchmark C12 (#127).
+
 ## [0.10.12] — 2026-12-19
 
 ### Upgrade from 0.10.11

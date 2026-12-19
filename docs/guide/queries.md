@@ -537,7 +537,6 @@ sort fields and the field read from the selected row.
 | `@invoices.@max($date,$time ASC).number` | `_at_invoices_at_max_date_time_asc_number` |
 | `@invoices.@().number` | `_at_invoices_at_number` |
 | `@invoices.@($status='paid',order_by=$date DESC).number` | `_at_invoices_at_status_date_desc_number` |
-| `@(table='sales.invoice',condition=$customer_id=#THIS.id,order_by=$total DESC).id` | `_at_sales_invoice_customer_id_total_desc_id` |
 | `@latest_paid.number` | `_at_latest_paid_number` |
 | `@invoices.sum($total) AS billed` | `billed` |
 
@@ -845,15 +844,16 @@ Filtering on a selected field in the outer `where` can remove the customer.
 @relation.@([condition,] [order_by=ordering]).field
 @relation.@max(term [, term ...]).field
 @relation.@min(term [, term ...]).field
-@(table='package.table', condition=predicate [, order_by=ordering]).field
 ~~~
 
 The first condition can be positional or written as `condition=...`.
 Inside it, `$field` and `@relation.field` refer to the candidate row.
 Use `#THIS.id` for the immediate owner and `:name` for a bound input.
-A standalone example is
-`@(table='sales.invoice', condition=$customer_id=#THIS.id, order_by=$total DESC).id`.
-Give the table a correlation, otherwise every parent can select the same row.
+A selector requires an existing relation. Its table, pairing and any
+grouping come from the model. For example, use
+`@invoices.@($total > :floor, order_by=$date DESC).id`.
+The only options inside the selector are `condition`, `order_by` and
+the optional explicit `limit=1`.
 Supply input values at query construction or with `fetch(floor=100)`.
 Keep the expression text in application code.
 
@@ -1057,7 +1057,7 @@ as `@large_invoices.max(@lines.sum($amount))`. For a to-one prefix use
 ## Aggregate related rows with aggr()
 
 `@relation.aggr(...)` computes aggregates over the rows of a to-many relation
-and returns one value per row of the query:
+and returns one column per measure for each row of the query:
 
 ```python
 try:
@@ -1104,6 +1104,56 @@ q = db.table("sales.invoice").query(
 )
 rows = q.fetch(minimum=2)
 ```
+
+### Pivot measures into columns
+
+C03 asks for the number and total of invoices per customer for each year
+from 2022 through 2025. Specify the dimension and its values once inside
+`aggr()`. The relation supplies the customer key.
+
+~~~python
+q = db.table("invc.customer").query(
+    "$id, $account_name, "
+    "@invoices.aggr(count() AS n, sum($total) AS total, "
+    "pivot=(EXTRACT(YEAR FROM $date), [2022:2026]))",
+    order_by="$id",
+)
+~~~
+
+The upper bound is exclusive. The columns after `account_name` are
+`n_2022`, `total_2022`, `n_2023`, `total_2023`, `n_2024`, `total_2024`,
+`n_2025` and `total_2025`. For a customer without invoices in a given year,
+the count is zero and the total is NULL. An invoice with a NULL total
+still contributes to the count.
+
+Use a field or formula for a dimension already present on the child.
+A list keeps its written order. These examples show alternative projections.
+
+~~~python
+"@invoices.aggr(sum($total) AS total, pivot=($year, [2025, 2022]))"
+"@invoices.aggr(count() AS n, pivot=($status, ['paid', 'pending', 'overdue']))"
+"@invoices.aggr(sum($total) AS total, pivot=(EXTRACT(MONTH FROM $date), [1:13]))"
+~~~
+
+- The domain is a nonempty integer range `[start:stop]` or a list of integers
+  or quoted words made of letters, digits and underscores. Use one type per
+  list. Negative integers use the suffix `minus_` followed by their magnitude.
+- The projection is fixed at compilation. The compiler does not query the
+  data to discover values. To change the domain, build a new query.
+  Ordinary filter parameters can still change at fetch time.
+- Use `count()`, `sum`, `avg`, `min` or `max`. Each alias receives a suffix
+  for each value. Omit the alias to use the standard aggregate name.
+  Computed measures need a simple `AS` alias. Duplicate names are errors.
+  A pivot can expand to at most 1,024 columns, subject to database limits.
+- A virtual relation applies its pairing, filters and per-owner limit before
+  the pivot. Values outside the domain and NULL dimensions contribute to
+  none of the measures.
+- The adapter translates `EXTRACT` on a field or path. SQL Server uses
+  `DATEPART` and SQLite uses `strftime` with integer conversion. PostgreSQL
+  can turn a year on a physical date into a half-open date interval and
+  combine compatible measures in a single grouped join.
+
+### Count the rows of the query
 
 For a count of the query's own rows, use an SQL aggregate:
 
@@ -1250,6 +1300,29 @@ creates no physical inverse. The model accepts positive integer limits.
 Inline `@(...)` always selects one optional row. Combining `one_one=True`
 with a limit above one is an error.
 
+### Aggregate a window relative to each invoice
+
+In C12 each invoice looks back 90 days for the same customer. Declare
+the source on the invoice table. The end of the interval is exclusive,
+so invoices from the current day do not contribute.
+
+~~~python
+invoice.virtualRelation(
+    "prev90", table="invc.invoice",
+    condition="$customer_id = :var_customer AND $date >= :var_from AND $date < :var_date",
+    var_customer="$customer_id", var_from="$date - 90", var_date="$date",
+)
+
+q = db.table("invc.invoice").query(
+    "$id, $inv_number, $customer_id, $date, $total, "
+    "@prev90.aggr(count() AS prev90_n, sum($total) AS prev90_total)",
+    where="$date >= :start", order_by="$id",
+)
+~~~
+
+PostgreSQL computes both measures in a single lateral join. An empty
+window yields zero for `prev90_n` and NULL for `prev90_total`.
+
 ### Keep the last N rows per owner
 
 In the invoicing benchmark, C13 asks for each customer's three latest
@@ -1362,36 +1435,32 @@ q = customers.query(
 )
 ~~~
 
-For an inline definition, put the query options in parentheses. Enclose
-the column list in parentheses too. `#THIS.id` refers to the current
-customer. Inline selection always returns at most one row per owner.
+To choose a product **per invoice**, declare a collection on the invoice
+in the model. It inherits the pairing and filters of `@rows`.
 
 ~~~python
-best = (
-    "@(query=(table='invc.invoice_row',"
-    "columns=($product_id, SUM($quantity) AS units, SUM($tot_price) AS revenue),"
-    "where=@invoice_id.customer_id=#THIS.id, group_by=$product_id),"
-    "order_by=$revenue DESC)"
+invoice.virtualRelation(
+    "product_totals", relation="@rows",
+    query=dict(
+        columns="$product_id, SUM($quantity) AS units, SUM($tot_price) AS revenue",
+        group_by="$product_id",
+    ),
 )
-q = customers.query(f"$id, {best}.product_id AS product, {best}.units AS units")
 ~~~
 
-If the relationship already exists, inherit its table, pairing and filters.
-The following example chooses a product **per invoice**.
+In the read, select one row from that collection. This example only
+considers products with more than ten units sold.
 
 ~~~python
-best = (
-    "@rows.@(query=(columns=($product_id, SUM($quantity) AS units,"
-    "SUM($tot_price) AS revenue), group_by=$product_id), order_by=$revenue DESC)"
-)
+best = "@product_totals.@($units > 10, order_by=$revenue DESC)"
 q = invoices.query(f"$id, {best}.@product_id.description AS item, {best}.units AS units")
 ~~~
 
 | Scope | Options and meaning |
 |---|---|
-| Source | Use `query=dict(...)` in a declaration or `query=(...)` inline. Provide `table` and `where` together for a standalone source. With `relation=` or a path prefix, omit `table` and optionally add `where`. |
-| Input rows | `where` refers to source columns. Use `:var_name` in the model or `#THIS.field` inline to correlate an owner. Ordinary `:name` inputs can be rebound at fetch. |
-| Groups | `columns` defines the output. Project every `group_by` key, then named measures using `SUM`, `COUNT`, `MIN`, `MAX` or `AVG`. Optional `having` filters groups. Use `group_by=($a,$b)` inline for several keys. |
+| Source | Declare `query=dict(...)` on the model. Supply `table` and `where` together, or inherit the table from `relation=` and optionally add `where`. |
+| Input rows | `where` refers to source columns. Use `:var_name` or `#THIS.field` in the model to correlate an owner. Ordinary `:name` inputs can be rebound at fetch. |
+| Groups | `columns` defines the output. Project every `group_by` key, then named measures using `SUM`, `COUNT`, `MIN`, `MAX` or `AVG`. Optional `having` filters groups. Use `group_by="$a,$b"` for several keys. |
 | Selection | The outer `condition` and `order_by` see projected names. Ties use the group keys in ascending order. For an ungrouped selection, project the source primary key. |
 
 Without `limit=1` or `one_one=True`, a named relation stays a collection.

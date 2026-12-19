@@ -13,9 +13,9 @@ class Recipe(SqlDatabaseConfig):
     def main(self, root):
         db = root.db()
         db.connection(name='/absolute/path/example.db', implementation='sqlite')
-        columns = db.packages().package('app', sqlschema='app', sqlprefix=False).tables().table('item', pkey='id').columns()
-        columns.column('id', dtype='I')
-        columns.column('name', dtype='T')
+        item = db.packages().package('app', sqlschema='app', sqlprefix=False).tables().table('item', pkey='id')
+        item.column('id', dtype='I')
+        item.column('name', dtype='T')
 ```
 
 Use an absolute filename for repeatable CLI and Python access. `connection.name`

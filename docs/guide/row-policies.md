@@ -37,12 +37,11 @@ class Documents(SqlDatabaseConfig):
             draftField="draft",
             logicalDeletionField="deleted_at",
         )
-        columns = table.columns()
-        columns.column("id", dtype="I")
-        columns.column("organization_id", dtype="I")
-        columns.column("title", dtype="T")
-        columns.column("draft", dtype="B")
-        columns.column("deleted_at", dtype="DHZ")
+        table.column("id", dtype="I")
+        table.column("organization_id", dtype="I")
+        table.column("title", dtype="T")
+        table.column("draft", dtype="B")
+        table.column("deleted_at", dtype="DHZ")
 ```
 
 Build with `db = AsqueelDb(Documents)` and close it when finished. The

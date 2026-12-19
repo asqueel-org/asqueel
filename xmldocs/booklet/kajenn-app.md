@@ -34,11 +34,11 @@ class ChatArchive(SqlDatabaseConfig):
     def main(self, root):
         db = root.db()
         db.connection(name="/srv/myapp/data/chat.db", implementation="sqlite")
-        columns = db.schemas().schema("chat").tables().table("message", pkey="id").columns()
-        columns.column("id", dtype="T")
-        columns.column("conversation_id", dtype="T")
-        columns.column("sent_at", dtype="DHZ")
-        columns.column("text", dtype="T")
+        message = db.packages().package("chat", sqlschema="chat", sqlprefix=False).tables().table("message", pkey="id")
+        message.column("id", dtype="T")
+        message.column("conversation_id", dtype="T")
+        message.column("sent_at", dtype="DHZ")
+        message.column("text", dtype="T")
 ```
 
 Su SQLite ogni schema logico è un file separato, collegato con ATTACH. Lo schema `chat` di `chat.db` sta nel file `chat_chat.db`.
