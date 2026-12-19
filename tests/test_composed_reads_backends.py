@@ -22,19 +22,34 @@ SET_OPERATIONS = ((add, "UNION"), (or_, "UNION ALL"), (and_, "INTERSECT"), (sub,
 # The named method of each set operation and its operator short form.
 NAMED_SET_OPERATIONS = (("union", add), ("unionAll", or_), ("intersect", and_), ("except_", sub))
 
+PRODUCT_COLUMNS = "$product_id,SUM($quantity) AS units,SUM($tot_price) AS revenue"
+PRODUCT_QUERY = dict(table="app.invoice_row", columns=PRODUCT_COLUMNS,
+                     where="@invoice_id.who=:var_customer", group_by="$product_id")
+TOP_PRODUCT = ("@(query=(table='app.invoice_row',columns=(" + PRODUCT_COLUMNS + "),"
+               "where=@invoice_id.who=#THIS.id,group_by=$product_id),order_by=$revenue DESC)")
+
+
 TABLES = {
+    "product": "id integer, description text",
+    "invoice_row": "id integer, invoice_id integer, product_id integer, quantity integer, tot_price integer",
     "region": "id integer, name text",
     "customer": "id integer, region_id integer, name text",
     "supplier": "id integer, name text",
     "invoice": "id integer, who integer, vendor integer, total integer",
     "line": "id integer, invoice_id integer, qty integer",
+    "office": "org_id integer, office_no integer, cutoff integer, hq_no integer, PRIMARY KEY (org_id, office_no)",
+    "sale": "id integer, org_id integer, office_no integer, amount integer",
 }
 ROWS = {
+    "product": "(1,'Pen'),(2,'Book')",
+    "invoice_row": "(1,10,1,30,100),(2,10,2,1,55),(3,11,2,3,70),(4,12,2,2,35),(5,12,1,8,35),(6,14,2,5,20)",
     "region": "(1,'West'),(2,'East')",
     "customer": "(1,1,'Ada'),(2,2,'Bea'),(3,1,'Cal'),(4,NULL,'Dan')",
     "supplier": "(1,'Vendor'),(2,'Firm')",
     "invoice": "(10,1,1,100),(11,1,2,50),(12,2,1,70),(13,NULL,2,30),(14,3,NULL,20)",
     "line": "(100,10,5),(101,10,1),(102,12,7),(103,13,2),(104,NULL,9),(105,14,4)",
+    "office": "(1,1,100,NULL),(1,2,10,1),(2,1,50,NULL),(2,2,20,1)",
+    "sale": "(1,1,1,100),(2,1,2,50),(3,1,2,5),(4,2,1,80)",
 }
 # Customer of each line through its invoice: 1, 1, 2, NULL, NULL, 3.
 LINE_CUSTOMER = (
@@ -94,7 +109,34 @@ def model(dialect, server=None):
     customer = pkg.table("customer", pkey="id")
     customer.column("id", dtype="I")
     customer.column("region_id", dtype="I").relation("app.region.id")
+    customer.formulaColumn("preferred", "COALESCE($region_id, 1)", dtype="I").relation("app.region.id")
     customer.column("name", dtype="T")
+    customer.formulaColumn("score", "CASE WHEN $id>2 THEN $preferred*10 ELSE $id END", dtype="I")
+    customer.virtualRelation("recent", table="app.invoice_row", condition="@invoice_id.who=:var_owner",
+                             var_owner="$id", order_by="$id DESC", limit=2)
+    customer.virtualRelation("newest", relation="@app_invoice_who", condition="$total>=:floor",
+                             order_by="$id DESC", limit=2)
+    customer.virtualRelation("pairs", query=dict(table="app.invoice_row", where="@invoice_id.who=#THIS.id",
+                             columns="$id,SUM($quantity) AS units", group_by="$id"), order_by="$id DESC", limit=2)
+    customer.virtualRelation("leaders", query=PRODUCT_QUERY, var_customer="$id",
+                             order_by="$revenue DESC", limit=2)
+    customer.virtualRelation("top_product", query=PRODUCT_QUERY, var_customer="$id",
+                             order_by="$revenue DESC", limit=1)
+    customer.virtualRelation("products", query=PRODUCT_QUERY, var_customer="$id")
+    customer.virtualRelation("qualified_product", query=PRODUCT_QUERY, var_customer="$id",
+                             condition="$revenue>:var_threshold", var_threshold="$id * 15",
+                             order_by="$revenue DESC", limit=1)
+    customer.virtualRelation("projected", relation="@app_invoice_who",
+                             query=dict(columns="$id,$vendor AS supplier,$total * 2 AS doubled",
+                                        where="$total>:minimum"), order_by="$doubled DESC", limit=1)
+    customer.virtualRelation("best", relation="@app_invoice_who", order_by="$total DESC", limit=1)
+    customer.virtualRelation("paid", relation="@app_invoice_who", condition="$total>:floor",
+                             order_by="$id DESC", limit=1)
+    customer.virtualRelation("specific", table="app.invoice", condition="$who=:var_who AND $id=:wanted",
+                             var_who="$id", one_one=True)
+    customer.virtualRelation("large", relation="@app_invoice_who", condition="$total >= 70")
+    customer.virtualRelation("regional", table="app.invoice", condition="$who=:var_who AND $total>:var_floor",
+                             var_who="$id", var_floor="$region_id")
     for name, expr in (("n_invoices", "count(*)"), ("invoiced", "sum($total)")):
         customer.formulaColumn(
             name, dtype="L", select=dict(table="app.invoice", columns=expr, where="$who=#THIS.id")
@@ -107,10 +149,42 @@ def model(dialect, server=None):
     invoice.column("who", dtype="I").relation("app.customer.id")
     invoice.column("vendor", dtype="I").relation("app.supplier.id")
     invoice.column("total", dtype="I")
+    invoice.virtualRelation("biggest", relation="@app_line_invoice_id", order_by="$qty DESC", limit=1)
+    invoice.formulaColumn("matched", "$who", dtype="I").relation(
+        "app.customer.id", cnd="$who=@matched.id AND @matched.@region_id.id IS NOT NULL")
+    product = pkg.table("product", pkey="id")
+    product.column("id", dtype="I")
+    product.column("description", dtype="T")
+    detail = pkg.table("invoice_row", pkey="id")
+    detail.column("id", dtype="I")
+    detail.column("invoice_id", dtype="I").relation("app.invoice.id", relation_name="items")
+    detail.column("product_id", dtype="I").relation("app.product.id")
+    detail.column("quantity", dtype="I")
+    detail.column("tot_price", dtype="I")
     line = pkg.table("line", pkey="id")
     line.column("id", dtype="I")
     line.column("invoice_id", dtype="I").relation("app.invoice.id")
     line.column("qty", dtype="I")
+    line.formulaColumn("selected", "$invoice_id", dtype="I").relation(
+        "app.invoice.id", cnd="@invoice_id.who=@selected.@matched.id AND $invoice_id=@selected.id")
+    line.formulaColumn("regional_invoice", "$invoice_id", dtype="I").relation(
+        "app.invoice.id", cnd="$invoice_id=@regional_invoice.id AND @regional_invoice.@who.@region_id.id=1")
+    line.formulaColumn("qualified", "$invoice_id", dtype="I").relation(
+        "app.invoice.id", cnd="$invoice_id=@qualified.id AND @qualified.@app_line_invoice_id.exists($qty>4)")
+    office = pkg.table("office", pkey="identity")
+    for field in ("org_id", "office_no", "cutoff", "hq_no"):
+        office.column(field, dtype="I")
+    office.compositeColumn("identity", columns="org_id,office_no")
+    office.compositeColumn("hq", columns="org_id,hq_no").relation(
+        "app.office.identity", relation_name="branches")
+    office.virtualRelation("recent_sales", relation="@sales", order_by="$id DESC", limit=2)
+    office.virtualRelation("large_sales", relation="@sales", condition="$amount > :var_min",
+                           var_min="$cutoff")
+    sale = pkg.table("sale", pkey="id")
+    for field in ("id", "org_id", "office_no", "amount"):
+        sale.column(field, dtype="I")
+    sale.compositeColumn("office_ref", columns="org_id,office_no").relation(
+        "app.office.identity", relation_name="sales")
     return config
 
 
@@ -183,6 +257,51 @@ def billed(db):
     return db.table("app.invoice").query("$who AS c")
 
 
+def test_join_formula_from_nullable_forward_owner(db):
+    invoices = db.table("app.invoice")
+    base = invoices.query("$id,$who AS client")
+    for table, field in ((invoices, "who"), (base, "client")):
+        q = table.query(f"$id,@{field}.@preferred.name AS region", order_by="$id")
+        assert fetched(q) == [(10, "West"), (11, "West"), (12, "East"), (13, None), (14, "West")]
+
+
+def test_join_target_path_keeps_unmatched_owners(db):
+    q = db.table("app.line").query(
+        "$id,@regional_invoice.id AS invoice,@regional_invoice.@who.@region_id.name AS region",
+        order_by="$id")
+    assert q.sqltext.count("LEFT JOIN") == 3
+    assert fetched(q) == [(100, 10, "West"), (101, 10, "West"), (102, None, None),
+                          (103, None, None), (104, None, None), (105, 14, "West")]
+
+
+def test_nested_join_conditions_and_owner_dependency(db):
+    q = db.table("app.line").query(
+        "$id,@selected.id AS invoice,@selected.@matched.id AS client,"
+        "@selected.@matched.@region_id.name AS region,@invoice_id.who AS buyer",
+        order_by="$id")
+    assert q.sqltext.count("LEFT JOIN") == 4
+    assert fetched(q) == [(100, 10, 1, "West", 1), (101, 10, 1, "West", 1),
+                          (102, 12, 2, "East", 2), (103, None, None, None, None),
+                          (104, None, None, None, None), (105, 14, 3, "West", 3)]
+
+
+def test_join_target_owns_correlated_test(db):
+    q = db.table("app.line").query("$id,@qualified.id AS invoice", order_by="$id")
+    assert q.sqltext.count("LEFT JOIN") == 1
+    assert fetched(q) == [(100, 10), (101, 10), (102, 12), (103, None), (104, None), (105, None)]
+
+
+def test_cyclic_sibling_join_conditions_fail_during_compilation():
+    config = model("sqlite")
+    line = config.source["db.packages.app.tables.line"]
+    for field, other in (("primary_link", "alternate_link"), ("alternate_link", "primary_link")):
+        line.formulaColumn(field, "$invoice_id", dtype="I").relation(
+            "app.invoice.id", cnd=f"@{field}.id=@{other}.id")
+    db = AsqueelDb(config)
+    with pytest.raises(UnsupportedFeatureError, match="Cyclic JOIN"):
+        db.table("app.line").query("@primary_link.id AS chosen").compiled
+
+
 def buyers(db):
     return db.table("app.line").query("@invoice_id.who AS b")
 
@@ -197,6 +316,106 @@ def test_set_operators_keep_multiplicity_and_nulls(db, operator, sql_operator):
     )
     assert Counter(fetched(query)) == Counter(expected)
     assert query.count() == len(expected)
+
+
+@pytest.mark.parametrize(("operator", "sql_operator"), SET_OPERATIONS)
+def test_set_inverse_with_renamed_keys(db, operator, sql_operator):
+    customer = db.table("app.customer")
+    left = customer.query("$id AS client", where="$id<=3")
+    right = customer.query("$id AS other", where="$id>=2")
+    combined = operator(left, right)
+    q = combined.query("$client,@app_invoice_who.count() AS n,@large.sum($total) AS billed",
+                       order_by="$client")
+    expected = rows(
+        db,
+        "SELECT c.id, (SELECT COUNT(*) FROM invoice i WHERE i.who=c.id),"
+        " (SELECT SUM(i.total) FROM invoice i WHERE i.who=c.id AND i.total>=70)"
+        f" FROM (SELECT id FROM customer WHERE id<=3 {sql_operator}"
+        " SELECT id FROM customer WHERE id>=2) AS c ORDER BY c.id",
+    )
+    assert fetched(q) == expected
+    assert q.count() == len(expected)
+
+
+def test_union_all_same_query_preserves_per_row_counts(db):
+    q = db.table("app.customer").query("$id")
+    expected = [(1, 2), (2, 1), (3, 1), (4, 0)]
+    for combined in (q | q, (q | q).cte("both_lists"), q.cte("first_list") | q.cte("second_list")):
+        outer = combined.query("$id,@app_invoice_who.count() AS n", order_by="$id")
+        assert fetched(outer) == [row for row in expected for _ in range(2)]
+
+
+def test_nested_union_composite_owner_and_virtual_filter(db):
+    office = db.table("app.office")
+    first = office.query("$org_id AS org,$office_no AS num,$cutoff AS threshold", where="$org_id=1")
+    second = office.query("$org_id,$office_no,$cutoff", where="$office_no=1")
+    third = office.query("$org_id,$office_no,$cutoff", where="$org_id=2")
+    combined = (first | (second + third)).cte("locations")
+    renamed = combined.query("$num AS branch_no,$threshold AS floor_value,$org AS company")
+    q = renamed.query(
+        "$company,$branch_no,@sales.count() AS n,@large_sales.sum($amount) AS above_cutoff",
+        order_by="$company,$branch_no",
+    )
+    expected = rows(
+        db,
+        "SELECT o.org_id, o.office_no,"
+        " (SELECT COUNT(*) FROM sale s WHERE s.org_id=o.org_id AND s.office_no=o.office_no),"
+        " (SELECT SUM(s.amount) FROM sale s WHERE s.org_id=o.org_id AND s.office_no=o.office_no"
+        " AND s.amount>o.cutoff)"
+        " FROM (SELECT org_id,office_no,cutoff FROM office WHERE org_id=1 UNION ALL"
+        " SELECT * FROM (SELECT org_id,office_no,cutoff FROM office WHERE office_no=1 UNION"
+        " SELECT org_id,office_no,cutoff FROM office WHERE org_id=2) AS r) AS o"
+        " ORDER BY o.org_id,o.office_no",
+    )
+    assert fetched(q) == expected == [(1, 1, 1, None), (1, 1, 1, None), (1, 2, 2, 50),
+                                      (2, 1, 1, 80), (2, 2, 0, None)]
+    filtered = renamed.query("$company,$branch_no", where="@large_sales.exists($amount>:minimum)",
+                             order_by="@large_sales.sum($amount) DESC,$company,$branch_no")
+    assert filtered.fetch(row_factory=tuple, minimum=0) == [(2, 1), (1, 2)]
+    assert filtered.fetch(row_factory=tuple, minimum=50) == [(2, 1)]
+    assert filtered.count(minimum=50) == 1
+
+
+def test_nested_union_requires_each_root_key_and_virtual_input(db):
+    office = db.table("app.office")
+    valid = office.query("$org_id,$office_no,$cutoff")
+    for columns in ("$office_no,$org_id,$cutoff", "$org_id,0 AS office_no,$cutoff",
+                    "$org_id,@hq.office_no AS office_no,$cutoff"):
+        mixed = (valid | valid) | office.query(columns)
+        with pytest.raises(UnsupportedFeatureError, match="primary key"):
+            mixed.query("@sales.count() AS n").compiled
+    missing = office.query("$org_id")
+    with pytest.raises(UnsupportedFeatureError, match="primary key"):
+        (missing | missing).query("@sales.count() AS n").compiled
+    mixed = valid | office.query("$org_id,$office_no,@hq.cutoff AS cutoff")
+    assert mixed.query("@sales.count() AS n").count() == 8
+    with pytest.raises(ValueError, match="cutoff"):
+        mixed.query("@large_sales.count() AS n").compiled
+
+
+def test_ordered_union_count_keeps_sort_bindings_and_limits(db):
+    customer = db.table("app.customer")
+    left = customer.query("$id AS client,$region_id AS region", where="$id<=2")
+    right = customer.query("$id,$region_id", where="$id>=2")
+    expected = [(1, 2), (2, 1), (2, 1), (3, 1), (4, 0)]
+    for page, subset in (({}, expected), ({"limit": 2}, expected[:2]),
+                         ({"limit": 3, "offset": 1}, expected[1:4])):
+        q = (left | right).query("$client,@regional.count() AS n",
+                                 order_by="$client + :shift", **page)
+        assert q.count(shift=10) == len(subset)
+        assert q.fetch(row_factory=tuple, shift=0) == subset
+
+
+def test_union_virtual_relation_after_nested_projection(db):
+    customer = db.table("app.customer")
+    first = customer.query("$id AS client", where="$id<=2")
+    second = customer.query("$id", where="$id>=2")
+    combined = ((first + second).query("$client AS ref") | first).query("$ref AS code")
+    q = combined.query("$code,@large.aggr(count() AS n, sum($total) AS amount)",
+                       order_by="$code")
+    assert fetched(q) == [(1, 1, 100)] * 2 + [(2, 1, 70)] * 2 + [(3, 0, None), (4, 0, None)]
+    chosen = combined.query("$code,@large.@max($total).id AS best", order_by="$code")
+    assert fetched(chosen) == [(1, 10)] * 2 + [(2, 12)] * 2 + [(3, None), (4, None)]
 
 
 @pytest.mark.parametrize(("method", "operator"), NAMED_SET_OPERATIONS)
@@ -460,34 +679,806 @@ def test_inverse_exists_rebind_and_nesting(db, monkeypatch):
     assert [r["id"] for r in customer.query("$id", where="NOT @app_invoice_who.exists()").fetch()] == [4]
 
 
+@pytest.mark.parametrize("composed", [False, True])
+def test_exists_value_predicate_and_sort(db, composed):
+    t = db.table("app.customer")
+    if composed:
+        t = (t.query("$id", where="$id<=2") | t.query("$id", where="$id>2")).cte("clients")
+    test = "@large.exists($total>:minimum)"
+    q = t.query(f"$id,{test} AS present", where=test, order_by=f"{test} DESC,$id")
+    plan = q.compiled
+    assert q.sqltext.count("EXISTS") == 1
+    assert q.fetch(row_factory=tuple, minimum=50) == [(1, True), (2, True)]
+    assert q.fetch(row_factory=tuple, minimum=70) == [(1, True)]
+    assert q.fetch(minimum=None) == []
+    assert q.compiled is plan
+    assert q.count(minimum=70) == 1
+    negated = t.query(f"$id,{test} AS present,NOT {test} AS absent", where=f"NOT {test} AND $id>1",
+                      order_by=f"NOT {test},$id")
+    assert negated.sqltext.count("EXISTS") == 1
+    assert negated.fetch(row_factory=tuple, minimum=70) == [(i, False, True) for i in (2, 3, 4)]
+    sort = t.query(f"$id,NOT {test} AS absent", order_by=f"NOT {test} DESC,$id", limit=3)
+    assert sort.sqltext.count("EXISTS") == 1
+    assert "ORDER BY 2 DESC" in sort.sqltext
+    assert sort.fetch(row_factory=tuple, minimum=50) == [(3, True), (4, True), (1, False)]
+    only_sort = t.query("$id", order_by=f"{test},$id")
+    assert only_sort.fetch(row_factory=tuple, minimum=50) == [(3,), (4,), (1,), (2,)]
+
+
+def test_order_by_projected_expression(db):
+    t = db.table("app.customer")
+    pred = "(@app_invoice_who.exists($total>:minimum) OR $id=4)"
+    q = t.query(f"$id,{pred} AS eligible", order_by=f"{pred} DESC,$id", limit=3)
+    assert "ORDER BY 2 DESC" in q.sqltext
+    assert q.fetch(minimum=60, row_factory=tuple) == [(1, True), (2, True), (4, True)]
+    assert q.fetch(minimum=90, row_factory=tuple) == [(1, True), (4, True), (2, False)]
+
+    calc = "($id+:delta)*2"
+    ranked = t.query(f"$id,$score,{calc} AS adjusted", order_by=f"$score DESC,{calc} ASC",
+                     limit=2, offset=1)
+    assert "ORDER BY 2 DESC,3 ASC" in ranked.sqltext
+    assert ranked.fetch(delta=3, row_factory=tuple) == [(4, 10, 14), (2, 2, 10)]
+
+
+def test_order_by_projected_group_sum(db):
+    invoice = db.table("app.invoice")
+    q = invoice.query("$who,SUM($total) AS revenue", where="$who IS NOT NULL", group_by="$who",
+                      order_by="SUM($total) DESC", limit=2)
+    assert "ORDER BY 2 DESC" in q.sqltext
+    assert q.fetch(row_factory=tuple) == [(1, 150), (2, 70)]
+
+
+def test_order_by_independent_expressions(db):
+    t = db.table("app.customer")
+    q = t.query("$id,$id*:a AS score", order_by="$id*:b DESC", a=1, b=1)
+    assert "ORDER BY 2" not in q.sqltext
+    assert [r["id"] for r in q.fetch(b=-1)] == [1, 2, 3, 4]
+    for expr, order in (("RANDOM()", "RANDOM()"), ("LOWER('a')", "LOWER('b')"),
+                        ("$id+1", "($id+1)*2")):
+        q = t.query(f"$id,{expr} AS score", order_by=order)
+        assert "ORDER BY 2" not in q.sqltext
+
+
+def test_boolean_inputs_across_derived_reads(db):
+    t = db.table("app.customer")
+    flags = t.query("$id,$region_id=:region AS local_flag,$id>2 AS older").cte("flags")
+    renamed = flags.query("$id,$local_flag AS nearby,NOT $older AS younger").cte("renamed")
+    q = renamed.query(
+        "$id,$nearby,$younger,($nearby OR $younger) AS either_flag,"
+        "CASE WHEN $nearby THEN 10 ELSE 20 END AS weight", order_by="$id")
+    assert [c["dtype"] for c in q.columns][1:] == ["B", "B", "B", None]
+    assert q.fetch(region=1, row_factory=tuple) == [
+        (1, True, True, True, 10), (2, False, True, True, 20),
+        (3, True, False, True, 10), (4, None, False, None, 20)]
+    selected = renamed.query("$id", where="($nearby AND NOT ($younger)) OR $nearby IS NULL",
+                             order_by="$id")
+    assert selected.fetch(region=1, row_factory=tuple) == [(3,), (4,)]
+    assert selected.fetch(region=2, row_factory=tuple) == [(4,)]
+    assert selected.count(region=1) == 2
+    assert renamed.query("$id", where="NOT $nearby").fetch(region=1, row_factory=tuple) == [(2,)]
+
+
+def test_boolean_union_and_exists(db):
+    t = db.table("app.customer")
+    left = t.query("$id,@app_invoice_who.exists($total>:minimum) AS eligible", where="$id<=2")
+    right = t.query("$id,$id=4 AS other_name", where="$id>2")
+    flags = (left | right).cte("flags").query("$id,$eligible AS active")
+    assert flags.columns[1]["dtype"] == "B"
+    q = flags.query("$id", where="$active", order_by="$id")
+    assert q.fetch(minimum=60, row_factory=tuple) == [(1,), (2,), (4,)]
+    assert q.fetch(minimum=90, row_factory=tuple) == [(1,), (4,)]
+    assert q.count(minimum=100) == 1
+
+
+def test_project_boolean_expression_preserves_unknown(db):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists($total>:minimum)"
+    q = t.query(
+        f"$id,({test} OR $id=4) AS eligible, $region_id=:region AS local_region,"
+        f"NOT ({test} OR $region_id=:region) AS excluded,"
+        "($id>1 AND $region_id<>:region) AS away, $region_id IS NULL AS missing",
+        order_by="$id")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple, minimum=60, region=1) == [
+        (1, True, True, False, False, False), (2, True, False, False, True, False),
+        (3, False, True, False, False, False), (4, True, None, None, None, True)]
+    assert q.fetch(row_factory=tuple, minimum=None, region=None)[0] == (
+        1, False, None, None, False, False)
+    assert q.compiled is plan
+    outer = q.cte("eligible_clients").query("$id,$eligible,$excluded", order_by="$id")
+    assert outer.fetch(row_factory=tuple, minimum=60, region=1)[-1] == (4, True, None)
+
+
+def test_predicate_projection_with_scalar_expressions_and_lists(db):
+    q = db.table("app.customer").query(
+        "$id, (($id BETWEEN 1 AND 2)) AS early, $name LIKE :pattern AS matches_name,"
+        "$id IN :ids AS selected_id, @app_invoice_who.count()>1 AS repeated,"
+        "CASE WHEN $id=1 THEN 42 ELSE 7 END AS score,"
+        "'A OR B = C' AS label, (CASE WHEN $id=1 THEN 42 ELSE 7 END)>10 AS high_score",
+        order_by="$id")
+    assert q.fetch(row_factory=tuple, pattern="A%", ids=[1, 4]) == [
+        (1, True, True, True, True, 42, "A OR B = C", True),
+        (2, True, False, False, False, 7, "A OR B = C", False),
+        (3, False, False, False, False, 7, "A OR B = C", False),
+        (4, False, False, True, False, 7, "A OR B = C", False)]
+    assert q.fetch(row_factory=tuple, pattern=None, ids=[])[0][2:4] == (None, False)
+
+
+def test_exists_disjunction_and_conditional_projection(db):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists($total>:minimum)"
+    q = t.query(f"$id,{test} AS present", where=f"{test} OR $id=:special",
+                order_by=f"{test} DESC,$id")
+    assert q.fetch(row_factory=tuple, minimum=60, special=4) == [(1, True), (2, True), (4, False)]
+    assert q.fetch(row_factory=tuple, minimum=None, special=1) == [(1, False)]
+    assert q.count(minimum=60, special=4) == 3
+    assert q.sqltext.count("EXISTS") == 1
+    if db.adapter.dialect == "mssql":
+        assert q.sqltext.count("CROSS APPLY") == 1
+    else:
+        assert " FROM (SELECT " in q.sqltext
+    q = t.query(f"$id,{test} AS present,CASE WHEN {test} THEN 10 ELSE 20 END AS score",
+                where=f"NOT ({test} AND $id=1)", order_by="$id")
+    assert q.fetch(row_factory=tuple, minimum=60) == [(2, True, 10), (3, False, 20), (4, False, 20)]
+
+
+def test_exists_or_selective_filter_hidden_fields_and_rebinding(db):
+    t = db.table("app.customer")
+    test = "@large.exists($total>:minimum)"
+    q = t.query(f"$name,{test} AS present,NOT {test} AS absent",
+                where=f"($id>=:start and ({test} or $region_id IS NULL)) AND $id<=:end_id",
+                order_by=f"NOT {test} DESC,$id")
+    plan = q.compiled
+    assert q.sqltext.count("EXISTS") == 1
+    if db.adapter.dialect != "mssql":
+        inner, outer = q.sqltext.rsplit("WHERE", 1)
+        assert "start" in inner and "end_id" in inner
+        assert "start" not in outer and "end_id" not in outer
+        assert "region_id" in outer
+    assert q.fetch(row_factory=tuple, start=2, end_id=4, minimum=60) == [
+        ("Dan", False, True), ("Bea", True, False)]
+    assert q.fetch(row_factory=tuple, start=1, end_id=2, minimum=70) == [("Ada", True, False)]
+    assert q.fetch(row_factory=tuple, start=1, end_id=4, minimum=None) == [("Dan", False, True)]
+    assert q.compiled is plan
+
+
+@pytest.mark.parametrize("ranked", [False, True])
+def test_exists_or_page_keeps_limit_after_filter(db, ranked):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists($total>:minimum)"
+    order = f"{test} DESC,$id" if ranked else "$id"
+    q = t.query(f"$id,{test} AS present", where=f"NOT {test} OR $id=2",
+                order_by=order, limit=2, offset=1)
+    assert q.fetch(row_factory=tuple, minimum=60) == [(3, False), (4, False)]
+    assert q.fetch(row_factory=tuple, minimum=110) == [(2, False), (3, False)]
+    if db.adapter.dialect != "mssql":
+        assert (" FROM (SELECT " in q.sqltext) == ranked
+        assert q.sqltext.count("EXISTS") == (1 if ranked else 2)
+    # A consuming query can also supply the page. Do not introduce a
+    # materialization boundary below an independent outer sort or filter.
+    base = t.query(f"$id,{test} AS present", where=f"{test} OR $id=4")
+    outer = base.query("$id,$present", where="$id>=2", order_by="$id", limit=1)
+    assert outer.fetch(row_factory=tuple, minimum=60) == [(2, True)]
+    if db.adapter.dialect != "mssql":
+        assert outer.sqltext.count("EXISTS") == 2
+
+
+def test_exists_or_keeps_boolean_precedence_and_independent_flags(db):
+    t = db.table("app.customer")
+    a = "@app_invoice_who.exists($total>:low)"
+    b = "@app_invoice_who.exists($total>:high)"
+    q = t.query(f"$id,{a} AS a,{b} AS b", where=f"$id=4 OR {a} AND NOT ({b} OR $id=3)",
+                order_by="$id", low=50, high=50)
+    assert q.sqltext.count("EXISTS") == 2
+    assert fetched(q) == [(4, False, False)]
+    assert q.fetch(row_factory=tuple, low=10, high=80) == [(2, True, False), (4, False, False)]
+    negated = t.query(f"$id,{a} AS a", where=f"NOT ($id=1 AND ({a} OR $id=2))", order_by="$id")
+    assert negated.fetch(row_factory=tuple, low=50) == [(2, True), (3, False), (4, False)]
+
+
+def test_exists_or_derived_source_collision_and_composition(db):
+    t = db.table("app.customer")
+    base = t.query("$id,$region_id AS t1_hit").cte("clients")
+    test = "@app_invoice_who.exists($total>:minimum)"
+    q = base.query(f"$id,$t1_hit,{test} AS present", where=f"{test} OR $t1_hit IS NULL",
+                   order_by=f"{test} DESC,$id")
+    assert q.sqltext.count("EXISTS") == 1
+    assert q.fetch(row_factory=tuple, minimum=60) == [(1, 1, True), (2, 2, True), (4, None, False)]
+    assert q.fetch(row_factory=tuple, minimum=None) == [(4, None, False)]
+
+
+def test_exists_or_parent_list_and_compound_virtual_key(db):
+    t = db.table("app.office")
+    test = "@large_sales.exists()"
+    q = t.query(f"$org_id,$office_no,{test} AS present",
+                where=f"$org_id IN :orgs AND ({test} OR $office_no=2)",
+                order_by="$org_id,$office_no")
+    plan = q.compiled
+    assert q.sqltext.count("EXISTS") == 1
+    assert q.fetch(row_factory=tuple, orgs=[]) == []
+    assert q.fetch(row_factory=tuple, orgs=[1]) == [(1, 2, True)]
+    assert q.fetch(row_factory=tuple, orgs=[1, 2]) == [(1, 2, True), (2, 1, True), (2, 2, False)]
+    assert q.compiled is plan
+
+
+def test_exists_or_keywords_inside_values_and_opaque_fallback(db):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists($total>60)"
+    q = t.query(f"$id,{test} AS present",
+                where=f"$name<>'AND OR' AND ({test} OR $name='Dan')", order_by="$id")
+    assert q.sqltext.count("EXISTS") == 1
+    assert fetched(q) == [(1, True), (2, True), (4, False)]
+    # The AND in BETWEEN is not a conjunction.
+    q = t.query(f"$id,{test} AS present",
+                where=f"$id BETWEEN 2 AND 4 AND ({test} OR $id=4)", order_by="$id")
+    if db.adapter.dialect != "mssql":
+        assert q.sqltext.count("EXISTS") == 2
+    assert fetched(q) == [(2, True), (4, False)]
+
+
+def test_exists_rebinding_distinguishes_equal_defaults(db):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists($total>:minimum)"
+    q = t.query(f"$id,{test} AS present", where="@app_invoice_who.exists($total>:other)",
+                order_by=f"{test} DESC,$id", minimum=50, other=50)
+    plan = q.compiled
+    assert q.sqltext.count("EXISTS") == 2
+    assert fetched(q) == [(1, True), (2, True)]
+    assert q.fetch(row_factory=tuple, minimum=70, other=10) == [(1, True), (2, False), (3, False)]
+    assert q.compiled is plan
+
+
+def test_exists_opaque_child_can_be_projected_without_folding(db):
+    t = db.table("app.customer")
+    test = "@app_invoice_who.exists(@app_line_invoice_id.exists($qty>:qty))"
+    q = t.query(f"$id,{test} AS present", order_by=f"{test} DESC,$id")
+    assert q.fetch(row_factory=tuple, qty=4) == [(1, True), (2, True), (3, False), (4, False)]
+    assert q.sqltext.count("EXISTS") == 4
+
+
 def test_outer_aggregate_cannot_resolve_to_an_internal_looking_output(db):
     customer = db.table("app.customer")
     base = customer.query("$id, $id AS _many_0")
     for expression in ("count()", "sum($total)", "avg($total)", "min($total)", "max($total)"):
-        with pytest.raises(UnsupportedFeatureError, match="base query"):
-            base.query(f"@app_invoice_who.{expression}").compiled
+        outer = base.query(f"$_many_0, @app_invoice_who.{expression} AS result", order_by="$id")
+        expected = customer.query(f"$id, @app_invoice_who.{expression} AS result", order_by="$id")
+        assert outer.fetch(row_factory=tuple) == expected.fetch(row_factory=tuple)
     valid = customer.query("$id, @app_invoice_who.count() AS n").query(
         "$id", where="$n=0", order_by="$id"
     )
     assert [r["id"] for r in valid.fetch()] == [4]
 
 
-def test_ordered_child_in_base_query(db):
+def test_public_relation_names_across_reads(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@region_id.name,@app_invoice_who.sum($total),@app_invoice_who.exists(),"
+                "@app_invoice_who.@max($total).id,@app_invoice_who.max($total),"
+                "@app_invoice_who.@($total>:floor,order_by=$id DESC).total,@best.total,"
+                "@app_invoice_who.aggr(count(),avg($total) AS mean)")
+    names = ["id", "_at_region_id_name", "_at_app_invoice_who_total_sum", "_at_app_invoice_who_exists",
+             "_at_app_invoice_who_at_max_total_id", "_at_app_invoice_who_total_max",
+             "_at_app_invoice_who_at_total_id_desc_total", "_at_best_total", "_at_app_invoice_who_count", "mean"]
+    assert [c["name"] for c in q.columns] == names
+    row = q.fetch(floor=30)[0]
+    assert list(row.keys()) == names
+    outer = q.cte("named").query("$id,$_at_app_invoice_who_total_sum,$_at_app_invoice_who_at_total_id_desc_total",
+                                where="$_at_app_invoice_who_exists", order_by="$id")
+    assert outer.fetch(floor=30, row_factory=tuple) == [(1, 150, 50), (2, 70, 70), (3, 20, None)]
+    assert outer.fetch(floor=80, row_factory=tuple)[0] == (1, 150, 100)
+
+
+def test_direct_selection_names_and_union(db):
+    t = db.table("app.customer")
+    inline = "@(table='app.invoice',condition=$who=#THIS.id,order_by=$total DESC).id"
+    q = t.query(f"$id,{inline},@app_invoice_who.@max($total,$id ASC).id", order_by="$id")
+    assert [c["name"] for c in q.columns] == [
+        "id", "_at_app_invoice_who_total_desc_id", "_at_app_invoice_who_at_max_total_id_asc_id"]
+    assert q.fetch(row_factory=tuple) == [(1, 10, 10), (2, 12, 12), (3, 14, 14), (4, None, None)]
+    cols = "$id,@app_invoice_who.count(),@app_invoice_who.sum($total)"
+    left = t.query(cols, where="$id<=2")
+    right = t.query(cols, where="$id>2")
+    merged = (left | right).cte("merged").query(
+        "$id,$_at_app_invoice_who_total_sum", where="$_at_app_invoice_who_count>0", order_by="$id")
+    assert merged.fetch(row_factory=tuple) == [(1, 150), (2, 70), (3, 20)]
+
+
+def test_computed_aggregate_requires_a_projection_alias(db):
     customer = db.table("app.customer")
-    choice = "@app_invoice_who.last($id)"
-    q = customer.query(f"$id, {choice}.total AS amount", order_by="$id")
-    if db.adapter.dialect != "postgres":
-        with pytest.raises(UnsupportedFeatureError, match="PostgreSQL"):
-            _ = q.sqltext
+    for expression in (
+        "@large.sum($total*3.5)", "@large.min($total+$id)", "@large.avg(COALESCE($total,0))",
+        "@large.count(DISTINCT $total)", "@large.sum(@app_line_invoice_id.sum($qty))",
+        "@large.aggr(count() AS n,sum($total*:scale))",
+        "@large.@max($total).@app_line_invoice_id.sum($qty*2)",
+        "COALESCE(@large.sum($total*2),0)",
+    ):
+        with pytest.raises(ValueError, match="explicit AS"):
+            customer.query(expression).compiled
+
+    expr = "@large.sum($total*:scale)"
+    q = customer.query(f"$id,{expr} AS amount,@large.aggr(max($total*2) AS doubled),"
+                       "COALESCE(@large.sum($total*2),0) AS wrapped",
+                       where=f"{expr}>:minimum", order_by=f"{expr} DESC")
+    assert q.fetch(scale=3, minimum=200, row_factory=tuple) == [(1, 300, 200, 200), (2, 210, 140, 140)]
+    assert q.fetch(scale=2, minimum=150, row_factory=tuple) == [(1, 200, 200, 200)]
+    simple = customer.query("@large.sum($total),@large.max(@vendor.id),@large.aggr(avg(total))")
+    assert [c["name"] for c in simple.columns] == [
+        "_at_large_total_sum", "_at_large_at_vendor_id_max", "_at_large_total_avg"]
+    invoice = db.table("app.invoice")
+    assert invoice.query("@app_line_invoice_id.sum($qty)").columns[0]["name"] == "_at_app_line_invoice_id_qty_sum"
+
+
+def test_relation_name_collisions(db):
+    t = db.table("app.customer")
+    for columns in ("@large.sum($total),@large.aggr(sum($total))",
+                    "@large.exists($total>20),@large.exists($total>40)",
+                    '@large.count(),$id AS "_at_large_count"',
+                    "$id AS _AT_LARGE_COUNT,@large.count()",
+                    "@large.@($total>10).id,@large.@($total>20).id"):
+        with pytest.raises(ValueError, match="explicit AS"):
+            t.query(columns).compiled
+    q = t.query("$id AS _at_large_count,@large.count() AS n", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 1), (2, 1), (3, 0), (4, 0)]
+
+
+def test_relation_name_does_not_shadow_projected_input(db):
+    t = db.table("app.customer")
+    base = t.query("$id AS _region_id_name,$region_id")
+    q = base.query("$_region_id_name,@region_id.name", order_by="$_region_id_name")
+    assert [c["name"] for c in q.columns] == ["_region_id_name", "_at_region_id_name"]
+    assert q.fetch(row_factory=tuple) == [(1, "West"), (2, "East"), (3, "West"), (4, None)]
+
+
+def test_long_names_reorder_and_reuse(db):
+    t = db.table("app.customer")
+    step = "@app_invoice_who.@max($total).@app_line_invoice_id.@max($qty)."
+    full = "_at_app_invoice_who_at_max_total_at_app_line_invoice_id_at_max_qty_"
+    prefix = full[:60]
+    first = step + "id"
+    second = step + "qty"
+    for pair, numbers in [([first, second], ["02", "03"]), ([second, first], ["03", "02"])]:
+        q = t.query(",".join([*pair, f"$id AS {prefix}_01"]))
+        assert [c["name"] for c in q.columns] == [prefix + "_" + n for n in numbers + ["01"]]
+        outer = q.query(f"${prefix}_01,${prefix}_02,${prefix}_03", order_by=f"${prefix}_01")
+        assert outer.fetch(row_factory=tuple) == [(1, 100, 5), (2, 102, 7), (3, 105, 4), (4, None, None)]
+
+
+@pytest.mark.parametrize("path,field", [("@recent", "quantity"), ("@pairs", "units")])
+def test_shared_collection(db, path, field):
+    import json
+
+    value = f"${field}"
+    has_json = db.adapter.dialect not in ("mysql", "mssql")
+    flag = f"{path}.exists({value}>:floor)"
+    columns = (f"$id,{path}.count() AS n,{path}.sum({value}) AS units,{path}.exists() AS any_rows,"
+               f"{flag} AS hit,{path}.@max({value}).id AS winner,{path}.@min({value}).id AS smallest,"
+               f"{path}.@max({value}).{field} AS peak")
+    if has_json:
+        columns += f",{path}.aggr(to_json($id,{value} AS qty) AS details)"
+    q = db.table("app.customer").query(columns, where=f"{flag} OR $id<>2", order_by=f"$id,{flag} DESC")
+    sql = q.sqltext.upper()
+    if db.adapter.dialect == "sqlite":
+        assert sql.count('."__ASQ_RANK" <= 2') == 1
+    elif db.adapter.dialect == "mssql":
+        assert sql.count("TOP 2") + sql.count("TOP (2)") == 1
+    else:
+        assert sql.count("LIMIT 2") == 1
+    rows = q.fetch(floor=6, row_factory=tuple)
+    assert [r[:8] for r in rows] == [(1, 2, 4, True, False, 3, 2, 3), (2, 2, 10, True, True, 5, 4, 8),
+                                    (3, 1, 5, True, False, 6, 6, 5), (4, 0, None, False, False, None, None, None)]
+    if has_json:
+        details = [json.loads(r[8]) if isinstance(r[8], str) else r[8] for r in rows]
+        assert details == [[{"id": 3, "qty": 3}, {"id": 2, "qty": 1}],
+                           [{"id": 5, "qty": 8}, {"id": 4, "qty": 2}], [{"id": 6, "qty": 5}], []]
+    assert [r[0] for r in q.fetch(floor=9, row_factory=tuple)] == [1, 3, 4]
+
+
+def test_shared_collection_orders(db):
+    import json
+
+    t = db.table("app.customer")
+    columns = ("$id,@products.count() AS n,@products.exists($units>:floor) AS hit,"
+               "@products.@($units>:floor,order_by=$revenue DESC).product_id AS winner")
+    has_json = db.adapter.dialect not in ("mysql", "mssql")
+    if has_json:
+        columns += (",@products.order_by('$units DESC').aggr(to_json($product_id) AS most),"
+                    "@products.order_by('$units ASC').aggr(to_json($product_id) AS least)")
+    q = t.query(columns, where="$id=1")
+    row, = q.fetch(floor=5, row_factory=tuple)
+    assert row[:4] == (1, 2, True, 1)
+    if has_json:
+        most, least = [json.loads(v) if isinstance(v, str) else v for v in row[4:]]
+        assert most == [{"product_id": 1}, {"product_id": 2}]
+        assert least == most[::-1]
+    row, = q.fetch(floor=40, row_factory=tuple)
+    assert row[:4] == (1, 2, False, None)
+    assert q.sqltext.upper().count("SUM(") == 2
+
+
+def test_shared_collection_projected_key(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@leaders.count() AS n,@leaders.@max($revenue).@product_id.description AS best,"
+                "@leaders.@min($revenue).@product_id.description AS worst", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, "Book", "Pen"), (2, 2, "Pen", "Pen"),
+                                          (3, 1, "Book", "Book"), (4, 0, None, None)]
+
+
+def test_limited_collection(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@recent.aggr(count() AS n,sum($tot_price) AS amount),@recent.max($quantity) AS qty",
+                where="@recent.count()>=:minimum", order_by="$id,@recent.sum($tot_price)")
+    assert q.fetch(minimum=0, row_factory=tuple) == [(1, 2, 125, 3), (2, 2, 70, 8), (3, 1, 20, 5), (4, 0, None, None)]
+    assert q.fetch(minimum=2, row_factory=tuple) == [(1, 2, 125, 3), (2, 2, 70, 8)]
+    assert q.sqltext.upper().count("SUM(") == 1
+    assert q.sqltext.upper().count("COUNT(") == 1
+    assert q.sqltext.upper().count("DESC") == 1
+
+
+def test_limited_collection_predicate(db):
+    q = db.table("app.customer").query("$id", where="@recent.exists($quantity>:floor)", order_by="$id")
+    assert q.fetch(floor=6, row_factory=tuple) == [(2,)]
+
+
+def test_limited_collection_choice(db):
+    q = db.table("app.customer").query("$id,@recent.@max($quantity).id AS winner,"
+                                      "@recent.@max($quantity).quantity AS qty", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 3, 3), (2, 5, 8), (3, 6, 5), (4, None, None)]
+
+
+def test_limited_collection_group_choice(db):
+    q = db.table("app.customer").query("$id,@pairs.@max($units).id AS winner,@pairs.sum($units) AS qty",
+                                      order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 3, 4), (2, 5, 10), (3, 6, 5), (4, None, None)]
+
+
+def test_limited_collection_inverse(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@newest.count() AS n,@newest.sum($total) AS amount", order_by="$id", limit=2)
+    assert q.fetch(floor=60, row_factory=tuple) == [(1, 1, 100), (2, 1, 70)]
+    assert q.fetch(floor=10, row_factory=tuple) == [(1, 2, 150), (2, 1, 70)]
+
+
+def test_limited_collection_rebind(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@recent.sum($quantity * :factor) AS weighted", where="$id=1")
+    assert q.fetch(factor=3, row_factory=tuple) == [(1, 12)]
+    assert q.fetch(factor=7, row_factory=tuple) == [(1, 28)]
+
+
+def test_limited_collection_composite(db):
+    q = db.table("app.office").query("$org_id,$office_no,@recent_sales.count() AS n,"
+                                     "@recent_sales.sum($amount) AS amount", order_by="$org_id,$office_no")
+    assert q.fetch(row_factory=tuple) == [(1, 1, 1, 100), (1, 2, 2, 55), (2, 1, 1, 80), (2, 2, 0, None)]
+
+
+def test_limited_collection_json(db):
+    import json
+
+    t = db.table("app.customer")
+    columns = "$id,@recent.aggr(to_json($id,$quantity) AS details)"
+    if db.adapter.dialect in ("mysql", "mssql"):
+        with pytest.raises(UnsupportedFeatureError):
+            t.query(columns).fetch()
         return
+    q = t.query(columns, order_by="$id")
+    rows = q.fetch(row_factory=tuple)
+    details = [json.loads(value) if isinstance(value, str) else value for _, value in rows]
+    assert details == [[{"id": 3, "quantity": 3}, {"id": 2, "quantity": 1}],
+                       [{"id": 5, "quantity": 8}, {"id": 4, "quantity": 2}],
+                       [{"id": 6, "quantity": 5}], []]
+
+
+def test_limited_collection_groups(db):
+    q = db.table("app.customer").query("$id,@leaders.count() AS n,@leaders.sum($revenue) AS amount", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 225), (2, 2, 70), (3, 1, 20), (4, 0, None)]
+
+
+def test_query_top_product(db):
+    t = db.table("app.customer")
+    q = t.query(f"$id,@top_product.product_id AS product,{TOP_PRODUCT}.units AS units,"
+                f"@top_product.revenue AS revenue,{TOP_PRODUCT}.@product_id.description AS description",
+                where=f"({TOP_PRODUCT}.revenue>=:minimum OR @top_product.product_id IS NULL)",
+                order_by="@top_product.revenue DESC,$id")
+    assert q.sqltext.count("GROUP BY") == 1
+    assert q.sqltext.count("SUM(") == 2
+    assert sorted(q.fetch(minimum=0, row_factory=tuple)) == [
+        (1, 2, 4, 125, "Book"), (2, 1, 8, 35, "Pen"), (3, 2, 5, 20, "Book"),
+        (4, None, None, None, None)]
+    assert q.count(minimum=50) == 2
+
+
+def test_query_inherited_inline(db):
+    t = db.table("app.invoice")
+    top = f"@items.@(query=(columns=({PRODUCT_COLUMNS}),group_by=$product_id),order_by=$revenue DESC)"
+    q = t.query(f"$id,{top}.product_id AS product,{top}.units AS units", order_by="$id")
+    assert q.sqltext.count("GROUP BY") == 1
+    assert q.fetch(row_factory=tuple) == [(10, 1, 30), (11, 2, 3), (12, 1, 8), (13, None, None), (14, 2, 5)]
+
+
+def test_query_collection(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@products.count() AS n,@products.sum($revenue) AS amount", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 225), (2, 2, 70), (3, 1, 20), (4, 0, None)]
+
+
+def test_query_top_product_cte_and_key_navigation(db):
+    t = db.table("app.customer")
+    first = t.query("$id AS client", where="$id<=2")
+    second = t.query("$id", where="$id>=2")
+    owners = (first | second).cte("owners")
+    chosen = owners.query("$client,@top_product.product_id AS winner,@top_product.units AS units")
+    q = chosen.cte("chosen").query("$client,@winner.description AS item,$units", order_by="$client")
+    assert q.fetch(row_factory=tuple) == [
+        (1, "Book", 4), (2, "Pen", 8), (2, "Pen", 8), (3, "Book", 5), (4, None, None)]
+    assert q.sqltext.count("GROUP BY") == 1
+
+
+def test_query_choices_bindings_and_having(db):
+    t = db.table("app.customer")
+    def pick(param):
+        return (f"@(query=(table='app.invoice_row',columns=({PRODUCT_COLUMNS}),"
+                f"where=@invoice_id.who=#THIS.id AND $quantity>:{param},group_by=$product_id,"
+                "having=SUM($tot_price)>=:floor),order_by=$revenue DESC)")
+    q = t.query(f"$id,{pick('low')}.product_id AS a,{pick('high')}.product_id AS b,"
+                f"{pick('low')}.units AS n", where="$id=1")
+    assert q.sqltext.count("GROUP BY") == 2
+    assert q.fetch(low=0, high=1, floor=10, row_factory=tuple) == [(1, 2, 1, 4)]
+    assert q.fetch(low=1, high=0, floor=110, row_factory=tuple) == [(1, None, 2, None)]
+
+
+def test_query_named_collection_choice(db):
+    t = db.table("app.customer")
+    pick = "@products.@($revenue>:floor,order_by=$units DESC)"
+    q = t.query(f"$id,{pick}.product_id AS product,{pick}.units AS units", order_by="$id")
+    # SQLite also groups the winners by owner after ranking the products.
+    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    assert q.sqltext.count("SUM(") == 2
+    assert q.fetch(floor=25, row_factory=tuple) == [
+        (1, 1, 30), (2, 1, 8), (3, None, None), (4, None, None)]
+
+
+def test_query_projection_rejects_unexposed_fields(db):
+    t = db.table("app.customer")
+    for expression in ("@top_product.quantity", "@top_product.@units.description"):
+        with pytest.raises(ValueError, match="exposed|projected relation"):
+            t.query(expression).compiled
+
+
+def test_query_post_group_owner_condition(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@qualified_product.revenue AS revenue", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 125), (2, 35), (3, None), (4, None)]
+
+
+def test_query_inline_condition_on_group(db):
+    pick = TOP_PRODUCT.replace(",order_by=", ",condition=$revenue>#THIS.id*15,order_by=")
+    q = db.table("app.customer").query(f"$id,{pick}.revenue AS amount", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 125), (2, 35), (3, None), (4, None)]
+
+
+def test_query_choice_requires_valid_group_keys(db):
+    t = db.table("app.invoice")
+    for columns in ("$product_id,$quantity", "SUM($quantity) AS units"):
+        pick = f"@items.@(query=(columns=({columns}),group_by=$product_id))"
+        with pytest.raises(ValueError, match="group_by key|group key"):
+            t.query(f"{pick}.units AS qty").compiled
+
+
+def test_query_projected_table(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@projected.doubled AS amount,@projected.@supplier.name AS supplier", order_by="$id")
+    assert q.fetch(minimum=30, row_factory=tuple) == [
+        (1, 200, "Vendor"), (2, 140, "Vendor"), (3, None, None), (4, None, None)]
+    assert q.fetch(minimum=80, row_factory=tuple)[1] == (2, None, None)
+    assert t.query("$id", where="@products.exists($revenue>:threshold)",
+                   order_by="$id").fetch(threshold=30, row_factory=tuple) == [(1,), (2,)]
+
+
+def test_query_grouped_relation_path_and_alias(db):
+    t = db.table("app.customer")
+    pick = ("@(query=(table='app.invoice_row',columns=(@invoice_id.vendor AS supplier,"
+            "SUM($tot_price) AS amount),where=@invoice_id.who=#THIS.id,"
+            "group_by=@invoice_id.vendor),order_by=$amount DESC)")
+    q = t.query(f"$id,{pick}.@supplier.name AS item,{pick}.amount AS amount", order_by="$id")
+    assert q.sqltext.count("GROUP BY") == 1
+    assert q.fetch(row_factory=tuple) == [(1, "Vendor", 155), (2, "Vendor", 70),
+                                         (3, None, 20), (4, None, None)]
+
+
+def choice_count(db, query):
+    marker = {"mssql": "OUTER APPLY", "sqlite": "LIMIT 1"}.get(db.adapter.dialect, "LEFT JOIN LATERAL")
+    return query.sqltext.count(marker)
+
+
+def test_one_virtual_and_inline_share_a_row(db):
+    t = db.table("app.customer")
+    choice = "@app_invoice_who.@(order_by=$total DESC)"
+    q = t.query(f"$id,@best.id AS chosen,{choice}.total AS amount,"
+                "@app_invoice_who.@max($total).id AS same_id",
+                where=f"({choice}.total>:minimum OR @best.id IS NULL)", order_by="@best.id DESC,$id")
+    assert choice_count(db, q) == 1
+    assert sorted(q.fetch(minimum=30, row_factory=tuple)) == [
+        (1, 10, 100, 10), (2, 12, 70, 12), (4, None, None, None)]
+    assert q.count(minimum=70) == 2
+    assert q.fetch(minimum=110, row_factory=tuple) == [(4, None, None, None)]
+
+
+def test_one_filtered_chain_and_outer_reads(db):
+    t = db.table("app.customer").query("$id").cte("customers")
+    pick = "@app_invoice_who.@($total>:floor, order_by=$id DESC)"
+    q = t.query(f"$id,@paid.id AS chosen,{pick}.total AS amount,"
+                f"{pick}.@app_line_invoice_id.@(order_by=$qty DESC).id AS line_id",
+                order_by="$id")
+    assert choice_count(db, q) == 2
+    assert q.fetch(floor=30, row_factory=tuple) == [
+        (1, 11, 50, None), (2, 12, 70, 102), (3, None, None, None), (4, None, None, None)]
+    assert q.fetch(floor=80, row_factory=tuple)[0] == (1, 10, 100, 100)
+
+
+def test_one_direct_and_implicit_key(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@specific.total AS chosen,@app_invoice_who.@().id AS earliest,"
+                "@(table='app.invoice',condition=$who=#THIS.id,order_by=$total DESC).id AS highest",
+                order_by="$id")
+    assert q.fetch(wanted=11, row_factory=tuple) == [
+        (1, 50, 10, 10), (2, None, 12, 12), (3, None, 14, 14), (4, None, None, None)]
+
+
+def test_chain_named_choices_and_forward_path(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@best.@biggest.id AS line_id,"
+                "@app_invoice_who.@max($total).@app_line_invoice_id.@max($qty).qty AS units",
+                order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 100, 5), (2, 102, 7), (3, 105, 4), (4, None, None)]
+    assert choice_count(db, q) == 2
+    forward = db.table("app.invoice").query("$id,@who.@best.id AS chosen", order_by="$id")
+    assert forward.fetch(row_factory=tuple) == [(10, 10), (11, 10), (12, 12), (13, None), (14, 14)]
+
+
+def test_choice_composite_target_and_nulls(db):
+    t = db.table("app.office")
+    q = t.query("$org_id,$office_no,@branches.@min($cutoff).office_no AS branch", order_by="$org_id,$office_no")
+    assert q.fetch(row_factory=tuple) == [(1, 1, 2), (1, 2, None), (2, 1, 2), (2, 2, None)]
+    t = db.table("app.customer")
+    q = t.query("$id,@app_invoice_who.@min(NULLIF($total,100)).id AS lo,"
+                "@app_invoice_who.@max(NULLIF($total,100)).id AS hi", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 11, 11), (2, 12, 12), (3, 14, 14), (4, None, None)]
+
+
+def test_choice_mixed_order_and_parameters(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@app_invoice_who.@max(@vendor.name,$total ASC).id AS lo,"
+                "@app_invoice_who.@min($total * 0, $id DESC).id AS hi,"
+                "@app_invoice_who.@($total>:low,order_by=$id DESC).id AS a,"
+                "@app_invoice_who.@($total>:high,order_by=$id DESC).id AS b",
+                where="$id=1")
+    assert choice_count(db, q) == 4
+    assert q.fetch(low=40, high=80, row_factory=tuple) == [(1, 10, 11, 11, 10)]
+    assert q.fetch(low=80, high=40, row_factory=tuple) == [(1, 10, 11, 10, 11)]
+
+
+@pytest.mark.parametrize("selector", ["@max($id)", "@max($id,$total)"])
+def test_ordered_child_in_base_query(db, selector):
+    customer = db.table("app.customer")
+    choice = f"@app_invoice_who.{selector}"
+    q = customer.query(f"$id, {choice}.total AS amount", order_by="$id")
     assert [tuple(r) for r in q.fetch()] == [(1, 50), (2, 70), (3, 20), (4, None)]
     assert q.count() == 4
     outer = q.query("$id", where="$amount>:minimum", order_by="$id")
     assert [r["id"] for r in outer.fetch(minimum=30)] == [1, 2]
     assert [r["id"] for r in outer.fetch(minimum=60)] == [2]
-    with pytest.raises(UnsupportedFeatureError, match="base query"):
-        q.query(f"{choice}.id AS id").compiled
+    derived = q.query(f"$id, {choice}.id AS child", order_by="$id")
+    assert derived.fetch(row_factory=tuple) == [(1, 11), (2, 12), (3, 14), (4, None)]
     nested = customer.query(
-        "$id", where="@app_invoice_who.exists(@app_line_invoice_id.last($qty).qty>:minimum)",
+        "$id", where="@app_invoice_who.exists(@app_line_invoice_id.@max($qty).qty>:minimum)",
         order_by="$id")
     assert [r["id"] for r in nested.fetch(minimum=4)] == [1, 2]
+
+
+def test_cte_chain_projects_real_keys_and_virtual_relations(db):
+    customer = db.table("app.customer")
+    first = customer.query("$id AS client, $region_id AS region", where="$id>=:start", start=1)
+    named = first.cte("eligible")
+    chain = named.query("$client, @region.name AS zone, @large.count() AS n",
+                        where="@app_invoice_who.exists($total>:minimum)").cte("ranked")
+    q = chain.query("$client,$zone,$n,@large.sum($total) AS billed",
+                    order_by="@app_invoice_who.max($total) DESC, $client")
+    assert q.fetch(row_factory=tuple, minimum=40) == [(1, "West", 1, 100), (2, "East", 1, 70)]
+    assert q.count(start=2, minimum=15) == 2
+    assert q.fetch(row_factory=tuple, start=3, minimum=10) == [(3, "West", 0, None)]
+    assert not first.sqltext.startswith("WITH ")
+    assert named.count() == 4
+    assert len(named.fetch()) == 4
+    regional = named.query("$client, @regional.count() AS n", order_by="$client")
+    assert regional.fetch(row_factory=tuple) == [(1, 2), (2, 1), (3, 1), (4, 0)]
+
+
+def test_cte_reuse_and_identity(db):
+    customer = db.table("app.customer")
+    source = customer.query("$id", where="$id>=:minimum", minimum=1)
+    common = source.cte("eligible")
+    q = (common.query("$id", where="$id<:stop", stop=3) |
+         common.query("$id", where="$id>=:stop", stop=3)).query(
+             "$id,@app_invoice_who.count() AS n", order_by="$id")
+    assert q.sqltext.lower().count("eligible") == 3
+    assert q.fetch(row_factory=tuple, minimum=2, stop=4) == [(2, 1), (3, 1), (4, 0)]
+    assert q.count(minimum=3) == 2
+    assert len(q.compiled.parameter_targets["minimum"]) == 1
+    assert len(q.compiled.parameter_targets["stop"]) == 2
+    with pytest.raises(ValueError, match="Duplicate CTE"):
+        (common | source.cte("eligible")).compiled
+    with pytest.raises(ValueError, match="Duplicate CTE"):
+        common.query().cte("eligible").compiled
+    for name in ("", "x; DROP", "x.y", "two words", "a:b"):
+        with pytest.raises(ValueError, match="CTE"):
+            source.cte(name)
+    with pytest.raises(TypeError, match="materialized"):
+        source.cte("named", materialized="yes")
+
+
+def test_cte_requires_proven_owner(db):
+    customer = db.table("app.customer")
+    other = db.table("app.supplier")
+    for base in (customer.query("$name"), customer.query("0 AS id"),
+                 customer.query("$id") | other.query("$id")):
+        with pytest.raises(UnsupportedFeatureError, match="primary key"):
+            base.cte("anonymous").query("@app_invoice_who.count() AS n").compiled
+    with pytest.raises(ValueError, match="region_id"):
+        customer.query("$id").cte("missing").query("@regional.count() AS n").compiled
+
+
+@pytest.mark.parametrize("flag", [True, False, None])
+def test_cte_materialization_and_limit(db, flag):
+    customer = db.table("app.customer")
+    named = customer.query("$id,$name", where="@app_invoice_who.count()=1").cte(
+        "single", materialized=flag)
+    q = named.query("$id,@app_invoice_who.max($total) AS peak",
+                    where="@app_invoice_who.max($total)>:floor", floor=10,
+                    order_by="@app_invoice_who.max($total) DESC, $id", limit=1)
+    if flag is not None and db.adapter.dialect in ("mssql", "mysql"):
+        with pytest.raises(UnsupportedFeatureError, match="materialization"):
+            q.compiled
+        return
+    assert q.fetch(row_factory=tuple) == [(2, 70)]
+    assert q.count(floor=80) == 0
+    assert q.sqltext.startswith("WITH ")
+    assert (" MATERIALIZED " in q.sqltext) == (flag is not None)
+    assert (" NOT MATERIALIZED " in q.sqltext) == (flag is False)
+
+
+def test_cte_explicit_page_and_projected_order(db):
+    customer = db.table("app.customer")
+    first = customer.query("$id AS client", order_by="$id", limit=3).cte("page")
+    q = first.query("$client, @large.max($total) AS peak",
+                    where="@large.exists()", order_by="$peak DESC, $client")
+    assert q.fetch(row_factory=tuple) == [(1, 100), (2, 70)]
+    assert q.fetchRecord()["client"] == 1
+    page = first.query("$client, @app_invoice_who.sum($total) AS total",
+                       order_by="$client", limit=1, offset=1)
+    assert page.fetch(row_factory=tuple) == [(2, 70)]
+    agg = first.query("$client, @large.aggr(count() AS n, sum($total) AS amount)",
+                      order_by="$client")
+    assert agg.fetch(row_factory=tuple) == [(1, 1, 100), (2, 1, 70), (3, 0, None)]
+    choice = first.query("$client,@large.@max($total).id AS best", order_by="$client")
+    assert choice.fetch(row_factory=tuple) == [(1, 10), (2, 12), (3, None)]
+
+
+def test_cte_shared_collection_binding_and_branch_aliases(db):
+    customer = db.table("app.customer")
+    shared = customer.query("$id", where="$id IN :ids", ids=[1]).cte("filtered")
+    combined = (shared.query("$id AS client") | shared.query("$id AS other")).cte("both_lists")
+    q = combined.query("$client, @app_invoice_who.count() AS n", order_by="$client")
+    plan = q.compiled
+    assert q.count(ids=[]) == 0
+    assert q.fetch(row_factory=tuple, ids=[1, 4]) == [(1, 2), (1, 2), (4, 0), (4, 0)]
+    assert q.compiled is plan
+
+
+def test_cte_forward_then_inverse_and_virtual(db):
+    accounts = db.table("app.invoice").query("$who AS ref", distinct=True).cte("accounts")
+    q = accounts.query(
+        "$ref, @ref.name AS person, @ref.@app_invoice_who.count() AS n, "
+        "@ref.@large.sum($total) AS amount",
+        where="@ref.@app_invoice_who.exists()", order_by="$ref",
+    )
+    assert q.fetch(row_factory=tuple) == [(1, "Ada", 2, 100), (2, "Bea", 1, 70), (3, "Cal", 1, None)]
+    assert q.sqltext.count(db.adapter.adaptSqlName("customer") + " AS ") == 1

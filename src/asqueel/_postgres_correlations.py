@@ -190,7 +190,14 @@ def parse_filters(ctx, source, child, filters, where):
             elif bound and not threshold:
                 field = physical(child, bound[1][1:], ("I", "L", "N"))
                 dep = ctx.measures.get(bound[2])
-                if not field or not dep or dep.source != source or dep.function != "ratio":
+                if not field or not dep or dep.source != source:
+                    return None
+                # Preserve AVG's NULL semantics. The threshold SELECT only
+                # reproduces a simple, unfiltered aggregate of this source.
+                if dep.function != "ratio" and not (
+                    dep.function == "avg" and not dep.filters and not dep.threshold
+                    and re.fullmatch(r'AVG\("\w+"\."\w+"\)', dep.expression, re.I)
+                ):
                     return None
                 threshold = (field, dep.expression)
                 parts.append(f"{field} > (( {bound[2]} ))")
@@ -312,7 +319,57 @@ def grouped_top(ctx, plan, child, correlation, columns, group_by, order_by):
     return GroupedTop(src, tuple(plan.joins), key, plan.order_by)
 
 
-def dependent_sum(plan, child, columns, choices, correlation):
+@dataclass(frozen=True)
+class WinnerAggregate:
+    """An aggregate over the group selected by a particular top-1."""
+
+    function: str
+    argument: str
+    bounded: bool
+
+    @property
+    def expression(self):
+        return f"{self.function}({self.argument})"
+
+    def can_project(self, top):
+        # The ranking is evaluated on all groups anyway. An additional
+        # unbounded numeric SUM/AVG can overflow on a losing group.
+        return self.bounded or top.ranking == f"{self.expression} DESC, {top.key}"
+
+    def reference(self, alias, name):
+        value = f"{alias}.{name}"
+        # The left join supplies NULL on empty input. A winning NULL key
+        # also matches no rows under the dependent equality predicate.
+        return f"COALESCE({value}, 0)" if self.function == "COUNT" else value
+
+
+def winner_aggregate(child, columns, projection):
+    match = re.fullmatch(r"(SUM|AVG|MIN|MAX|COUNT)\((?:\$(\w+)|\*)\)", columns, re.I)
+    if not match:
+        return None
+    function, name = match[1].upper(), match[2]
+    bounded = True
+    if name is None:
+        if function != "COUNT":
+            return None
+        argument = "*"
+    else:
+        types = ("I", "L", "N")
+        if function in ("COUNT", "MIN", "MAX"):
+            types += ("D", "A", "C", "T")
+        argument = physical(child, name, types)
+        if not argument:
+            return None
+        column = child.table.columns[name]
+        if column.dtype == "N" and function in ("SUM", "AVG"):
+            size = str(column.attributes.get("size") or "")
+            bounded = bool(re.fullmatch(r"[1-9]\d*(?:,\d+)?", size))
+    if split_sql(projection, " AS ")[0].strip() != f"{match[1]}({argument})":
+        return None
+    return WinnerAggregate(function, argument, bounded)
+
+
+def dependent_aggregate(plan, child, columns, choices, correlation):
     """The only extra predicate must compare the grouped key with this exact choice."""
     if (
         plan.limit is not None
@@ -324,13 +381,12 @@ def dependent_sum(plan, child, columns, choices, correlation):
         or plan.for_update
     ):
         return None
-    match = re.fullmatch(r"SUM\(\$(\w+)\)", columns, re.I)
-    if not match:
+    if not choices:
         return None
-    field = physical(child, match[1], ("I", "L", "N"))
-    if not field or not plan.columns.startswith(f"SUM({field}) AS "):
+    aggregate = winner_aggregate(child, columns, plan.columns)
+    if aggregate is None:
         return None
-    # Compare independently mangled restrictions before folding a dependent SUM.
+    # Compare independently mangled restrictions before folding a dependent aggregate.
     terms = correlation.split(" AND ")
     if len(terms) < 2:
         return None
@@ -346,5 +402,5 @@ def dependent_sum(plan, child, columns, choices, correlation):
                 src.equality, *(p.sql() for p in restrictions), f"{top.key}=( {token} )"
             ]))
         ):
-            return token, f"SUM({field})"
+            return token, aggregate
     return None

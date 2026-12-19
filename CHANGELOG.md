@@ -6,6 +6,78 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.12] — 2026-12-19
+
+### Upgrade from 0.10.11
+
+- Replace `@invoices.first($date).id` with `@invoices.@min($date).id`
+  and `@invoices.last($date).id` with `@invoices.@max($date).id`.
+  The former selectors have been removed. Update every step of a chain.
+- Automatic names for relation paths and calls now use `_at_` (#130).
+  For example, `@invoices.count()` becomes `_at_invoices_count`.
+  Give columns explicit `AS` aliases to preserve application keys or
+  disambiguate projections that produce the same name.
+
+### Added
+
+- Inline `@(...)` selectors and virtual relations with `query=`, ordering
+  and per-owner limits (#131). A collection can share its selected rows
+  across counts, sums, existence tests, row choices and ordered JSON.
+  Apply filters before limiting a collection. Deriving another filtered
+  relation from a limited collection is unsupported. MySQL and SQL Server
+  do not support ordered `to_json`.
+
+- `query.cte(name, materialized=None)` names a reusable SELECT within a
+  statement. Derived queries and CTEs can follow inverse and virtual relations
+  when their projection preserves the owner key and required source fields.
+
+- `query.fetch(row_factory=...)` supports tuples, dictionaries and callables
+  receiving column names as keyword arguments. The default remains `NamedList`.
+
+- `@relation.@min($field, ...)` and `@relation.@max($field, ...)`
+  select a related row by one or more ordered fields. Choices can be chained
+  across ordinary and virtual relations and reused in projections, filters
+  and ordering. The existing scalar `.min()` and `.max()` still return values.
+
+### Changed
+
+- All five adapters reuse matching deterministic `exists()` tests across
+  projection, filter and ordering within each SELECT. Independent inputs
+  remain separately rebindable. Simple `OR` filters can share a projected
+  flag through a derived query or SQL Server's `CROSS APPLY`. Pages ordered
+  by parent fields keep their existing access path.
+
+- PostgreSQL can compute additional aggregates such as units sold in the
+  same grouped lookup that selects the highest-revenue product (#74).
+
+- Fetching rows now reuses the validated column index and skips the Bag
+  conversion pass when no Bag columns are requested. PostgreSQL and SQLite build
+  mutable `NamedList` rows directly in the driver.
+
+### Fixed
+
+- SQL Server projects comparisons and compound conditions as numeric
+  values and preserves SQL NULL for unknown results.
+
+- A join condition can follow several relations from its target. The
+  compiler groups those joins on the right, preserving unmatched owners.
+
+- Join conditions now resolve formula fields against the row that owns the
+  relation, including rows selected by `@min` or `@max`. A missing owner
+  cannot supply a default key through `COALESCE`.
+
+- SQL Server supports direct `exists()` and `NOT exists()` values in
+  projections and sort keys, including after set operations.
+
+- Inverse and virtual relations recognize matching owner keys across
+  `UNION ALL`, `UNION`, `INTERSECT` and `EXCEPT`, including nested reads
+  and renamed composite key fields.
+- SQL Server can count ordered composed queries while preserving sort
+  parameters and page limits.
+
+- PostgreSQL shares an unfiltered per-parent `AVG` used as the threshold
+  of repeated virtual-relation aggregates, preserving NULL handling.
+
 ## [0.10.11] — 2026-12-18
 
 ### Added

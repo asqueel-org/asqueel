@@ -181,7 +181,7 @@ row.aliasColumn('customer_id', '@invoice_id.customer_id').relation('other_custom
 Relations on virtual columns default to weak. The target key is inherited,
 not the original owner's inverse name, inverse cardinality or lifecycle actions.
 Alias chains follow the effective relation, including explicit overrides.
-This does not enable virtualRelation declarations or to-many query operations.
+For a filtered collection or an optional row, see [virtual relations](queries.md#name-an-optional-row-in-the-model).
 
 Aliases are read-only and never become physical columns in migration output.
 An alias key in a write mapping is skipped without error: it never becomes an

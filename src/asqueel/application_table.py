@@ -6,6 +6,7 @@ not open connections, commit, or emulate legacy selection result objects.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import warnings
 from collections import OrderedDict
@@ -14,6 +15,7 @@ from copy import deepcopy
 from datetime import datetime
 
 from genro_bag import Bag
+from genro_toolbox import NamedList
 from genro_toolbox.uid import get_uuid
 
 from . import cached_fetch
@@ -122,6 +124,7 @@ class SqlQuery:
         self._params = _copy(dict(params))
         self._keyword_bindings = tuple(keyword_bindings)
         self._source = None
+        self._cte = None
         self._compiled = None
         self._compiled_first_row = None
         self._compiled_count = None
@@ -133,6 +136,19 @@ class SqlQuery:
             raise ValueError('Structured filters require a base table, not a projected query')
         result = self.table.query(columns, where, sqlparams, **options_or_bindings)
         result._source = self
+        return result
+
+    def cte(self, name, *, materialized=None):
+        """Name this SELECT for reuse in a single statement. The original query stays unchanged."""
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
+            raise ValueError("Invalid CTE name")
+        limit = self.db.compiler.max_name_length
+        if limit is not None and len(name) > limit:
+            raise ValueError(f"CTE names must be at most {limit} bytes")
+        if materialized is not None and not isinstance(materialized, bool):
+            raise TypeError("materialized must be True, False or None")
+        result = self.query()
+        result._cte = (name, materialized)
         return result
 
     def _combine(self, other, operation):
@@ -266,8 +282,11 @@ class SqlQuery:
         compiled = self._statement(self.compiled, sqlparams, bindings)
         return self.handleBagColumns(self._fetchall(compiled), compiled)
 
-    def fetch(self, destination=None, format=None, destinationName=None, *, sqlparams=None, **bindings):
-        """Execute again and return mutable Toolbox NamedList rows, without caching.
+    def fetch(self, destination=None, format=None, destinationName=None, *, row_factory=NamedList,
+              sqlparams=None, **bindings):
+        """Return mutable NamedList rows by default, tuples, dicts or ``factory(**columns)``.
+
+        The factory applies only to this read, after decryption and Bag expansion.
 
         Keyword bindings override scalar or collection placeholders for this execution only.
         Use ``sqlparams`` for names reserved by fetch, such as ``format``.
@@ -283,6 +302,11 @@ class SqlQuery:
         the database as a cached fetch, read back by ``table.cached()``; the
         row count is returned.
         """
+        if row_factory is not NamedList:
+            if not callable(row_factory):
+                raise TypeError('row_factory must be callable')
+            if destination is not None or destinationName is not None:
+                raise ValueError('row_factory requires a fetch returning rows')
         if destinationName is not None:
             if destination is not None:
                 raise ValueError('destination= and destinationName= are exclusive')
@@ -296,21 +320,37 @@ class SqlQuery:
             return cached_fetch.create(self, compiled, owner, name)
         if destination is None and format is not None:
             raise ValueError('format= needs destination=')
-        if destination is None:
+        if destination is None and row_factory is NamedList:
             return self._rows(sqlparams, bindings)
         compiled = self._statement(self.compiled, sqlparams, bindings)
-        return write_rows(destination, self._chunks(compiled, _DATA_BLOCK)[1], format)
+        if destination is not None:
+            return write_rows(destination, self._chunks(compiled, _DATA_BLOCK)[1], format)
+        if compiled.evaluateBagColumns or any(c.encrypted for c in compiled.columns):
+            rows = self.handleBagColumns(self._fetchall(compiled), compiled)
+            # #BAGCOLS can add fields on later rows. Read the shared index
+            # after expansion so missing leaves also occupy a tuple position.
+            if row_factory is tuple:
+                return [row.values() for row in rows]
+            rows = [dict(row) for row in rows]
+        else:
+            rows = self._fetchall(compiled, tuple if row_factory is tuple else dict)
+        if row_factory is tuple or row_factory is dict:
+            return rows
+        # Run user code outside driver locks and transaction error handling.
+        return [row_factory(**row) for row in rows]
 
-    def _fetchall(self, compiled):
+    def _fetchall(self, compiled, row_factory=NamedList):
         self.table.db
         cursor = self.db.execute(compiled)
         try:
-            return cursor.fetchall()
+            return cursor.fetchall() if row_factory is NamedList else cursor._fetchall_as(row_factory)
         finally:
             cursor.close()
 
     def handleBagColumns(self, rows, compiled):
         """Legacy handleBagColumns: a #BAG value becomes a Bag, #BAGCOLS spreads its leaves into columns."""
+        if not compiled.evaluateBagColumns:
+            return rows
         for row in rows:
             for field, separateCols in compiled.evaluateBagColumns:
                 value = read_bag_column(row[field])

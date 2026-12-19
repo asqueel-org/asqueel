@@ -50,8 +50,6 @@ def test_gep_bindings_and_filtered_relations_are_preserved():
     ('inverse', 'back'), ('source_parameters', {'a': '$id'}),
     ('parameters', {'a': 1}), ('reverse_name', 'back'),
     ('var_', '$id'), ('unapproved', True),
-    ('limit', 1), ('limit', None), ('order_by', '$id DESC'), ('order_by', None),
-    ('one_one', True), ('one_one', False),
 ])
 def test_retired_or_unknown_virtual_relation_arguments_are_rejected(key, value):
     b, customer, _ = source()
@@ -92,3 +90,56 @@ def test_imported_direct_condition_cannot_be_removed():
     node.attr.pop('condition')
     with pytest.raises(ValueError, match='table.*requires.*condition'):
         AsqueelDb(b).model
+
+
+@pytest.mark.parametrize("options", [
+    {"limit": 0}, {"limit": -1}, {"limit": 2, "one_one": True}, {"limit": True}, {"order_by": " "}, {"one_one": 1},
+    {"table": "app.invoice", "condition": "$id>0"},
+])
+def test_invalid_virtual_choices(options):
+    b, customer, _ = source()
+    with pytest.raises((ValueError, TypeError)):
+        customer.virtualRelation("bad", relation="@invoices", **options)
+        b.validate_source()
+
+
+@pytest.mark.parametrize("selector", [
+    "@(limit=2)", "@(limit=0)", "@(order_by=)", "@(unknown=$id)", "@(table='app.invoice')",
+    "@(order_by=$id,order_by=$total)", "@($total>0, $id>1)",
+])
+def test_invalid_inline_choices(selector):
+    b, _, _ = source()
+    with pytest.raises(ValueError):
+        AsqueelDb(b).table("app.customer").query(f"@invoices.{selector}.id AS chosen").compiled
+
+
+def test_virtual_query_model_survives_composition():
+    config, customer, _ = source()
+    query = dict(table="app.invoice", columns="$year,SUM($total) AS revenue",
+                 where="$customer_id=:var_owner", group_by="$year")
+    customer.virtualRelation("peak", query=query, var_owner="$id", order_by="$revenue DESC", limit=1)
+    for recipe in (config, _copy_recipe(config), compose_recipe(config)):
+        assert recipe.validate_source() == []
+        db = AsqueelDb(recipe)
+        try:
+            t = db.table("app.customer")
+            sql = t.query("@peak.year AS yr,@peak.revenue AS sales").sqltext
+            assert sql.count("GROUP BY") == sql.count("LEFT JOIN LATERAL") == 1
+        finally:
+            db.close()
+
+
+@pytest.mark.parametrize("opts", [
+    {"query": {}},
+    {"query": {"columns": "$id", "table": "app.invoice"}},
+    {"query": {"columns": "$id", "where": "$id>0"}},
+    {"query": {"columns": "$id", "having": "$id>0"}, "relation": "@invoices"},
+    {"query": {"columns": "$id", "order_by": "$id"}, "relation": "@invoices"},
+    {"query": {"columns": "$id", "table": "app.invoice"}, "relation": "@invoices"},
+    {"query": {"columns": "$id"}, "table": "app.invoice"},
+])
+def test_query_source_rejects_ambiguous_or_incomplete_declarations(opts):
+    config, customer, _ = source()
+    with pytest.raises(ValueError):
+        customer.virtualRelation("bad", **opts)
+        config.validate_source()

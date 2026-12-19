@@ -36,10 +36,8 @@ def parent(request):
 
 @pytest.mark.parametrize('name', ['fixed', 'dynamic', 'nested', 'remote_items', 'direct'])
 def test_nonlocal_many_read_is_rejected_before_execution(parent, name):
-    if parent.db.adapter.dialect == 'postgres':
-        with pytest.raises(UnsupportedFeatureError, match='store'):
-            _ = parent.query(f'@{name}.last($id).id AS chosen').sqltext
     for query in (
+        parent.query(f'@{name}.@max($id).id AS chosen'),
         parent.query('$id', where=f'@{name}.exists()'),
         parent.query(f'@{name}.sum($id) AS total'),
         parent.query(f'@{name}.aggr(count() AS n, sum($id) AS total)'),

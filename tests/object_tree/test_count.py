@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from asqueel import UnsupportedFeatureError
+from tests.object_tree.test_legacy_rewrite_contracts import relation_aliases
 from tests.object_tree.test_legacy_rewrite_contracts import database, normalized  # noqa: F401
 
 ORACLE = json.loads((Path(__file__).parents[1]/'oracles/legacy_tree_count.json').read_text())
@@ -19,7 +20,7 @@ def test_count_legacy_contract(database, case):  # noqa: F811
     query = database.table(request['table']).query(request['columns'], sqlparams=request['params'], **request['options'])
     before = query.compiled
     actual = query._compile(database.compiler.count)
-    assert normalized(actual.sql) == normalized(expected['sql'])
+    assert normalized(actual.sql) == normalized(relation_aliases(expected, request)['sql'])
     assert dict(actual.params) == {k:v for k,v in expected['params'].items() if k != 'jc_kwargs'}
     again = query._compile(database.compiler.count)
     assert (again.sql,dict(again.params)) == (actual.sql,dict(actual.params))

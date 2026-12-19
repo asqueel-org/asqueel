@@ -1,13 +1,13 @@
 """Compile a tree of SELECT scopes. Bind values only after rendering the complete tree."""
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import re
 from types import SimpleNamespace
 
 from ._legacy_sql import embed_field_parameters, split_sql
-from ._many_aggregates import SCALAR_AGGREGATES
 from ._sql_parameters import substitute_parameters
-from .compiler import _MANY_CALL, _TreeContext, model_result_column
+from .compiler import _TreeContext, model_result_column
 from .projected_relations import ColumnOrigin, common_relation, forward_edge
 from .contracts import ResultColumn, UnsupportedFeatureError
 
@@ -18,6 +18,7 @@ class _Rows:
     fields: tuple
     bags: tuple
     origins: tuple = ()
+    reference: str | None = None
 
 
 def _fields(plan, ctx):
@@ -50,6 +51,18 @@ def _fields(plan, ctx):
     return tuple(fields)
 
 
+def join_projected(ctx, base, fields, slot, relation, *, scope=None):
+    """Navigate the proven foreign key of a derived table or a selected query row."""
+    quote = ctx.adapter.adaptSqlName
+    target = ctx.model.table(relation.target)
+    key = ("projected", base, slot, scope)
+    if key not in ctx.aliases:
+        alias = ctx._allocate_alias(key)
+        on = relation.sql(fields, base, alias, quote)
+        ctx._join_sink.append(f"LEFT JOIN {ctx.sql_fullname(target)} AS {quote(alias)} ON ({on})")
+    return target, ctx.aliases[key]
+
+
 class _DerivedContext(_TreeContext):
     model_source = False
 
@@ -57,8 +70,66 @@ class _DerivedContext(_TreeContext):
         self._child_type = child_context_type
         self.inner_rows = rows
         self.exposed = {field.name: field for field in rows.fields}
+        self.references.reserved = (self.exposed, self._many_columns)
         self.slots = {field.name: i for i, field in enumerate(rows.fields)}
         self.relation_plans = {}
+        self.cpl.maintable = "\x00from\x00"
+        # The first scope component identifies a SELECT, so it can differ
+        # across set operands. Any further component is a join, even for
+        # a self-join, and cannot supply a field of the root for #THIS.
+        self.root_fields: dict[str, str] = {}
+        for slot, field in enumerate(rows.fields):
+            origins = (branch[slot] for branch in rows.origins)
+            sources = {o.source if o is not None and len(o.scope) == 1 else None for o in origins}
+            source = sources.pop() if len(sources) == 1 else None
+            if source is None:
+                continue
+            table, _, name = source.rpartition(".")
+            if table == self.table.fullname:
+                self.root_fields.setdefault(name, field.name)
+
+    def select_plan(self, columns="*", where=None, order_by=None, limit=None, offset=None, **options):
+        # A standalone ORDER BY reference can name an output alias. An
+        # exposed input of the same name still wins for the $field grammar.
+        if order_by:
+            projection = columns if isinstance(columns, str) else ",".join(columns)
+            aliases = set()
+            for item in split_sql(projection.replace(" as ", " AS ")):
+                parts = split_sql(item, " AS ")
+                if len(parts) == 2:
+                    aliases.add(parts[1].strip())
+            original = split_sql(order_by)
+            terms = []
+            for term in original:
+                match = re.fullmatch(r"\$(\w+)((?:\s+(?:ASC|DESC))?(?:\s+NULLS (?:FIRST|LAST))?)",
+                                     term.strip(), re.I)
+                if match and match[1] in aliases and match[1] not in self.exposed:
+                    term = self.adapter.adaptSqlName(match[1]) + match[2]
+                terms.append(term)
+            if terms != list(original):
+                order_by = ", ".join(terms)
+        plan = super().select_plan(columns, where=where, order_by=order_by, limit=limit, offset=offset, **options)
+        quote = self.adapter.adaptSqlName
+        flags = {f"{quote(self.basealias)}.{quote(field.name)}"
+                 for field in self.exposed.values() if field.dtype == "B"}
+        if flags:
+            self.adapter.boolean_inputs(plan, flags)
+        return plan
+
+    def _root_name(self, name):
+        if name not in self.root_fields:
+            raise ValueError(f"Project {self.table.fullname}.{name} to navigate this relation")
+        return self.adapter.adaptSqlName(self.root_fields[name])
+
+    def field(self, table, alias, name):
+        if table is self.table and alias == self.basealias:
+            return f"{self.adapter.adaptSqlName(alias)}.{self._root_name(name)}"
+        return super().field(table, alias, name)
+
+    def _join_source_column(self, table, name, alias):
+        if table is self.table and alias == self.basealias:
+            return self._root_name(name)
+        return super()._join_source_column(table, name, alias)
 
     def child_context_type(self):
         return self._child_type
@@ -106,9 +177,9 @@ class _DerivedContext(_TreeContext):
             )
         return relation
 
-    def get_field_alias(self, path, curr=None, basealias=None, parent=None):
-        if curr is not None:
-            return super().get_field_alias(path, curr, basealias, parent)
+    def get_field_alias(self, path, curr=None, basealias=None):
+        if curr is not None or path in self._many_columns:
+            return super().get_field_alias(path, curr, basealias)
         name = path.removeprefix("$")
         quote = self.adapter.adaptSqlName
         if not name.startswith("@"):
@@ -116,19 +187,17 @@ class _DerivedContext(_TreeContext):
                 raise ValueError(f"Column {name} is not exposed by the inner query")
             return f"{quote(self.basealias)}.{quote(name)}"
         head, _, tail = name.partition(".")
-        relation = self._relation(head[1:])
-        target = self.model.table(relation.target)
-        key = ("projected", self.slots[head[1:]])
-        if key not in self.aliases:
-            alias = f"{self.alias_prefix}{len(self.aliases)}"
-            self.aliases[key] = alias
-            on = relation.sql(self.inner_rows.fields, self.basealias, alias, quote)
-            self.cpl.joins.append(
-                f"LEFT JOIN {self.sql_fullname(target)} AS {quote(alias)} ON ({on})"
-            )
-        return super().get_field_alias(tail, target.relations, self.aliases[key], head)
+        target, alias = self._projected_join(head)
+        return super().get_field_alias(tail, target.relations, alias)
+
+    def _projected_join(self, head):
+        name = head[1:]
+        return join_projected(self, self.basealias, self.inner_rows.fields,
+                              self.slots[name], self._relation(name))
 
     def result_column(self, field, name):
+        if field in self._many_columns:
+            return super().result_column(field, name)
         path = self.references.paths[field]
         if path in self.exposed:
             return replace(self.exposed[path], name=name)
@@ -136,17 +205,34 @@ class _DerivedContext(_TreeContext):
         column = self.model.table(self._relation(head[1:]).target).column(tail)
         return model_result_column(column, name)
 
-    def expand_many_operations(self, expression, *, curr=None, projection=False):
-        # A deferred many token could otherwise resolve to a projected
-        # column with the same name instead of the requested aggregate.
-        if expression and any(
-            call[2] in SCALAR_AGGREGATES or call[2] in ("aggr", "order_by", "exists", "first", "last")
-            for call in _MANY_CALL.finditer(expression)
-        ):
-            raise UnsupportedFeatureError(
-                "A derived query exposes columns; use the relation in its base query"
-            )
-        return super().expand_many_operations(expression, curr=curr, projection=projection)
+    def _many_path(self, origin, path):
+        head, dot, tail = path.partition(".")
+        if dot and origin is self.table.relations:
+            # Follow an exposed foreign key, including a renamed one. The
+            # target row, rather than the projection, owns the inverse edge.
+            target = self.model.table(self._relation(head[1:]).target)
+            return target.relations, tail.split(".")
+        return super()._many_path(origin, path)
+
+    def _compile_many_column(self, alias, bindings, *, curr, path, **options):
+        if alias == self.basealias:
+            head, dot, tail = path.partition(".")
+            if dot:
+                target, alias = self._projected_join(head)
+                curr, path = target.relations, tail
+            elif not self.table.pkeys or not all(k in self.root_fields for k in self.table.pkeys):
+                raise UnsupportedFeatureError(
+                    "Expose the original primary key in every branch or use the relation in the base query"
+                )
+        return super()._compile_many_column(alias, bindings, curr=curr, path=path, **options)
+
+
+@lru_cache(maxsize=None)
+def _derived_type(context):
+    """Use the adapter's own expression and planning hooks on the outer SELECT."""
+    if context is _TreeContext:
+        return _DerivedContext
+    return type("Derived" + context.__name__, (_DerivedContext, context), {})
 
 
 def _origin(table, path, scope):
@@ -176,16 +262,22 @@ def _origin(table, path, scope):
 
 def _origins(ctx, fields, inner, scope):
     paths = [ctx.projection_paths.get(field.name) for field in fields]
-    if inner is None:
-        return (tuple(_origin(ctx.table, path, (scope,)) for path in paths),)
     new_origins = []
     for path in paths:
-        if path and path.startswith("@"):
+        expression = ctx._many_columns.get(path, {}).get("expression")
+        origin = getattr(expression, "origin", None)
+        if origin is not None:
+            new_origins.append(replace(origin, scope=(scope, *origin.scope)))
+        elif inner is None:
+            new_origins.append(_origin(ctx.table, path, (scope,)))
+        elif path and path.startswith("@"):
             head, _, tail = path.partition(".")
             table = ctx.model.table(ctx._relation(head[1:]).target)
             new_origins.append(_origin(table, tail, (scope, head)))
         else:
             new_origins.append(None)
+    if inner is None:
+        return (tuple(new_origins),)
     return tuple(
         dict.fromkeys(
             tuple(
@@ -267,10 +359,39 @@ class _Scopes:
         self.targets = {}
         self.fixed_inputs = set()
         self.serial = 0
+        self.ctes = {}
 
-    def render(self, query, overrides=None, *, part=False, outer_scopes=(), filtered=False):
+    def _cte(self, query):
+        name, materialized = query._cte
+        key = name.casefold()
+        if key in self.ctes:
+            owner, rows, _ = self.ctes[key]
+            if owner is not query:
+                raise ValueError(f"Duplicate CTE name: {name}")
+            return rows
+        if any(not t.sqlschema and t.sqlname.casefold() == key
+               for t in self.compiler.model.tables.values()):
+            raise ValueError(f"CTE name shadows an unqualified model table: {name}")
+        hint = ""
+        if materialized is not None:
+            if self.adapter.dialect not in ("postgres", "sqlite", "duckdb"):
+                raise UnsupportedFeatureError("This adapter does not support CTE materialization hints")
+            hint = " MATERIALIZED" if materialized else " NOT MATERIALIZED"
+        # Compile the definition independently of each consumer's filter/limit.
+        # Dependencies register first, and a shared definition binds only once.
+        body = self.render(query._source, part=True)
+        if key in self.ctes:
+            raise ValueError(f"Duplicate CTE name: {name}")
+        quoted = self.adapter.adaptSqlName(name)
+        rows = replace(body, sql=f"SELECT * FROM {quoted}", reference=quoted)
+        self.ctes[key] = (query, rows, f"{quoted} AS{hint} ({body.sql})")
+        return rows
+
+    def render(self, query, overrides=None, *, part=False, counted=False, outer_scopes=(), filtered=False):
         """Render one scope. A part is a set operand or the inner query of a query on a query."""
         query.table.db  # validate handles invalidated by a reload
+        if query._cte is not None:
+            return self._cte(query)
         source = query._source
         options = dict(query._options if overrides is None else overrides)
         if part and not options.get("limit") and not options.get("offset"):
@@ -327,7 +448,7 @@ class _Scopes:
                 source, part=True, outer_scopes=(*outer_scopes, options),
                 filtered=filtered or bool(options.get("where")),
             )
-            ctx = _DerivedContext(
+            ctx = _derived_type(self.compiler.context_class)(
                 self.compiler.model,
                 table,
                 query._params,
@@ -337,10 +458,9 @@ class _Scopes:
                 compiler=self.compiler,
             )
             ctx.set_projection(inner, self.compiler.context_class)
+        ctx.as_source = part
         ctx.projection_paths = {}
         plan = ctx.select_plan(**options)
-        if inner:
-            plan.maintable = "\x00from\x00"
         self.serial += 1
         prefix = f"read{self.serial}_"
         dynamic = {"env_" + k for k in plan.environment_keys if "env_" + k not in query._params}
@@ -358,6 +478,10 @@ class _Scopes:
             return ":" + bound
 
         sql = substitute_parameters(plan.get_sqltext(self.adapter), scope, self.adapter.dialect)
+        if counted and plan.order_by and not (plan.limit or plan.offset):
+            # COUNT wraps the final SELECT. Keep its joins and bindings even
+            # when a parameter appears only in the ordering expression.
+            sql += self.adapter.ordered_subquery_suffix
         # Register each placeholder once, before inserting the already scoped
         # inner SQL. Keep separate defaults even when the public names match.
         public = self.compiler._public_parameters(plan, scoped)
@@ -370,7 +494,7 @@ class _Scopes:
         fields = _fields(plan, ctx)
         bags = tuple(plan.evaluateBagColumns)
         if inner:
-            sql = sql.replace("\x00from\x00", f"({inner.sql})")
+            sql = sql.replace("\x00from\x00", inner.reference or f"({inner.sql})")
             if inner.bags:
                 raise UnsupportedFeatureError(
                     "Apply Bag conversions in the outermost derived projection"
@@ -382,14 +506,17 @@ def compile_composition(compiler, query, options, *, count):
     """The compiler supplies the SQL that differs: set operands, output names and contexts."""
     with compiler._as_current():
         scopes = _Scopes(compiler)
-        rows = scopes.render(query, options)
+        rows = scopes.render(query, options, counted=count)
     if count:
         rows = _Rows(
             f"SELECT COUNT(*) AS gnr_row_count FROM ({rows.sql}) AS counted",
             (ResultColumn("gnr_row_count", "L"),),
             (),
         )
-    compiled = compiler.adapter.prepare_sql(rows.sql, scopes.params, scopes.snapshot)
+    sql = rows.sql
+    if scopes.ctes:
+        sql = "WITH " + ",\n".join(cte[2] for cte in scopes.ctes.values()) + "\n" + sql
+    compiled = compiler.adapter.prepare_sql(sql, scopes.params, scopes.snapshot)
     targets = {}
     collections = []
     for name, names in scopes.targets.items():

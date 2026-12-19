@@ -54,6 +54,15 @@ class SqlDbAdapter(SqlDbBaseAdapter):
 
     dialect = 'mysql'
     binding = 'pymysql_named'
+    exists_derived_suffix = ''
+
+    def join_predicate(self, condition: str) -> str:
+        # MySQL 8 can lose the correlation when converting EXISTS in a
+        # LEFT JOIN to a semijoin. A numeric comparison avoids that plan.
+        if 'EXISTS' in condition.upper():
+            return f'({condition})=1'
+        return condition
+
     capabilities = frozenset({
         'select', 'insert', 'update', 'delete', 'left_join', 'limit', 'offset',
         'default_values', 'for_update',
@@ -160,6 +169,9 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         if len(name) > 64:
             raise ValueError('MySQL identifiers must not exceed 64 characters')
         return quoted
+
+    def choice_order(self, expression, direction):
+        return f"CASE WHEN {expression} IS NULL THEN 1 ELSE 0 END, {expression} {direction}"
 
     def compileSql(self, maintable, columns, distinct='', joins=None, where=None,
                    group_by=None, having=None, order_by=None, limit=None, offset=None,

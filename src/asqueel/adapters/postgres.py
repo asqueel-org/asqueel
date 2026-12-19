@@ -17,11 +17,15 @@ class SqlDbAdapter(SqlDbBaseAdapter):
 
     dialect = 'postgres'
     binding = 'psycopg_named'
+    exists_derived_suffix = ' OFFSET 0'
     capabilities = frozenset({
         'select', 'insert', 'update', 'delete', 'returning_insert',
         'returning_update', 'returning_delete', 'left_join', 'limit', 'offset',
         'default_values', 'for_update', 'cached_fetch',
     })
+
+    def exists_literal(self, value: bool) -> str:
+        return '(TRUE::boolean)' if value else '(FALSE::boolean)'
 
     def read_compiler(self, model, db):
         from ..postgres_compiler import PostgresQueryCompiler
@@ -42,6 +46,15 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         from psycopg.rows import tuple_row
 
         return connection.cursor(cursorname or '', row_factory=tuple_row)
+
+    def install_row_maker(self, cursor, make_row) -> bool:
+        # Only wrapped result cursors, after SqlCursor validated the description.
+        if not hasattr(cursor, 'row_factory'):
+            return False
+        from psycopg.rows import tuple_row
+
+        cursor.row_factory = tuple_row if make_row is tuple else lambda _: make_row
+        return True
 
     def vacuum(self, table='', full=False):
         """Legacy vacuum: ``VACUUM [FULL] ANALYZE [table]`` on a separate autocommit connection."""
@@ -132,6 +145,13 @@ class SqlDbAdapter(SqlDbBaseAdapter):
             'I': 'integer', 'L': 'bigint', 'R': 'real', 'F': 'real',
         }.get(dtype, 'text')
         return expression if destination == 'text' else f'CAST(({expression}) AS {destination})'
+
+    def picked_value(self, test, value):
+        return f'(array_agg({value}) FILTER (WHERE {test}))[1]'
+
+    def collection_json(self, fields, position, windows):
+        order = f' ORDER BY {position}' if position else ''
+        return f'jsonb_agg(jsonb_build_object({self.json_arguments(fields)}){order})'
 
     def json_sql_subquery(self, sql, alias, columns):
         """Reuse the legacy row wrapper, with the agreed empty-array result."""

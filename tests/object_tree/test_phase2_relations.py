@@ -11,6 +11,7 @@ from asqueel.adapters.sqlite import SqlDbAdapter as SqliteAdapter
 from asqueel.compiler import _TreeContext
 from asqueel.sql_compiled_query import SqlCompiledQuery
 from examples.test_invoice_pg import source
+from tests.object_tree.test_legacy_rewrite_contracts import relation_aliases
 from tests.object_tree.test_legacy_rewrite_contracts import normalized
 
 ORACLE = json.loads((Path(__file__).parents[1]/'oracles/legacy_tree_relations.json').read_text())
@@ -48,7 +49,7 @@ def test_all_declared_relations_against_frozen_legacy(db, name):
             query.compiled
     else:
         actual = query.compiled
-        assert normalized(actual.sql) == normalized(expected['sql'])
+        assert normalized(actual.sql) == normalized(relation_aliases(expected, request)['sql'])
         assert dict(actual.params) == {k: v for k, v in expected['params'].items() if k != 'jc_kwargs'}
         assert query.compiled == actual
     assert db._connections == {}
@@ -172,7 +173,7 @@ def test_on_references_and_parent_qualification(db, name):
         query = database.table(request['table']).query(
             request['columns'], sqlparams=request['params'], **request['options'])
         actual = query.compiled
-        assert normalized(actual.sql) == normalized(expected['sql'])
+        assert normalized(actual.sql) == normalized(relation_aliases(expected, request)['sql'])
         assert dict(actual.params) == {k: v for k, v in expected['params'].items() if k != 'jc_kwargs'}
         assert query.compiled == actual
         assert model.relations.to_xml() == before
@@ -180,11 +181,11 @@ def test_on_references_and_parent_qualification(db, name):
         database.closeConnection()
 
 
-@pytest.mark.parametrize("op", ["first", "last"])
+@pytest.mark.parametrize("op", ["@min", "@max"])
 def test_ordered_row_backend(db, op):
     expression = f"@invoices.{op}($id).id AS chosen"
     if db.adapter.dialect == "postgres":
         assert "LEFT JOIN LATERAL" in db.table("invc.customer").query(expression).sqltext
     else:
-        with pytest.raises(UnsupportedFeatureError, match="PostgreSQL"):
-            db.table("invc.customer").query(expression).compiled
+        sql = db.table("invc.customer").query(expression).sqltext
+        assert "LEFT JOIN" in sql and "LIMIT 1" in sql and "LATERAL" not in sql

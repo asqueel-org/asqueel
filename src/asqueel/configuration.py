@@ -85,6 +85,23 @@ def _validate_source_shape(builder):
                                   if key != '_meta' and key not in inherited},
                                  node.node_tag)
         if node.node_tag == 'virtualRelation':
+            if node.attr.get('query') is not None:
+                from ._row_choice import validate_query
+                if node.attr.get('table'):
+                    raise ValueError('virtualRelation: specify table inside query, not alongside it')
+                validate_query(node.attr['query'], inherited=bool(node.attr.get('relation')))
+            limit = node.attr.get('limit')
+            if limit is not None and (type(limit) is not int or limit < 1):
+                raise ValueError('virtualRelation: limit requires a positive integer')
+            if limit and limit > 1 and node.attr.get('one_one'):
+                raise ValueError('virtualRelation: one_one is incompatible with limit > 1')
+            if node.attr.get('relation') and node.attr.get('table'):
+                raise ValueError('virtualRelation: choose either relation or table')
+            if node.attr.get('one_one') is not None and type(node.attr['one_one']) is not bool:
+                raise ValueError('virtualRelation: one_one requires a boolean')
+            order = node.attr.get('order_by')
+            if order is not None and (not isinstance(order, str) or not order.strip()):
+                raise ValueError('virtualRelation: order_by requires a nonempty expression')
             condition = node.attr.get('condition')
             if node.attr.get('table') and (condition is None or
                     isinstance(condition, str) and not condition.strip()):

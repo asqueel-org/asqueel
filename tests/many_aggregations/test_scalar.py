@@ -97,3 +97,10 @@ def test_nested_measure_reuse(backend, connection):
             assert line_scans(plan) == 1
     finally:
         db.closeConnection()
+
+
+def test_named_formula_keeps_automatic_measure_name(model, connection):
+    q = model.table("app.customer").query("@invoices.sum($double_total)", where="$id=1")
+    names, rows = execute(connection, q)
+    assert names == ["_at_invoices_double_total_sum"]
+    assert list(rows[0]) == [200]

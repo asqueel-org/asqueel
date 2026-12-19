@@ -625,15 +625,11 @@ Declare a PostgreSQL embedding space, shared by tables in any package.
 
 ### `virtualRelation`
 
-GEP virtual relation; var_* binds source expressions as declaration data.
+Declare a filtered collection or an optional related row.
 
-table names a direct target and requires a nonempty condition in the
-completed source. condition refers to the target. var_* expressions refer to the source
-and are used as :var_* in condition. An ask field named <name> is
-referenced as :ask_<name>. This namespace is provisional until compiler
-design. ask and bindings are preserved as data, without SQL rewriting.
-Unlike the GEP, order_by, limit and one_one are deferred, along with
-virtual inverses.
+Conditions apply before ordering. Use limit=1 to choose a row, or
+one_one=True for a pairing expected to be unique. Reads use the
+target primary key to break ties and preserve parents without a match.
 
 - Contains: *nothing*
 - Child addressing: no children
@@ -642,14 +638,18 @@ virtual inverses.
 
 | parameter | type | default | plane | description |
 | --- | --- | --- | --- | --- |
-| name | `str` | *required* | physical |  |
-| relation | `str \| None` | `None` | physical |  |
-| table | `str \| None` | `None` | physical |  |
-| condition | `str \| None` | `None` | physical |  |
-| ask | `dict \| None` | `None` | physical |  |
-| name_long | `str \| None` | `None` | physical |  |
-| name_short | `str \| None` | `None` | physical |  |
-| comment | `str \| None` | `None` | physical |  |
+| name | `str` | *required* | semantic | Relation name without the initial @. |
+| relation | `str \| None` | `None` | semantic | Base inverse path or filtered virtual collection. |
+| table | `str \| None` | `None` | semantic | Alternative target by full name. Requires a condition. |
+| condition | `str \| None` | `None` | semantic | Predicate on target fields. Use :var_name for an owner expression. |
+| ask | `dict \| None` | `None` | semantic | Prompt metadata, currently unsupported in compiled reads. |
+| name_long | `str \| None` | `None` | semantic | Long display label. |
+| name_short | `str \| None` | `None` | semantic | Short display label. |
+| comment | `str \| None` | `None` | semantic | Description of the relation. |
+| order_by | `str \| None` | `None` | semantic | Target expressions with optional ASC or DESC per term. |
+| limit | `int \| None` | `None` | semantic | Positive per-owner bound. 1 exposes an optional row, larger values a collection. |
+| one_one | `bool \| None` | `None` | semantic | Declare uniqueness without creating a database constraint. |
+| query | `dict \| None` | `None` | semantic | Projected source with columns, optional where, group_by and having. Supply table inside query or inherit it from relation. |
 
 ### `hierarchical`
 

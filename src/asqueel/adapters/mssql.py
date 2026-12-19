@@ -13,7 +13,9 @@ from __future__ import annotations
 import re
 
 from ..contracts import UnsupportedFeatureError
+from .._legacy_sql import split_sql
 from .._sql_parameters import parameter_matches
+from .._sql_predicates import VALUE_TOKEN, is_predicate
 from .base import SqlDbAdapter as SqlDbBaseAdapter, _TIME_UNITS
 
 
@@ -29,6 +31,48 @@ _ROW_IN = re.compile(r'\(\s*"(?:""|[^"])*"(?:\s*,\s*"(?:""|[^"])*")+\s*\)\s*IN\s
 _LOCK = re.compile(r'\s*LOCK\s', re.I)
 #: What pymssql substitutes with a mapping, anywhere in the statement: it has no escape for it.
 _PYFORMAT = re.compile(r'%\(([^\)]+)\)[sd]')
+
+def _boolean_conditions(sql, fields, *, condition=False):
+    """Use a bit as a condition only where a complete predicate is expected."""
+    tokens = [m for m in VALUE_TOKEN.finditer(sql) if m.lastgroup != 'comment']
+    result = []
+    start = 0
+    for i, token in enumerate(tokens):
+        if not token[0].startswith('"') or i + 2 >= len(tokens):
+            continue
+        end = tokens[i + 2].end()
+        field = sql[token.start():end]
+        if field not in fields:
+            continue
+        left, right = i - 1, i + 3
+        while left >= 0 and tokens[left][0] == '(':
+            left -= 1
+        while right < len(tokens) and tokens[right][0] == ')':
+            right += 1
+        before = tokens[left][0].upper() if left >= 0 else ''
+        after = tokens[right][0].upper() if right < len(tokens) else ''
+        if before not in ('NOT', 'AND', 'OR', 'WHEN') and not (condition and not before):
+            continue
+        if after not in ('', 'AND', 'OR', 'THEN', 'AS', ','):
+            continue
+        result.extend((sql[start:token.start()], f'({field} = 1)'))
+        start = end
+    return ''.join((*result, sql[start:]))
+
+
+def _project_predicates(columns):
+    items = split_sql(columns)
+    for index, column in enumerate(items):
+        parts = split_sql(column, ' AS ')
+        expr = parts[0].strip()
+        if is_predicate(expr):
+            # A comparison with NULL can be UNKNOWN. Neither WHEN matches
+            # in that case, so the resulting value remains SQL NULL.
+            parts[0] = f'CASE WHEN {expr} THEN 1 WHEN NOT ({expr}) THEN 0 END'
+            items[index] = ' AS '.join(parts)
+    return ','.join(items)
+
+
 _CONNECT_OPTIONS = frozenset({
     'host', 'server', 'port', 'user', 'password', 'dbname', 'timeout',
     'login_timeout', 'charset', 'appname', 'tds_version',
@@ -40,6 +84,9 @@ class SqlDbAdapter(SqlDbBaseAdapter):
 
     dialect = 'mssql'
     binding = 'pymssql_named'
+    ordered_subquery_suffix = '\nOFFSET 0 ROWS'
+    requires_exists_value = True
+    share_exists_source = True
     capabilities = frozenset({
         'select', 'insert', 'update', 'delete', 'left_join', 'limit', 'offset',
         'default_values', 'for_update',
@@ -79,6 +126,24 @@ class SqlDbAdapter(SqlDbBaseAdapter):
         if len(name) > 128:
             raise ValueError('SQL Server identifiers must not exceed 128 characters')
         return quoted
+
+    def boolean_inputs(self, plan, fields):
+        plan.where = _boolean_conditions(plan.where, fields, condition=True)
+        plan.having = _boolean_conditions(plan.having, fields, condition=True)
+        plan.columns = ','.join(
+            _boolean_conditions(column, fields, condition=is_predicate(split_sql(column, ' AS ')[0]))
+            for column in split_sql(plan.columns)
+        )
+
+    def exists_value(self, predicate: str) -> str:
+        return f'CASE WHEN {predicate.strip()} THEN 1 ELSE 0 END'
+
+    def exists_source(self, name, predicate):
+        """Project exactly one flag per parent even when no child matches."""
+        alias = self.adaptSqlName(name)
+        column = self.adaptSqlName(name + '_hit')
+        join = f'CROSS APPLY (SELECT {self.exists_value(predicate)} AS {column}) AS {alias}'
+        return join, f'({alias}.{column}=1)', f'{alias}.{column}'
 
     # ------------------------------------------------------------------
     #  Statement preparation
@@ -135,6 +200,15 @@ class SqlDbAdapter(SqlDbBaseAdapter):
             return '%s(%s IS NULL OR %s !=%s)' % (prefix, expr, expr, value)
         return '%s(%s IS NOT NULL AND %s =%s)' % (prefix, expr, expr, value)
 
+    def can_pick_member(self, column):
+        return super().can_pick_member(column) and column.dtype != 'T'
+
+    def choice_order(self, expression, direction):
+        return f"CASE WHEN {expression} IS NULL THEN 1 ELSE 0 END, {expression} {direction}"
+
+    def choice_join(self, plan, alias, keys, *, physical_table=None):
+        return f"OUTER APPLY ({plan.get_sqltext(self)}) AS {alias}"
+
     def compileSql(self, maintable, columns, distinct='', joins=None, where=None,
                    group_by=None, having=None, order_by=None, limit=None, offset=None,
                    for_update=False, maintable_as='t0'):
@@ -153,6 +227,7 @@ class SqlDbAdapter(SqlDbBaseAdapter):
             raise UnsupportedFeatureError(f'for_update={for_update} is not available on SQL Server')
         top = f'TOP ({limit}) ' if limit and not offset else ''
         hints = ' WITH (UPDLOCK, ROWLOCK)' if for_update else ''
+        columns = _project_predicates(columns)
         result = [f'SELECT {distinct}{top}{columns}',
                   f' FROM {maintable} AS {self.adaptSqlName(maintable_as)}{hints}']
         for join in joins or ():

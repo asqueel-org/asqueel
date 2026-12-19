@@ -16,15 +16,29 @@ class SemanticElements:
     def virtualRelation(self, name: str, relation: str | None = None, table: str | None = None,
                         condition: str | None = None, ask: dict | None = None,
                         name_long: str | None = None, name_short: str | None = None,
-                        comment: str | None = None, **bindings):
-        """GEP virtual relation; var_* binds source expressions as declaration data.
+                        comment: str | None = None, order_by: str | None = None,
+                        limit: int | None = None, one_one: bool | None = None,
+                        query: dict | None = None, **bindings):
+        """Declare a filtered collection or an optional related row.
 
-        table names a direct target and requires a nonempty condition in the
-        completed source. condition refers to the target. var_* expressions refer to the source
-        and are used as :var_* in condition. An ask field named <name> is
-        referenced as :ask_<name>. This namespace is provisional until compiler
-        design. ask and bindings are preserved as data, without SQL rewriting.
-        Unlike the GEP, order_by, limit and one_one are deferred, along with
-        virtual inverses.
+        Conditions apply before ordering. Use limit=1 to choose a row, or
+        one_one=True for a pairing expected to be unique. Reads use the
+        target primary key to break ties and preserve parents without a match.
+
+        Args:
+            name: semantic; Relation name without the initial @.
+            relation: semantic; Base inverse path or filtered virtual collection.
+            table: semantic; Alternative target by full name. Requires a condition.
+            query: semantic; Projected source with columns, optional where, group_by and having.
+                Supply table inside query or inherit it from relation.
+            condition: semantic; Predicate on target fields. Use :var_name for an owner expression.
+            ask: semantic; Prompt metadata, currently unsupported in compiled reads.
+            name_long: semantic; Long display label.
+            name_short: semantic; Short display label.
+            comment: semantic; Description of the relation.
+            order_by: semantic; Target expressions with optional ASC or DESC per term.
+            limit: semantic; Positive per-owner bound. 1 exposes an optional row, larger values a collection.
+            one_one: semantic; Declare uniqueness without creating a database constraint.
+            bindings: semantic; var_* expressions on the owner row.
         """
         ...

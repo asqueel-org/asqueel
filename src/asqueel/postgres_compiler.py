@@ -1,19 +1,19 @@
 """PostgreSQL read plans: the base compiler with the SQL forms that PostgreSQL adds or changes."""
 
 from collections import defaultdict
-from itertools import count
 import re
 
-from ._postgres_correlations import measure_for, full_scan, grouped_top, dependent_sum
-from ._postgres_scalars import ScalarRegistry, correlated_scalar, reusable_exists, simple_projection
+from ._postgres_correlations import measure_for, full_scan, grouped_top, dependent_aggregate
+from ._postgres_scalars import PostgresScalarRegistry, correlated_scalar
+from ._subquery_registry import reuse_projected_order, simple_projection
 from ._postgres_page import inherited_page, parent_page
 from .compiler import QueryCompiler, _TreeContext
 
 
 class _PostgresContext(_TreeContext):
+    registry_class = PostgresScalarRegistry
     # Tests and the benchmark can keep the scalar subqueries without changing the query API.
     share_aggregates = True
-    supports_row_choices = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -23,87 +23,17 @@ class _PostgresContext(_TreeContext):
         self.keep_scalar_projection = False
         self.outer_scopes = ()
         self.outer_filter = False
-        self.row_choices = {}
-        self.row_fields = {}
         self.page_lookups = {}
-        self.scalars = ScalarRegistry()
+        self.share_exists = self.extended_measures or self.share_grouped_top
         self.scalar_candidate = False
         self.measures = {}
         self.nested_measure = None
         self.grouped_tops = {}
-        self.top_sums = {}
+        self.top_aggregates = {}
         self.top_scalars = {}
-        self.measure_ids = (
-            self.parent.measure_ids if isinstance(self.parent, _PostgresContext) else count()
-        )
 
-    def _chosen_field(self, alias, bindings, relation, curr, path, choice):
-        """Share a single optional row per owner, relation, direction and ordering."""
-        present = None
-        for edge, operation, field in choice.steps:
-            if edge:
-                path = edge
-                relation = curr.get_node(edge)
-                if relation is None:
-                    relation = self._virtual_relation(curr, edge)
-                if relation is None:
-                    raise ValueError(f"Unknown relation {edge}")
-            key = ("choice", alias, curr.pkg_name, curr.tbl_name, path, operation, field,
-                   tuple(bindings.names.items()))
-            if key not in self.row_choices:
-                owner, base, target, where, _ = self._many_source(
-                    relation, curr, alias, path, operation
-                )
-                self.physical_column(target, field)
-                if not target.pkey:
-                    raise ValueError(f"{operation} requires a primary key on {target.fullname}")
-                keys = target.physical_columns(target.pkey)
-                direction = "ASC" if operation == "first" else "DESC"
-                order = ", ".join(
-                    f"${name} {direction} NULLS LAST" for name in dict.fromkeys((field, *keys))
-                )
-                if present is not None:
-                    # Even a direct virtual relation must not match an absent owner.
-                    where = f"({where}) AND {present} IS NOT NULL"
-                plan = self.subquery(
-                    dict(table=target.fullname, columns="1", where=where, order_by=order, limit=1),
-                    owner, base, bindings, plan_only=True,
-                )
-                selected = self._allocate_alias(key)
-                quote = self.adapter.adaptSqlName
-                plan.columns = f"\x00fields{selected}\x00"
-                self.row_fields[selected] = (plan.columns, quote(plan.maintable_as), {})
-                self.cpl.joins.append(
-                    f"LEFT JOIN LATERAL ({plan.get_sqltext(self.adapter)}) AS {quote(selected)} ON true"
-                )
-                self.row_choices[key] = selected, target, keys[0]
-            alias, target, pk = self.row_choices[key]
-            curr = target.relations
-            present = self.field(target, alias, pk)
-        name = choice.field
-        value = self.get_field_alias(name, curr, alias)
-        choice.column = target.column(name)
-        if name in target.virtual_columns:
-            return f"(CASE WHEN {present} IS NOT NULL THEN {value} END)"
-        return value
-
-    def _remember_field(self, table, alias, name):
-        if alias in self.row_fields:
-            self.row_fields[alias][2][self.adapter.adaptSqlName(table.columns[name].sqlname)] = None
-
-    def field(self, table, alias, name):
-        result = super().field(table, alias, name)
-        self._remember_field(table, alias, name)
-        return result
-
-    def _join_source_column(self, table, name, alias):
-        result = super()._join_source_column(table, name, alias)
-        if result:
-            self._remember_field(table, alias, name)
-        return result
-
-    def _get_relation_alias(self, node, path, basealias, parent=None):
-        alias, newpath = super()._get_relation_alias(node, path, basealias, parent)
+    def _get_relation_alias(self, node, basealias, path):
+        alias = super()._get_relation_alias(node, basealias, path)
         if self.collect_page_lookups:
             edge = node.attr["joiner"]
             target = edge["one_relation"] if edge["mode"] == "O" else edge["many_relation"]
@@ -122,7 +52,7 @@ class _PostgresContext(_TreeContext):
             ):
                 target_sql = f"{self.sql_fullname(table)} AS {self.adapter.adaptSqlName(alias)}"
                 self.page_lookups[target_sql] = self.field(table, alias, key)
-        return alias, newpath
+        return alias
 
     def child_expression(
         self,
@@ -148,7 +78,7 @@ class _PostgresContext(_TreeContext):
             if measure is not None:
                 # NUL is unavailable in PostgreSQL query text. Use a unique token
                 # across nested levels, including references to an outer measure.
-                token = f"\x00measure{next(self.measure_ids)}\x00"
+                token = f"\x00measure{next(self.subquery_ids)}\x00"
                 self.measures[token] = measure
                 return token
         if (
@@ -162,14 +92,14 @@ class _PostgresContext(_TreeContext):
             top = grouped_top(self, plan, child, correlation, columns, grouping, ordering)
             if top:
                 if top not in self.grouped_tops:
-                    token = f"\x00top{next(self.measure_ids)}\x00"
+                    token = f"\x00top{next(self.subquery_ids)}\x00"
                     self.grouped_tops[top] = token
                     self.top_scalars[token] = plan
                 return self.grouped_tops[top]
-            dependency = dependent_sum(plan, child, columns, self.grouped_tops, correlation)
+            dependency = dependent_aggregate(plan, child, columns, self.grouped_tops, correlation)
             if dependency:
-                token = f"\x00sum{next(self.measure_ids)}\x00"
-                self.top_sums[token] = dependency
+                token = f"\x00winner{next(self.subquery_ids)}\x00"
+                self.top_aggregates[token] = dependency
                 self.top_scalars[token] = plan
                 return token
         expression = super().child_expression(
@@ -177,17 +107,19 @@ class _PostgresContext(_TreeContext):
         )
 
         if (
-            exists and (self.extended_measures or self.share_grouped_top)
-            and correlation and alias == self.basealias and columns == "1"
-            and reusable_exists(child, plan)
-        ):
-            return self.scalars.register(self, expression, exists=True)
-        if (
             child.scalar_candidate and not aggregate and not exists and not cast
             and correlation and alias == self.basealias and "\x00" not in expression
         ):
             return self.scalars.register(self, expression)
         return expression
+
+    def finalize_subqueries(self, plan):
+        if (self.extended_measures or self.share_grouped_top) and (self.parent or self.scalars.expressions):
+            simple = simple_projection(plan)
+            self.scalar_candidate = bool(self.parent and simple and correlated_scalar(self, plan))
+            if self.scalars.expressions:
+                outer_page = any(s.get("limit") or s.get("offset") for s in self.outer_scopes)
+                self.scalars.render(self, plan, simple and not outer_page and not self.outer_filter)
 
     def select_plan(
         self, columns="*", where=None, order_by=None, limit=None, offset=None, **kwargs
@@ -199,15 +131,6 @@ class _PostgresContext(_TreeContext):
             and self.parent is None
         )
         plan = super().select_plan(columns, where, order_by, limit, offset, **kwargs)
-        # Select only the fields needed by all references, including the next edge.
-        for marker, base, fields in self.row_fields.values():
-            columns = ", ".join(f"{base}.{name}" for name in fields)
-            plan.joins = [join.replace(marker, columns) for join in plan.joins]
-        if (self.extended_measures or self.share_grouped_top) and (self.parent or self.scalars.expressions):
-            simple = simple_projection(plan)
-            self.scalar_candidate = bool(self.parent and simple and correlated_scalar(self, plan))
-            if self.scalars.expressions:
-                self.scalars.render(self, plan, simple and not outer_page and not self.outer_filter)
         page = None
         joins = len(plan.joins)
         if self.collect_page_lookups and (self.measures or self.grouped_tops):
@@ -221,7 +144,7 @@ class _PostgresContext(_TreeContext):
             self.keep_scalar_projection = page is None
         # A scalar fallback for an independent top would introduce a SELECT
         # and unnecessarily disable the aggregate proof. Top plans admitted by
-        # grouped_top/dependent_sum cannot reference a measure token.
+        # grouped_top/dependent_aggregate cannot reference a measure token.
         # A filter in a consuming SELECT may narrow the parent set even
         # when this SELECT has no WHERE of its own.
         self.prefer_correlated = page is not None or self.outer_filter
@@ -237,6 +160,9 @@ class _PostgresContext(_TreeContext):
             self._render_measures(plan)
         if self.grouped_tops:
             self._render_grouped_tops(plan)
+        if self.measures or self.grouped_tops:
+            # Keep measure references visible until page and join selection is complete.
+            reuse_projected_order(plan, self.bindings)
         if page and len(plan.joins) > joins:
             # Render with LIMIT still visible to both strategy selectors. Keep
             # ORDER BY outside too: joins need not preserve the page's order.
@@ -270,7 +196,7 @@ class _PostgresContext(_TreeContext):
         for top, token in self.grouped_tops.items():
             extras = {}
             dependents = {
-                t: expr for t, (key, expr) in self.top_sums.items() if key == token and t in uses
+                t: agg for t, (key, agg) in self.top_aggregates.items() if key == token and t in uses
             }
             if self.keep_scalar_projection and token not in plan.order_by:
                 continue
@@ -278,13 +204,11 @@ class _PostgresContext(_TreeContext):
                 continue
             prefix = self._allocate_alias(("top", top))
             alias = self.adapter.adaptSqlName(prefix)
-            for t, expr in dependents.items():
-                # Reuse the winner but evaluate a different SUM only on that group.
-                # Other groups can overflow or fail when scanning a view.
-                if top.ranking != f"{expr} DESC, {top.key}":
+            for t, aggregate in dependents.items():
+                if not aggregate.can_project(top):
                     continue
-                name = extras.setdefault(expr, f"{prefix}_m{len(extras)}")
-                replacements[t] = f"({alias}.{name})"
+                name = extras.setdefault(aggregate.expression, f"{prefix}_m{len(extras)}")
+                replacements[t] = f"({aggregate.reference(alias, name)})"
             grouped = broad and top.source.groupable and bool(top.joins)
             sql = top.render(self.adapter, extras, grouped, prefix)
             if grouped:

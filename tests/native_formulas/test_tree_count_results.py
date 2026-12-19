@@ -2,6 +2,7 @@
 import pytest
 
 from asqueel.contracts import CompiledQuery
+from tests.object_tree.test_legacy_rewrite_contracts import relation_aliases
 from tests.object_tree.test_count import ORACLE, CASES
 from tests.native_formulas.test_tree_phase4_results import bind
 
@@ -20,7 +21,7 @@ def test_count_matches_legacy_rows_and_value(databases, case):
                     if c['dialect'] == tree.adapter.dialect and c['request']['name'] == request['name'])
     actual = tree.table(request['table']).query(request['columns'], sqlparams=request['params'],
                                                **request['options'])._compile(tree.compiler.count)
-    reference = CompiledQuery(expected['sql'],
+    reference = CompiledQuery(relation_aliases(expected, request)['sql'],
         {k:v for k,v in expected['params'].items() if k != 'jc_kwargs'},
         dialect=execution.adapter.dialect, binding=execution.adapter.binding)
     result, legacy = execution.execute(actual), execution.execute(reference)

@@ -221,3 +221,23 @@ def test_partition_autofill_cannot_bypass_encryption(mode):
         config.validate_model()
     with pytest.raises(ValueError, match='encrypted partition'):
         AsqueelDb(config, encryption_key='fixture-key')
+
+
+def test_row_factory_only_sees_decrypted_values(db):
+    table = db.table('app.customer')
+    table.sql_insert(dict(id=1, bank_account='bank', payload=Bag(dict(price=7))))
+    q = table.query(columns='$bank_account AS bank')
+    assert q.fetch(row_factory=tuple) == [('bank',)]
+    assert q.fetch(row_factory=dict) == [{'bank': 'bank'}]
+    both = table.query(columns='$bank_account AS bank,#BAG($payload) AS doc')
+    assert both.fetch(row_factory=lambda bank, doc: (bank, doc['price'])) == [('bank', 7)]
+
+
+@pytest.mark.parametrize('factory', [tuple, dict, lambda **fields: fields])
+def test_row_factory_cannot_bypass_invalid_ciphertext(db, factory):
+    wrong = type(db.encryptor)('other')
+    db.execute('INSERT INTO customer(id, bank_account) VALUES(1,:v)',
+               dict(v=wrong.encrypt('private', 'R'))).close()
+    query = db.table('app.customer').query(columns='$bank_account AS bank')
+    with pytest.raises(InvalidToken):
+        query.fetch(row_factory=factory)

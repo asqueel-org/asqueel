@@ -160,3 +160,26 @@ def test_subquery_mode_other_than_json_or_xml_is_an_error(mode):
     with pytest.raises(ValueError, match=f"mode '{mode}'"):
         customer.subQueryColumn('other', query=dict(LINES, columns='$code'), mode=mode)
         compile_column(config, 'other')
+
+
+def test_fetch_factory_after_bag_expansion(db):
+    table = db.table('app.customer')
+    query = table.query(columns='$id,#BAGCOLS($payload)', order_by='$id DESC')
+    assert query.fetch(row_factory=tuple) == [(2, None, None, None), (1, None, 'hello', 'one')]
+    assert query.fetch(row_factory=dict)[1]['payload_sub_x'] == 'one'
+    assert query.fetch(row_factory=lambda **r: r['payload_value']) == [None, 'hello']
+    doc = table.query(columns='#BAG($payload) AS doc', where='$id=1')
+    assert doc.fetch(row_factory=tuple)[0][0]['value'] == 'hello'
+
+
+def test_row_factory_aligns_different_bag_leaves_per_execution(db):
+    table = db.table('app.customer')
+    table.sql_insert(dict(id=3, code='c', payload='<GenRoBag><other>new</other></GenRoBag>'))
+    query = table.query(columns='$id,#BAGCOLS($payload)', where='$id IN :ids', order_by='$id')
+    assert query.fetch(row_factory=tuple, ids=[1, 2, 3]) == [
+        (1, None, 'hello', 'one', None),
+        (2, None, None, None, None),
+        (3, None, None, None, 'new'),
+    ]
+    assert query.fetch(row_factory=dict, ids=[1, 3])[0]['payload_other'] is None
+    assert query.fetch(row_factory=tuple, ids=[3]) == [(3, None, 'new')]

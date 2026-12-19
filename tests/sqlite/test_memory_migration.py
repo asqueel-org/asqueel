@@ -272,7 +272,7 @@ def test_a_relation_added_to_an_existing_table_migrates_without_the_constraint(s
     db.table('shop.product').update({'category_code': 'DR'}, pkey='TEA')
     db.commit()
     assert rows(db.table('shop.product'), '$code, @category_code.name') == [
-        {'code': 'TEA', '_category_code_name': 'Drinks'}]
+        {'code': 'TEA', '_at_category_code_name': 'Drinks'}]
 
 
 PRODUCT = '''
