@@ -79,7 +79,7 @@ def test_recognition_and_getattr_without_handlers(db, monkeypatch, expression, o
         raise AttributeError(name)
 
     monkeypatch.setattr(_TreeContext, '__getattr__', missing, raising=False)
-    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggr', 'many_exists'}
+    assert {name for name in vars(_TreeContext) if name.startswith('many_')} == {'many_aggregate', 'many_exists'}
     with pytest.raises(UnsupportedFeatureError, match=f'many_{operation} is not available in this release'):
         db.compiler.plan_select('invc.customer', columns=expression,
                                 exclude_draft=False, exclude_logical_deleted=False,

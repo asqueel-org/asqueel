@@ -2,6 +2,8 @@
 
 Generated from the live grammar by `asqueel.grammar_doc.generate_grammar_md()`. Do not edit by hand: regenerate with `python -m asqueel.grammar_doc`.
 
+See the [model and options EBNF](guide/model-grammar.md) for the structural rules and downloads.
+
 Element signatures are **closed**: an attribute the signature does not declare raises. An element accepts only the attribute families its declaration names (`validate_*`, `var_*`, `select_*`, `col_*`).
 
 ## Hierarchy
@@ -274,7 +276,7 @@ A virtual column defined by a sub-query. Never physical.
 | --- | --- | --- | --- | --- |
 | name | `str` | *required* | physical | the column name. |
 | query | `str \| dict \| None` | `None` | physical | the sub-query declaration; may be supplied by a later contribution. |
-| aggr | `str \| None` | `None` | physical | one call of the `.aggr()` grammar (count, sum, avg, min, max, join, to_json, to_xml); it replaces the query columns. |
+| aggr | `str \| None` | `None` | physical | one call of the `.aggregate()` grammar (count, sum, avg, min, max, join, to_json, to_xml); it replaces the query columns. |
 | mode | `str \| None` | `None` | physical | None, `json` or `xml`, as legacy; not together with `aggr`. |
 | dtype | `str \| None` | `None` | physical | the declared result type. |
 | name_long | `str \| None` | `None` | semantic | human label. |

@@ -384,8 +384,8 @@ def test_two_grouped_tops_keep_separate_choices(people, monkeypatch):
 def test_filtered_measures(people, monkeypatch, options, relation):
     first = "large" if relation == "large_recent" else "facts"
     columns = (
-        f"$id,@{first}.aggr(count() AS n,sum($amount) AS s),"
-        f"@{relation}.aggr(count() AS nr,sum($amount) AS sr)"
+        f"$id,@{first}.aggregate(count() AS n,sum($amount) AS s),"
+        f"@{relation}.aggregate(count() AS nr,sum($amount) AS sr)"
     )
     monkeypatch.setattr(people.db.compiler, "extended_measures", False)
     baseline = people.query(columns, order_by="$id", **options)
@@ -404,8 +404,8 @@ def test_extended_fallbacks(people, monkeypatch):
     monkeypatch.setattr(people.db.compiler, "extended_measures", True)
     for query in (
         people.query("$id,$n_id,$s_id", where="EXISTS($n_id)"),
-        people.query("$id,@other.aggr(count() AS n,sum($amount) AS s)"),
-        people.query("$id,@large.aggr(count() AS n)", where="$id=1"),
+        people.query("$id,@other.aggregate(count() AS n,sum($amount) AS s)"),
+        people.query("$id,@large.aggregate(count() AS n)", where="$id=1"),
     ):
         assert "GROUP BY" not in query.sqltext
         assert "\x00" not in query.sqltext
@@ -799,7 +799,7 @@ def test_exists_conditional_and_volatile_fallbacks(people, monkeypatch):
 
 def test_inline_aggregate_filter_and_order_reuse_projection(people):
     q = people.query(
-        "$id,@facts.aggr(count() AS n)",
+        "$id,@facts.aggregate(count() AS n)",
         where="@facts.count() >= :minimum",
         order_by="@facts.count() DESC,$id",
     )
@@ -813,7 +813,7 @@ def test_inline_aggregate_filter_and_order_reuse_projection(people):
 
 def test_scalar_and_multi_projection_share_measures(people):
     q = people.query(
-        "$id,@recent.aggr(count() AS n,sum($amount) AS total,avg($amount) AS mean),"
+        "$id,@recent.aggregate(count() AS n,sum($amount) AS total,avg($amount) AS mean),"
         "@recent.sum($amount * $id) AS weighted,@recent.count(DISTINCT $amount) AS kinds",
         where="@recent.count() >= :n AND @recent.count(DISTINCT $amount) >= 0",
         order_by="@recent.sum($amount) DESC NULLS LAST,@recent.avg($amount),"

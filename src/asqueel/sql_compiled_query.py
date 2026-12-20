@@ -7,6 +7,7 @@ they never participate in SQL assembly. There is no connection or model here.
 from dataclasses import dataclass, field
 
 from .contracts import ResultColumn
+from ._dependencies import SelectDependencies
 
 
 @dataclass
@@ -34,6 +35,8 @@ class SqlCompiledQuery:
     local_parameters: tuple[str, ...] = ()
     # Legacy evaluateBagColumns: (field, separateCols) of the #BAG/#BAGCOLS columns.
     evaluateBagColumns: list[tuple[str, bool]] = field(default_factory=list)
+
+    dependencies: SelectDependencies | None = field(default=None, repr=False, compare=False)
 
     def get_sqltext(self, adapter):
         """SqlCompiledQuery.get_sqltext: delegate only the resolved clauses."""

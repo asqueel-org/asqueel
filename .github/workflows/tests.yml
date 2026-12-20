@@ -17,6 +17,9 @@ permissions:
   contents: read
 
 jobs:
+  native-wheels:
+    uses: ./.github/workflows/native.yml
+
   # Minimal CI while asqueel evolves: asqueel builds SQL and passes parameters,
   # so the SQLite suite covers most of it; PostgreSQL runs only after it passes.
   # Full suites run on pushes to main, PRs to main and manual runs.

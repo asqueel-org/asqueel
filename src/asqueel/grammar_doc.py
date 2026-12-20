@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 from .builder import SqlBuilder
+from .grammar_ebnf import generate_ebnf
 
 #: Written by ``python -m asqueel.grammar_doc``.
 DOC_PATH = Path(__file__).with_name("grammar.md")
@@ -188,6 +189,8 @@ def generate_grammar_md() -> str:
         "Do not edit by hand: regenerate with "
         "`python -m asqueel.grammar_doc`.",
         "",
+        "See the [model and options EBNF](guide/model-grammar.md) for the structural rules and downloads.",
+        "",
         "Element signatures are **closed**: an attribute the signature does "
         "not declare raises. An element accepts only the attribute families "
         "its declaration names (`validate_*`, `var_*`, `select_*`, `col_*`).",
@@ -257,5 +260,15 @@ def generate_grammar_md() -> str:
     return "\n".join(out)
 
 
+def write_grammar(path: Path = DOC_PATH) -> None:
+    """Regenerate the manual and both structural grammars together."""
+    files = generate_ebnf(_grammar_document(), SqlBuilder())
+    guide = path.parent / "guide"
+    guide.mkdir(parents=True, exist_ok=True)
+    path.write_text(generate_grammar_md(), encoding="utf-8")
+    for filename, text in files.items():
+        (guide / filename).write_text(text, encoding="utf-8")
+
+
 if __name__ == "__main__":
-    DOC_PATH.write_text(generate_grammar_md(), encoding="utf-8")
+    write_grammar()

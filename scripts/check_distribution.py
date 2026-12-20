@@ -22,5 +22,14 @@ for filename in sys.argv[1:]:
         assert any(('/' + n).endswith('/asqueel/' + required) for n in names), required
     if path.suffix == '.whl':
         assert 'asqueel/grammar.md' in names
+        for grammar in ('expressions', 'model', 'options', 'query'):
+            assert f'asqueel/guide/{grammar}.ebnf' in names
+        if not path.name.endswith('-any.whl'):
+            assert any(n.endswith(('libasqueel_raw.so', 'libasqueel_raw.dylib')) for n in names)
+            assert 'asqueel/asqueel-inspect' in names
+    else:
+        for component in ('bindings', 'inspect', 'bindings/optimizer'):
+            assert any(n.endswith(f'/native/{component}/Cargo.lock') for n in names)
+        assert not any('/target/' in n for n in names)
     assert not any(' @ ' in r for r in metadata.get_all('Requires-Dist', []))
     print(f'{path.name}: package identity and contents OK')

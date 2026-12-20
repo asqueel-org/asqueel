@@ -65,7 +65,7 @@ def expand_measures(arguments, path):
             yield (*measure, None)
         return
     if len(options) != 1 or not options[0].startswith('(') or not options[0].endswith(')'):
-        raise ValueError('Use one pivot=(dimension, [values]) per aggr()')
+        raise ValueError('Use one pivot=(dimension, [values]) per aggregate()')
     args = split_sql(options[0][1:-1])
     if len(args) != 2 or options[0][1:-1].rstrip().endswith(','):
         raise ValueError('pivot requires a dimension and a domain')

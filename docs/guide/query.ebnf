@@ -1,0 +1,68 @@
+/* Composition */
+query          ::= intersection ("|" intersection)*
+intersection   ::= additive ("&" additive)*
+additive       ::= chain (("+" | "-") chain)*
+chain          ::= primary (derived | cte | set_call)*
+primary        ::= table_ref (base | search) | QUERY_REF | "(" query ")"
+table_ref      ::= TABLE_REF | DB_REF ".table" "(" ("name" "=")? TABLE_NAME ","? ")"
+set_call       ::= set_method "(" ("other" "=")? query ","? ")"
+set_method     ::= ".union" | ".unionAll" | ".intersect" | ".except_"
+cte            ::= ".cte" "(" ("name" "=")? CTE_NAME ("," "materialized" "=" flag)? ","? ")"
+
+/* Query calls */
+base           ::= ".query" "(" (base_args ","?)? ")"
+base_args      ::= base_pos ("," base_kw)* | base_kw ("," base_kw)*
+base_pos       ::= COLUMNS ("," base_where ("," params)?)?
+base_kw        ::= "where" "=" base_where | policy | "for_update" "=" lock | common
+base_where     ::= predicate | filters
+derived        ::= ".query" "(" (derived_args ","?)? ")"
+derived_args   ::= derived_pos ("," derived_kw)* | derived_kw ("," derived_kw)*
+derived_pos    ::= COLUMNS ("," predicate ("," params)?)?
+derived_kw     ::= "where" "=" predicate | common
+common         ::= "columns" "=" COLUMNS | "order_by" "=" (ORDER_BY | "None")
+                 | "limit" "=" page | shared
+shared         ::= "sqlparams" "=" params | "offset" "=" page
+                 | "distinct" "=" flag | "group_by" "=" (GROUP_BY | "None")
+                 | "having" "=" (HAVING | "None") | "bagFields" "=" boolean
+                 | BIND_NAME "=" VALUE
+predicate      ::= WHERE | "None"
+filters        ::= FILTER_MAP | "{" filter_item ("," filter_item)* ","? "}"
+filter_item    ::= FILTER_KEY ":" VALUE
+params         ::= PARAM_MAP | "None" | "{" (param_item ("," param_item)* ","?)? "}"
+param_item     ::= PARAM_KEY ":" VALUE
+page           ::= UINT | "None"
+flag           ::= boolean | "None"
+boolean        ::= "True" | "False"
+
+/* Table policies */
+policy         ::= ("exclude_draft" | "excludeDraft") "=" boolean
+                 | ("exclude_logical_deleted" | "excludeLogicalDeleted") "=" (boolean | MARK)
+                 | ("ignore_partition" | "ignorePartition") "=" boolean
+                 | "addPkeyColumn" "=" boolean
+lock           ::= boolean | LOCK_MODE
+
+/* PostgreSQL search constructors */
+search         ::= text_search | vector_search | hybrid_search
+text_search    ::= ".tsQuery" "(" (text_args ","?)? ")"
+text_args      ::= text_pos ("," text_kw)* | text_kw ("," text_kw)*
+text_pos       ::= VALUE ("," VALUE ("," search_columns ("," predicate ("," boolean ("," boolean)?)?)?)?)?
+text_kw        ::= text_arg | "language" "=" VALUE
+                 | "field" "=" VALUE | ("rank" | "snippet") "=" boolean
+                 | "order_by" "=" ORDER_BY | "limit" "=" page | search_kw
+vector_search  ::= ".vectorQuery" "(" vector_args ("," vector_kw)* ","? ")"
+vector_args    ::= SEARCH_FIELD "," VECTOR
+                 | SEARCH_FIELD "," (vector_kw ",")* vector_arg
+                 | (vector_kw ",")* (field_arg "," (vector_kw ",")* vector_arg
+                 | vector_arg "," (vector_kw ",")* field_arg)
+field_arg      ::= "field" "=" SEARCH_FIELD
+vector_arg     ::= "vector" "=" VECTOR
+vector_kw      ::= "limit" "=" POSITIVE | search_kw
+hybrid_search  ::= ".hybridQuery" "(" hybrid_args ("," hybrid_kw)* ","? ")"
+hybrid_args    ::= VALUE "," (hybrid_kw ",")* field_arg
+                 | (hybrid_kw ",")* (text_arg "," (hybrid_kw ",")* field_arg
+                 | field_arg "," (hybrid_kw ",")* text_arg)
+text_arg       ::= "querystring" "=" VALUE
+hybrid_kw      ::= "vector" "=" (VECTOR | "None") | "mode" "=" HYBRID_MODE
+                 | "language" "=" VALUE | "candidates" "=" (POSITIVE | "None") | vector_kw
+search_kw      ::= "columns" "=" search_columns | "condition" "=" predicate | policy | shared
+search_columns ::= COLUMNS | "None"

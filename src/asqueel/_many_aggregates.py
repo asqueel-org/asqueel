@@ -1,4 +1,4 @@
-"""Approved aggr arguments, using the existing legacy text helpers.
+"""Approved aggregate arguments, using the existing legacy text helpers.
 
 This expands a projection into child columns, aggregation modes and output names. Field
 resolution, correlation, SQL assembly and bindings stay in the SELECT compiler.
@@ -35,11 +35,11 @@ def aggregate_columns(arguments, path):
         parts = split_sql(argument.strip(), ' AS ')
         call = re.fullmatch(r'(\w+)\s*\((.*)\)', parts[0].strip(), re.S)
         if call is None:
-            raise ValueError('aggr requires aggregate function calls')
+            raise ValueError('aggregate requires aggregate function calls')
         function, text = call.groups()
         function = function.lower()
         if function not in ('count', 'sum', 'avg', 'min', 'max', 'join', 'to_json', 'to_xml'):
-            raise UnsupportedFeatureError(f'aggr: {function}() is not available in this release')
+            raise UnsupportedFeatureError(f'aggregate: {function}() is not available in this release')
         outer_name = parts[1].strip() if len(parts) == 2 else None
         if len(parts) > 2:
             raise ValueError('An aggregate result requires at most one AS')
@@ -50,7 +50,7 @@ def aggregate_columns(arguments, path):
             continue
         if function == 'count':
             if text.strip():
-                raise UnsupportedFeatureError('aggr: only count() without arguments is supported')
+                raise UnsupportedFeatureError('aggregate: only count() without arguments is supported')
             result.append(('COUNT(*)', outer_name, None, measure_name(path, '', 'count')))
             continue
         values = split_sql(text)
@@ -80,7 +80,7 @@ def aggregate_columns(arguments, path):
             expression = column_expression(expression)
             result.append((f'{function.upper()}({expression})', name, None, default))
     if not result:
-        raise ValueError('aggr requires at least one aggregate')
+        raise ValueError('aggregate requires at least one aggregate')
     return result
 
 

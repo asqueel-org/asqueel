@@ -19,7 +19,7 @@ def options(node):
     return {child.label: Option(child.node_tag, attributes(child)) for child in container.value or ()}
 
 
-def prepare_source(builder, *, implementation=None, options_first=False):
+def prepare_source(builder, *, implementation=None):
     """Owned copy of a composed recipe with signature defaults, types, options and references resolved.
 
     ``implementation``, when given, is written on the ``db`` node before options expand.
@@ -64,7 +64,7 @@ def prepare_source(builder, *, implementation=None, options_first=False):
         builder.source.get_node('db').attr['implementation'] = implementation
     resolve_source_types(builder)
     from .model_expansion import expand_options
-    expand_options(builder, options_first=options_first)
+    expand_options(builder)
     resolve_source_references(builder)
     return builder
 

@@ -51,10 +51,10 @@ def _search_fields(owner, field, language):
         name = f'"{name}"'
         ref = name if (column.get_attr('dtype') in (None, 'T') and not column.get_attr('size')) else f'({name})::text'
         attrs['sql_generatedExpression'] = f"to_tsvector('{language}'::regconfig, {ref})"
-    owner.add(identifier(vector), 'TSV', required=attrs, indexed={'method': 'gin'})
-    owner.formula(field + '_rank', '#TSRANK', dtype='R')
+    owner.add(identifier(vector), 'TSV', position='last', required=attrs, indexed={'method': 'gin'})
+    owner.formula(field + '_rank', '#TSRANK', position='last', dtype='R')
     text = field if language else 'document_text'
-    owner.formula(field + '_snippet', f'#TSHEADLINE(${text})', dtype='T')
+    owner.formula(field + '_snippet', f'#TSHEADLINE(${text})', position='last', dtype='T')
 
 
 def _link(source, links):
@@ -97,10 +97,10 @@ def expand_search(database, expansions):
         catalog.table.attr.update(fts_catalog=spec.get('language', 'simple'), fts_links=links, fts_fields=[])
         for name in ('source_fkey', 'source_column', 'document_language', 'document_text',
                      'name', 'document_type', 'document', 'document_hash', 'preprocess', 'extraction_error'):
-            catalog.add(name, 'T', notnull=name in ('source_fkey', 'source_column', 'document_language'))
-        catalog.add('extraction_ts', 'DHZ')
+            catalog.add(name, 'T', position='last', notnull=name in ('source_fkey', 'source_column', 'document_language'))
+        catalog.add('extraction_ts', 'DHZ', position='last')
         _search_fields(catalog, 'document', None)
-        catalog.formula('text_preview', 'SUBSTRING($document_text, 1, 200)', dtype='T')
+        catalog.formula('text_preview', 'SUBSTRING($document_text, 1, 200)', position='last', dtype='T')
     for owner, opts in declarations:
         field = identifier(opts['field'])
         col = owner.node(field)
@@ -136,7 +136,7 @@ def expand_search(database, expansions):
         dtype = node.get_attr('dtype') or 'T'
         dtype = {'serial': 'L', 'serial4': 'I'}.get(dtype, dtype)
         attrs = {'size': node.get_attr('size')} if node.get_attr('size') else {}
-        col = catalog.add(name, dtype, required=attrs)
+        col = catalog.add(name, dtype, position='last', required=attrs)
         # A parent can disappear while its attachment survives with a NULL parent.
         # Let the source trigger update the context before checking the FK.
         action = dict(deferred=True) if name in parents else dict(onDelete_sql='cascade')

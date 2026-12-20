@@ -90,7 +90,7 @@ def alternatives(db, family, cutoff, strategies):
             db.compiler.extended_measures = extended if strategy == "default" else False
             if family == "parent_page":
                 q = db.table("app.people").query(
-                    "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
+                    "$id,@facts.aggregate(count() AS n,sum($amount) AS total)",
                     where="$id<=:cut",
                     cut=cutoff,
                     order_by="$id",
@@ -98,7 +98,7 @@ def alternatives(db, family, cutoff, strategies):
                 )
             elif family == "unfiltered":
                 q = db.table("app.people").query(
-                    "$id,@facts.aggr(count() AS n,sum($amount) AS total)", order_by="$id"
+                    "$id,@facts.aggregate(count() AS n,sum($amount) AS total)", order_by="$id"
                 )
             else:
                 q = query(db, family, cutoff)

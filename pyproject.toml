@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "asqueel"
-version = "0.10.13"
+version = "0.11.0"
 description = "SQL model, PostgreSQL compiler and synchronous runtime"
 readme = "README.md"
 license = "Apache-2.0"
@@ -43,6 +43,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+inspection = ["genro-bag>=0.33.0"]
 docs = [
     "sphinx>=7.0",
     "sphinx-rtd-theme>=2.0",
@@ -64,11 +65,11 @@ mssql = [
     "pymssql>=2.4.4",
 ]
 migration = [
-    "asqueel-migration>=0.6.0",
+    "asqueel-migration>=0.6.1",
 ]
 dev = [
     "duckdb>=2.0",
-    "asqueel-migration[postgresql,validation]>=0.6.0",
+    "asqueel-migration[postgresql,validation]>=0.6.1",
     "psycopg[binary]>=3.3.6",
     "pytest>=8.4",
     "pytest-cov>=4.0",
@@ -91,15 +92,22 @@ packages = ["src/asqueel"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "docs/grammar.md" = "asqueel/grammar.md"
+"docs/guide/model-grammar.md" = "asqueel/guide/model-grammar.md"
+"docs/guide/model.ebnf" = "asqueel/guide/model.ebnf"
+"docs/guide/options.ebnf" = "asqueel/guide/options.ebnf"
+"docs/guide/query.ebnf" = "asqueel/guide/query.ebnf"
+"docs/guide/query-grammar.md" = "asqueel/guide/query-grammar.md"
+"docs/guide/expressions.ebnf" = "asqueel/guide/expressions.ebnf"
+"docs/guide/expressions.md" = "asqueel/guide/expressions.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/scripts", "/docs", "/examples", "/assets", "/requirements",
+include = ["/native", "/src", "/tests", "/scripts", "/docs", "/examples", "/assets", "/requirements",
            "/artifacts/test_invoice_pg/migration.json",
            "/artifacts/test_invoice_pg/native/migration.json",
            "/artifacts/test_invoice_pg/objects_tree/migration.json",
            "/README.md", "/RELEASING.md", "/CHANGELOG.md",
            "/LICENSE", "/NOTICE", "/pyproject.toml", "/.readthedocs.yaml"]
-exclude = ["/docs/_build"]
+exclude = ["/docs/_build", "/native/**/target"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -142,3 +150,6 @@ warn_unused_configs = true
 disallow_untyped_defs = false
 files = ["src/asqueel"]
 exclude = "/examples/"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "scripts/native_wheel.py"

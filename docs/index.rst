@@ -109,6 +109,9 @@ Choose your starting point
    guide/troubleshooting
    api
    grammar
+   guide/model-grammar
+   guide/expressions
+   guide/query-grammar
 
 .. toctree::
    :maxdepth: 1
@@ -117,8 +120,8 @@ Choose your starting point
    guide/release-notes
    guide/limitations
 
-The API reference describes Python interfaces. The grammar reference describes
-the declarative vocabulary.
+The API reference describes Python interfaces. The model grammar covers declarations.
+The expression grammar covers query clauses and formulas.
 
 Reference indexes
 -----------------

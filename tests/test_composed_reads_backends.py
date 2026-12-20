@@ -117,6 +117,11 @@ def model(dialect, server=None):
     payment.column("id", dtype="I")
     payment.column("who", dtype="I").relation("app.customer.id", relation_name="payments")
     payment.column("paid_on", dtype="D")
+    payment.formulaColumn("paid_year", "EXTRACT(YEAR FROM $paid_on)", dtype="I")
+    payment.aliasColumn("date_alias", relation_path="$paid_on", dtype="D")
+    payment.formulaColumn("year_copy", " ( $paid_year ) ", dtype="I")
+    payment.aliasColumn("year_alias", relation_path="$year_copy", dtype="I")
+    payment.formulaColumn("next_year", "$year_copy + 1", dtype="I")
     payment.column("status", dtype="A")
     payment.column("amount", dtype="I")
     payment.formulaColumn("double_amount", "$amount*2", dtype="I")
@@ -434,7 +439,7 @@ def test_union_virtual_relation_after_nested_projection(db):
     first = customer.query("$id AS client", where="$id<=2")
     second = customer.query("$id", where="$id>=2")
     combined = ((first + second).query("$client AS ref") | first).query("$ref AS code")
-    q = combined.query("$code,@large.aggr(count() AS n, sum($total) AS amount)",
+    q = combined.query("$code,@large.aggregate(count() AS n, sum($total) AS amount)",
                        order_by="$code")
     assert fetched(q) == [(1, 1, 100)] * 2 + [(2, 1, 70)] * 2 + [(3, 0, None), (4, 0, None)]
     chosen = combined.query("$code,@large.@max($total).id AS best", order_by="$code")
@@ -812,6 +817,14 @@ def test_project_boolean_expression_preserves_unknown(db):
     assert outer.fetch(row_factory=tuple, minimum=60, region=1)[-1] == (4, True, None)
 
 
+def test_projection_operator_metadata(db):
+    comparison = "$id <=> 1" if db.adapter.dialect == "mysql" else "$id <= 1"
+    q = db.table("app.customer").query(
+        f"({comparison}) AS matched, '<=>' AS label", order_by="$id")
+    assert [c.dtype for c in q.compiled.columns] == ["B", None]
+    assert q.fetch(row_factory=tuple) == [(True, "<=>")] + [(False, "<=>")] * 3
+
+
 def test_predicate_projection_with_scalar_expressions_and_lists(db):
     q = db.table("app.customer").query(
         "$id, (($id BETWEEN 1 AND 2)) AS early, $name LIKE :pattern AS matches_name,"
@@ -977,7 +990,7 @@ def test_public_relation_names_across_reads(db):
     q = t.query("$id,@region_id.name,@app_invoice_who.sum($total),@app_invoice_who.exists(),"
                 "@app_invoice_who.@max($total).id,@app_invoice_who.max($total),"
                 "@app_invoice_who.@($total>:floor,order_by=$id DESC).total,@best.total,"
-                "@app_invoice_who.aggr(count(),avg($total) AS mean)")
+                "@app_invoice_who.aggregate(count(),avg($total) AS mean)")
     names = ["id", "_at_region_id_name", "_at_app_invoice_who_total_sum", "_at_app_invoice_who_exists",
              "_at_app_invoice_who_at_max_total_id", "_at_app_invoice_who_total_max",
              "_at_app_invoice_who_at_total_id_desc_total", "_at_best_total", "_at_app_invoice_who_count", "mean"]
@@ -990,9 +1003,82 @@ def test_public_relation_names_across_reads(db):
     assert outer.fetch(floor=80, row_factory=tuple)[0] == (1, 150, 100)
 
 
-def test_pivot_years(db):
+def test_year_formula_projection_and_filter(db):
+    t = db.table("app.payment")
+    q = t.query("$id,$paid_year,$year_copy,$year_alias", order_by="$id")
+    assert [c["name"] for c in q.columns] == ["id", "paid_year", "year_copy", "year_alias"]
+    assert q.columns[1]["dtype"] == "I"
+    assert q.fetch(row_factory=tuple) == [
+        (i, year, year, year) for i, year in enumerate((2022, 2022, 2024, 2026, 2025, None), 1)
+    ]
+    match = t.query("$id", where="$year_copy=:wanted", order_by="$id")
+    assert match.fetch(wanted=2022, row_factory=tuple) == [(1,), (2,)]
+    assert match.fetch(wanted=2024, row_factory=tuple) == [(3,)]
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_year_formula_has_the_same_plan_as_explicit_pivot(db, limit):
     t = db.table("app.customer")
-    q = t.query("$id,@payments.aggr(count() AS n,sum($amount) AS total,"
+
+    def pivot(dimension):
+        return t.query("$id,$name,@payments.aggregate(count() AS n,sum($amount) AS total,"
+                       f"pivot=({dimension},[2022:2026]))", order_by="$name,$id", limit=limit)
+
+    explicit = pivot("EXTRACT(YEAR FROM $paid_on)")
+    expected = explicit.fetch(row_factory=tuple)
+    for dimension in ("$paid_year", "$year_copy", "$year_alias", "EXTRACT(YEAR FROM $date_alias)"):
+        q = pivot(dimension)
+        assert q.compiled.columns == explicit.compiled.columns
+        assert q.sqltext == explicit.sqltext
+        assert q.fetch(row_factory=tuple) == expected
+    if db.adapter.dialect == "postgres":
+        assert explicit.sqltext.count("FILTER (WHERE") == 8
+        if limit:
+            assert explicit.sqltext.index("LIMIT 2") < explicit.sqltext.index("LEFT JOIN LATERAL")
+        else:
+            assert "GROUP BY" in explicit.sqltext and "LATERAL" not in explicit.sqltext
+
+
+def test_year_formula_keeps_the_per_customer_limit(db):
+    q = db.table("app.customer").query(
+        "$id,@latest_pair.aggregate(count() AS n,pivot=($year_copy,[2022,2024,2025,2026]))",
+        order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 0, 1, 0, 1), (2, 0, 0, 1, 0),
+                                         (3, 0, 0, 0, 0), (4, 0, 0, 0, 0)]
+
+
+def test_year_formula_is_not_folded_inside_arithmetic(db):
+    q = db.table("app.customer").query(
+        "$id,@payments.aggregate(count() AS n,pivot=($next_year,[2023,2025]))", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 1), (2, 0, 0), (3, 0, 0), (4, 0, 0)]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "duckdb", "mysql", "mssql"])
+def test_aggregate_alias_compiles_without_connection(dialect):
+    server = dict(dbname="sample", host="localhost", port=1433, user="sample",
+                  password="", filename=":memory:")
+    owner = AsqueelDb(model(dialect, server))
+    try:
+        table = owner.table("app.customer")
+        for expression in (
+            "@payments.aggregate(count() AS n, sum($amount) AS total)",
+            "@payments.aggregate(count() AS n, pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))",
+            "@payments.order_by('$id DESC').aggregate(sum($amount) AS total)",
+        ):
+            canonical = table.query(expression)
+            alias = table.query(expression.replace(".aggregate(", ".aggregate("))
+            assert canonical.compiled.sql == alias.compiled.sql
+            assert canonical.compiled.params == alias.compiled.params
+            assert canonical.columns == alias.columns
+        assert not owner._connections
+    finally:
+        owner.closeConnection()
+
+
+@pytest.mark.parametrize("operation", ["aggregate"])
+def test_pivot_years(db, operation):
+    t = db.table("app.customer")
+    q = t.query(f"$id,@payments.{operation}(count() AS n,sum($amount) AS total,"
                 "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))", order_by="$id")
     assert [c["name"] for c in q.columns] == ["id", "n_2022", "total_2022", "n_2023", "total_2023",
                                              "n_2024", "total_2024", "n_2025", "total_2025"]
@@ -1009,7 +1095,7 @@ def test_pivot_years(db):
 
 def test_pivot_matches_independent_aggregates(db):
     t = db.table("app.customer")
-    q = t.query("$id,@payments.aggr(count() AS n,sum($amount) AS total,"
+    q = t.query("$id,@payments.aggregate(count() AS n,sum($amount) AS total,"
                 "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))", order_by="$id")
     measures = []
     for year in range(2022, 2026):
@@ -1028,8 +1114,8 @@ def test_pivot_matches_independent_aggregates(db):
 
 def test_pivot_month_and_day(db):
     t = db.table("app.customer")
-    q = t.query("$id,@payments.aggr(pivot=(extract(month from $paid_on), [12,1,2]), count() AS n),"
-                "@payments.aggr(sum($amount) AS x,pivot=(EXTRACT(DAY FROM $paid_on),[1,31]))",
+    q = t.query("$id,@payments.aggregate(pivot=(extract(month from $paid_on), [12,1,2]), count() AS n),"
+                "@payments.aggregate(sum($amount) AS x,pivot=(EXTRACT(DAY FROM $paid_on),[1,31]))",
                 where="$id=1")
     assert [c["name"] for c in q.columns] == ["id", "n_12", "n_1", "n_2", "x_1", "x_31"]
     assert q.fetch(row_factory=tuple) == [(1, 1, 2, 1, 100, 20)]
@@ -1040,24 +1126,24 @@ def test_pivot_month_and_day(db):
 
 def test_pivot_virtual_rebind_and_limit(db):
     t = db.table("app.customer")
-    q = t.query("$id,@eligible.aggr(count() AS n,sum($double_amount) AS s,"
+    q = t.query("$id,@eligible.aggregate(count() AS n,sum($double_amount) AS s,"
                 "pivot=($status,['open','paid']))", order_by="$id", limit=2)
     assert q.fetch(minimum=20, row_factory=tuple) == [(1, 0, None, 2, 220), (2, 1, 80, 0, None)]
     assert q.fetch(minimum=60, row_factory=tuple) == [(1, 0, None, 1, 180), (2, 0, None, 0, None)]
-    q = t.query("@latest_pair.aggr(count() AS n,sum($amount) AS s,pivot=($status,['paid','open']))",
+    q = t.query("@latest_pair.aggregate(count() AS n,sum($amount) AS s,pivot=($status,['paid','open']))",
                 where="$id=1")
     assert q.fetch(row_factory=tuple) == [(1, 90, 1, None)]
 
 
 def test_pivot_projected_group(db):
     q = db.table("app.customer").query(
-        "@products.aggr(sum($revenue) AS rev,pivot=($product_id,[2,1,3]))", where="$id=1")
+        "@products.aggregate(sum($revenue) AS rev,pivot=($product_id,[2,1,3]))", where="$id=1")
     assert q.fetch(row_factory=tuple) == [(125, 100, None)]
 
 
 def test_table_measures_share_window(db):
     t = db.table("app.customer")
-    q = t.query("$id,@regional.aggr(count() AS n,sum($total) AS amount),@regional.count() AS again",
+    q = t.query("$id,@regional.aggregate(count() AS n,sum($total) AS amount),@regional.count() AS again",
                 order_by="$id")
     assert q.fetch(row_factory=tuple) == [(1, 2, 150, 2), (2, 1, 70, 1), (3, 1, 20, 1), (4, 0, None, 0)]
     if db.adapter.dialect == "postgres":
@@ -1098,7 +1184,7 @@ def test_computed_aggregate_requires_a_projection_alias(db):
     for expression in (
         "@large.sum($total*3.5)", "@large.min($total+$id)", "@large.avg(COALESCE($total,0))",
         "@large.count(DISTINCT $total)", "@large.sum(@app_line_invoice_id.sum($qty))",
-        "@large.aggr(count() AS n,sum($total*:scale))",
+        "@large.aggregate(count() AS n,sum($total*:scale))",
         "@large.@max($total).@app_line_invoice_id.sum($qty*2)",
         "COALESCE(@large.sum($total*2),0)",
     ):
@@ -1106,12 +1192,12 @@ def test_computed_aggregate_requires_a_projection_alias(db):
             customer.query(expression).compiled
 
     expr = "@large.sum($total*:scale)"
-    q = customer.query(f"$id,{expr} AS amount,@large.aggr(max($total*2) AS doubled),"
+    q = customer.query(f"$id,{expr} AS amount,@large.aggregate(max($total*2) AS doubled),"
                        "COALESCE(@large.sum($total*2),0) AS wrapped",
                        where=f"{expr}>:minimum", order_by=f"{expr} DESC")
     assert q.fetch(scale=3, minimum=200, row_factory=tuple) == [(1, 300, 200, 200), (2, 210, 140, 140)]
     assert q.fetch(scale=2, minimum=150, row_factory=tuple) == [(1, 200, 200, 200)]
-    simple = customer.query("@large.sum($total),@large.max(@vendor.id),@large.aggr(avg(total))")
+    simple = customer.query("@large.sum($total),@large.max(@vendor.id),@large.aggregate(avg(total))")
     assert [c["name"] for c in simple.columns] == [
         "_at_large_total_sum", "_at_large_at_vendor_id_max", "_at_large_total_avg"]
     invoice = db.table("app.invoice")
@@ -1120,7 +1206,7 @@ def test_computed_aggregate_requires_a_projection_alias(db):
 
 def test_relation_name_collisions(db):
     t = db.table("app.customer")
-    for columns in ("@large.sum($total),@large.aggr(sum($total))",
+    for columns in ("@large.sum($total),@large.aggregate(sum($total))",
                     "@large.exists($total>20),@large.exists($total>40)",
                     '@large.count(),$id AS "_at_large_count"',
                     "$id AS _AT_LARGE_COUNT,@large.count()",
@@ -1164,7 +1250,7 @@ def test_shared_collection(db, path, field):
                f"{flag} AS hit,{path}.@max({value}).id AS winner,{path}.@min({value}).id AS smallest,"
                f"{path}.@max({value}).{field} AS peak")
     if has_json:
-        columns += f",{path}.aggr(to_json($id,{value} AS qty) AS details)"
+        columns += f",{path}.aggregate(to_json($id,{value} AS qty) AS details)"
     q = db.table("app.customer").query(columns, where=f"{flag} OR $id<>2", order_by=f"$id,{flag} DESC")
     sql = q.sqltext.upper()
     if db.adapter.dialect == "sqlite":
@@ -1191,8 +1277,8 @@ def test_shared_collection_orders(db):
                "@products.@($units>:floor,order_by=$revenue DESC).product_id AS winner")
     has_json = db.adapter.dialect not in ("mysql", "mssql")
     if has_json:
-        columns += (",@products.order_by('$units DESC').aggr(to_json($product_id) AS most),"
-                    "@products.order_by('$units ASC').aggr(to_json($product_id) AS least)")
+        columns += (",@products.order_by('$units DESC').aggregate(to_json($product_id) AS most),"
+                    "@products.order_by('$units ASC').aggregate(to_json($product_id) AS least)")
     q = t.query(columns, where="$id=1")
     row, = q.fetch(floor=5, row_factory=tuple)
     assert row[:4] == (1, 2, True, 1)
@@ -1215,7 +1301,7 @@ def test_shared_collection_projected_key(db):
 
 def test_limited_collection(db):
     t = db.table("app.customer")
-    q = t.query("$id,@recent.aggr(count() AS n,sum($tot_price) AS amount),@recent.max($quantity) AS qty",
+    q = t.query("$id,@recent.aggregate(count() AS n,sum($tot_price) AS amount),@recent.max($quantity) AS qty",
                 where="@recent.count()>=:minimum", order_by="$id,@recent.sum($tot_price)")
     assert q.fetch(minimum=0, row_factory=tuple) == [(1, 2, 125, 3), (2, 2, 70, 8), (3, 1, 20, 5), (4, 0, None, None)]
     assert q.fetch(minimum=2, row_factory=tuple) == [(1, 2, 125, 3), (2, 2, 70, 8)]
@@ -1265,7 +1351,7 @@ def test_limited_collection_json(db):
     import json
 
     t = db.table("app.customer")
-    columns = "$id,@recent.aggr(to_json($id,$quantity) AS details)"
+    columns = "$id,@recent.aggregate(to_json($id,$quantity) AS details)"
     if db.adapter.dialect in ("mysql", "mssql"):
         with pytest.raises(UnsupportedFeatureError):
             t.query(columns).fetch()
@@ -1562,7 +1648,7 @@ def test_cte_explicit_page_and_projected_order(db):
     page = first.query("$client, @app_invoice_who.sum($total) AS total",
                        order_by="$client", limit=1, offset=1)
     assert page.fetch(row_factory=tuple) == [(2, 70)]
-    agg = first.query("$client, @large.aggr(count() AS n, sum($total) AS amount)",
+    agg = first.query("$client, @large.aggregate(count() AS n, sum($total) AS amount)",
                       order_by="$client")
     assert agg.fetch(row_factory=tuple) == [(1, 1, 100), (2, 1, 70), (3, 0, None)]
     choice = first.query("$client,@large.@max($total).id AS best", order_by="$client")
@@ -1589,3 +1675,67 @@ def test_cte_forward_then_inverse_and_virtual(db):
     )
     assert q.fetch(row_factory=tuple) == [(1, "Ada", 2, 100), (2, "Bea", 1, 70), (3, "Cal", 1, None)]
     assert q.sqltext.count(db.adapter.adaptSqlName("customer") + " AS ") == 1
+
+
+def test_dependency_scopes_and_late_bindings(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@payments.sum($amount) AS total",
+                where="@payments.exists($amount>:floor)",
+                order_by="@payments.sum($amount) DESC,$id", limit=2)
+    deps = q.compiled.dependencies
+    assert deps.source == "app.customer" and deps.limit == 2
+    assert deps.uses("@payments") == ("select", "where", "order_by")
+    assert deps.uses("id") == ("select", "order_by")
+    measure = deps.clause("select").references[1]
+    assert measure.many[0].operation == "sum" and measure.many[0].inputs == ("amount",)
+    assert measure.children[0].source == "app.payment"
+    assert measure.children[0].outer_paths == ("id",)
+    test, = deps.clause("where").references
+    assert test.many[0].operation == "exists"
+    assert test.children[0].kind == "exists"
+    assert test.children[0].clause("where").parameters == ("floor",)
+    assert q.fetch(floor=30, row_factory=tuple) == [(1, 120), (3, 50)]
+    assert q.fetch(floor=60, row_factory=tuple) == [(1, 120)]
+    assert q.compiled.dependencies is deps
+
+
+def test_dependency_collection_limit_is_per_owner(db):
+    t = db.table("app.customer")
+    q = t.query("$id,@latest_pair.aggregate(count() AS n,sum($amount) AS total)",
+                order_by="$name,$id", limit=3)
+    deps = q.compiled.dependencies
+    assert deps.uses("@latest_pair") == ("select",)
+    assert deps.limit == 3 and deps.uses("name") == ("order_by",)
+    _, count, total = deps.clause("select").references
+    assert count.fields == total.fields and count.fields[0].name == "id"
+    assert total.many[0].limit_per_owner == 2
+    assert total.children == count.children and total.children[0].limit == 2
+    assert total.children[0].uses("id") == ("order_by",)
+    assert fetched(q) == [(1, 2, 90), (2, 1, 40), (3, 1, 50)]
+
+
+def test_dependency_group_and_formula(db):
+    t = db.table("app.payment")
+    q = t.query("$year_copy,COUNT(*) AS n", group_by="$year_copy",
+                having="COUNT($amount)>:minimum", order_by="$year_copy")
+    deps = q.compiled.dependencies
+    assert deps.uses("year_copy") == ("select", "group_by", "order_by")
+    year, = deps.clause("select").references
+    assert not year.opaque and [f.name for f in year.fields] == ["paid_on"]
+    assert deps.uses("amount") == ("having",)
+    assert deps.clause("having").parameters == ("minimum",)
+    assert q.fetch(minimum=1, row_factory=tuple) == [(2022, 2)]
+
+
+def test_dependency_composition_keeps_set_operands_separate(db):
+    t = db.table("app.customer")
+    left = t.query("$id", where="$id<=:a")
+    right = t.query("$id", where="$id>:b")
+    q = (left | right).cte("both_sides").query("$id", order_by="$id", limit=2)
+    deps = q.compiled.dependencies
+    assert deps.limit == 2 and deps.uses("id") == ("select", "order_by")
+    union, = deps.inputs
+    assert union.source == "UNION ALL"
+    assert [s.clause("where").parameters for s in union.inputs] == [("a",), ("b",)]
+    assert all(s.limit is None for s in union.inputs)
+    assert q.fetch(a=1, b=2, row_factory=tuple) == [(1,), (3,)]

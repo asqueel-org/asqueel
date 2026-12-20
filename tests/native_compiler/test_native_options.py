@@ -74,3 +74,21 @@ def test_partition_value_never_becomes_sql_text(backend):
     query = table.query('$id').compiled
     assert value not in query.sql
     assert list(query.params.values()) == [value]
+
+
+def test_dependency_policies_and_correlations_stay_in_their_select(backend):
+    db = AsqueelDb(source(backend), environment=STATE)
+    t = db.table("sales.invoice")
+    q = t.query("$id,$state,$all_customers,$visible_customers", order_by="$state")
+    deps = q.compiled.dependencies
+    assert deps.uses("state") == ("select", "where", "order_by")
+    assert deps.uses("__del_ts") == ("where",)
+    assert deps.clause("where").parameters == ("env_current_state",)
+    assert "NSW" not in repr(deps)
+    _, state, all_rows, visible = deps.clause("select").references
+    assert {(f.table, f.name) for f in state.fields} == {
+        ("sales.invoice", "customer_id"), ("sales.customer", "state")}
+    assert not all_rows.children[0].clause("where").references
+    assert visible.children[0].uses("__is_draft") == ("where",)
+    assert visible.children[0].uses("state") == ("where",)
+    assert not deps.uses("__is_draft")

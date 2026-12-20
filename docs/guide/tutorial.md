@@ -164,9 +164,9 @@ path deserves a name in the model. For this direct relation, the query can use
 `@customer_id.name` as it is.
 
 `read_customers()` reads from the other side of the relation:
-`@invoices.aggr(count() AS invoices, sum($total) AS amount)` counts and sums
+`@invoices.aggregate(count() AS invoices, sum($total) AS amount)` counts and sums
 the invoices of each customer, one row per customer. The aggregation is a
-correlated subquery too; [queries](queries.md#aggregate-related-rows-with-aggr)
+correlated subquery too; [queries](queries.md#aggregate-related-rows-with-aggregate)
 lists the functions.
 
 `query.sqltext` compiles without executing. `.fetch()` executes within the

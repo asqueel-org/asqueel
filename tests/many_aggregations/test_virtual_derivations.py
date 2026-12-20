@@ -64,7 +64,7 @@ def derived_model(backend):
 ])
 def test_filters_intersect_before_aggregation(derived_model, connection, relation, expected):
     q = derived_model.table('app.customer').query(
-        f'$id,@{relation}.aggr(count() AS n, sum($total) AS amount)', order_by='$id')
+        f'$id,@{relation}.aggregate(count() AS n, sum($total) AS amount)', order_by='$id')
     names, rows = execute(connection, q)
     assert names == ['id', 'n', 'amount']
     assert rows == expected
@@ -77,13 +77,13 @@ def test_repeated_uses_keep_bindings_inputs_and_model_isolated(derived_model, co
     params = {'low': 15, 'high': 50, 'upper': 35, 'var_limit': 99}
     q = derived_model.table('app.customer').query(
         '$id+:var_limit AS external,'
-        '@parameter_derived.aggr(sum($total) AS amount),'
-        '@parameter_derived.aggr(count() AS n),'
-        '@lower.aggr(sum($total) AS lower_amount),'
-        '@window.aggr(sum($adjusted) AS adjusted)',
+        '@parameter_derived.aggregate(sum($total) AS amount),'
+        '@parameter_derived.aggregate(count() AS n),'
+        '@lower.aggregate(sum($total) AS lower_amount),'
+        '@window.aggregate(sum($adjusted) AS adjusted)',
         where='$id=1', sqlparams=params)
     plan = derived_model.compiler.plan_select('app.customer',
-        columns='@parameter_derived.aggr(count() AS n)', sqlparams=params)
+        columns='@parameter_derived.aggregate(count() AS n)', sqlparams=params)
     # Every declaration uses the existing allocator, even when its SQL expression
     # consumes the temporary name before the final DB-API parameter preparation.
     locals_ = [name for name in plan.local_parameters if '_var_limit' in name]
@@ -97,7 +97,7 @@ def test_repeated_uses_keep_bindings_inputs_and_model_isolated(derived_model, co
     assert set(compiled.input_parameters) == set(params)
     assert compiled.params['var_limit'] == 99
     assert params == {'low': 15, 'high': 50, 'upper': 35, 'var_limit': 99}
-    derived_model.table('app.customer').query('@window.aggr(count())').compiled
+    derived_model.table('app.customer').query('@window.aggregate(count())').compiled
     assert q.compiled == compiled
     assert {name: {key: child.attributes for key, child in table.children.items()}
             for name, table in tables.items()} == before
@@ -108,13 +108,13 @@ def test_repeated_uses_keep_bindings_inputs_and_model_isolated(derived_model, co
     ('@customer_window', [(1, 2), (2, 2), (3, 1), (4, 0), (5, 0)]),
 ])
 def test_each_level_resolves_vars_on_its_source_row(derived_model, connection, relation, expected):
-    q = derived_model.table('app.invoice').query(f'$id,{relation}.aggr(count() AS n)', order_by='$id')
+    q = derived_model.table('app.invoice').query(f'$id,{relation}.aggregate(count() AS n)', order_by='$id')
     assert execute(connection, q)[1] == expected
 
 
 def test_ordered_join_and_json_share_derived_filters(derived_model, connection):
     q = derived_model.table('app.customer').query(
-        "$id,@window.order_by('$id DESC').aggr("
+        "$id,@window.order_by('$id DESC').aggregate("
         "join($code, ',', '-') AS codes, to_json($id, $adjusted) AS invoices)", order_by='$id')
     names, rows = execute(connection, q)
     assert names == ['id', 'codes', 'invoices']
@@ -125,7 +125,7 @@ def test_ordered_join_and_json_share_derived_filters(derived_model, connection):
 
 def test_xml_uses_derived_filters(derived_model, connection, xml_backend):
     q = derived_model.table('app.customer').query(
-        "@window.order_by('$id DESC').aggr(to_xml($id) AS invoices)", where='$id=1')
+        "@window.order_by('$id DESC').aggregate(to_xml($id) AS invoices)", where='$id=1')
     root = ET.fromstring(execute(connection, q)[1][0][0])
     assert [row.find('id').text for row in root] == ['3', '2']
 
@@ -133,14 +133,14 @@ def test_xml_uses_derived_filters(derived_model, connection, xml_backend):
 @pytest.mark.parametrize('relation', ['ask_base', 'ask_derived'])
 def test_ask_remains_unsupported_at_any_level(derived_model, relation):
     with pytest.raises(UnsupportedFeatureError, match='ask'):
-        derived_model.table('app.customer').query(f'@{relation}.aggr(count())').compiled
+        derived_model.table('app.customer').query(f'@{relation}.aggregate(count())').compiled
 
 
 def test_cycles_are_reported_without_unbounded_recursion(derived_model):
     with pytest.raises(ValueError, match='Cyclic virtual relation'):
-        derived_model.table('app.customer').query('@cycle_a.aggr(count())').compiled
+        derived_model.table('app.customer').query('@cycle_a.aggregate(count())').compiled
 
 
 def test_unknown_base_is_reported(derived_model):
     with pytest.raises(ValueError, match='Unknown relation.*absent'):
-        derived_model.table('app.customer').query('@missing.aggr(count())').compiled
+        derived_model.table('app.customer').query('@missing.aggregate(count())').compiled

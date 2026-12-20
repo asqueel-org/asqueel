@@ -161,6 +161,22 @@ def search_docs(dsn):
 
 
 @pytest.mark.postgresql
+def test_vector_distance_metadata(search_docs):
+    for options in ({}, dict(limit=1, condition='$id > :min_id', min_id=1)):
+        nearest = search_docs.vectorQuery('body', [1, 0, 0], columns='$id', **options)
+        assert nearest.compiled.columns[-1].dtype == 'R'
+        assert nearest.fetch()[0]['distance'] == 0
+
+    distance = '($body_emb <=> CAST(:target AS vector))'
+    query = search_docs.query(
+        columns=f'({distance}) AS d, {distance} < 0.1 AS nearby',
+        where='$id IN (2, 3, 5)', order_by='$id', target='[1,0,0]')
+    assert [c.dtype for c in query.compiled.columns] == ['R', 'B']
+    assert query.fetch(row_factory=tuple) == [
+        (pytest.approx(0.2), False), (0.0, True), (None, None)]
+
+
+@pytest.mark.postgresql
 def test_vector_macros(search_docs):
     doc = search_docs
     rows = doc.query(columns='$id, #VECRANK AS similarity',

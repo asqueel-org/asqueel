@@ -360,7 +360,7 @@ class TableElements:
         Args:
             name: the column name.
             query: the sub-query declaration; may be supplied by a later contribution.
-            aggr: one call of the ``.aggr()`` grammar (count, sum, avg, min,
+            aggr: one call of the ``.aggregate()`` grammar (count, sum, avg, min,
                 max, join, to_json, to_xml); it replaces the query columns.
             mode: None, ``json`` or ``xml``, as legacy; not together with ``aggr``.
             dtype: the declared result type.

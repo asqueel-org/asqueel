@@ -360,3 +360,61 @@ def test_migrate_still_refuses_skipped_changes_before_any_ddl(tmp_path):
             changed.migrate(force=True)
     finally:
         changed.closeConnection()
+
+
+def test_direct_migration_validates_once_and_reads_only_as_needed(tmp_path):
+    from unittest.mock import patch
+
+    from asqueel_migration import StructureValidator
+    from asqueel_migration.migrator import SqlMigrator
+
+    db = AsqueelDb(_sqlite_recipe(tmp_path / 'direct.db'))
+    try:
+        with patch.object(StructureValidator, 'validate', autospec=True,
+                          side_effect=StructureValidator.validate) as validate, patch.object(
+                SqlMigrator, 'extractSql', autospec=True, side_effect=SqlMigrator.extractSql) as read:
+            db.config.builder.render(mode='migration')
+            assert validate.call_count == 1
+            for expected_reads in (2, 1):
+                validate.reset_mock()
+                read.reset_mock()
+                assert db.migrate(foreignKeys=False)['verified']
+                assert validate.call_count == 1
+                assert read.call_count == expected_reads
+    finally:
+        db.closeConnection()
+
+
+def test_reviewed_plan_requires_the_same_options_and_catalog(tmp_path):
+    db = AsqueelDb(_sqlite_recipe(tmp_path / 'review.db'))
+    try:
+        plan = db.migration_plan(foreignKeys=False)
+        with pytest.raises(MigrationError, match='plan changed'):
+            db.migrate(expected_plan=plan)
+        assert db.migrate(expected_plan=plan['plan_id'], foreignKeys=False)['verified']
+        with pytest.raises(MigrationError, match='plan changed'):
+            db.migrate(expected_plan=plan, foreignKeys=False)
+    finally:
+        db.closeConnection()
+
+
+@pytest.mark.postgresql
+def test_reviewed_conversion_catches_data_drift_before_ddl(pg_schema):
+    dsn, schema, connection = pg_schema
+    _filled(dsn, schema, ['2026-01-02 00:00:00'])
+    db = AsqueelDb(_pg_recipe(dsn, schema, 'DH'))
+    try:
+        preview = db.migration_plan(analyze=False, backup=True)
+        assert 'analysis_id' not in preview
+        plan = db.migration_plan(backup=True)
+        assert plan['analysis_id'] and plan['plan_id'] == preview['plan_id']
+        connection.execute(sql.SQL('UPDATE {}.event SET happened = %s').format(
+            sql.Identifier(schema)), ('not a date',))
+        with pytest.raises(MigrationError, match='analysis changed'):
+            db.migrate(expected_plan=plan, backup=True)
+        assert _columns(connection, schema) == ['happened', 'id']
+        assert db.migration_plan()['skipped']
+        updated = db.migration_plan(backup=True)
+        assert db.migrate(expected_plan=updated, backup=True)['backups']
+    finally:
+        db.closeConnection()

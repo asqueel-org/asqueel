@@ -79,17 +79,18 @@ class AsqueelDb(WriteMixin):
     query = refused_property('db.query')
     whereTranslator = refused_property('db.whereTranslator')
 
-    def migration_plan(self, *, allow_removals=False, foreignKeys=True, force=False, backup=False):
+    def migration_plan(self, *, analyze=True, allow_removals=False, foreignKeys=True, force=False, backup=False):
         """The DDL that would bring the live database to this model; changes nothing.
 
+        By default checks conversion losses. Use ``analyze=False`` for structure only.
         Needs ``asqueel[migration]``. Returns the plan of
-        :func:`asqueel_migration.plan_migration` (``sql``, ``warnings``, ``skipped``, ``empty``).
+        :func:`asqueel_migration.migration_plan` (``sql``, ``warnings``, ``skipped``, ``empty``).
         ``foreignKeys``, ``force`` and ``backup`` are the legacy migration options
         (:func:`asqueel.migration.migration_plan`).
         """
         # asqueel-migration is an optional extra: import it only when migrating.
         from .migration import migration_plan
-        return migration_plan(self, allow_removals=allow_removals, foreignKeys=foreignKeys,
+        return migration_plan(self, analyze=analyze, allow_removals=allow_removals, foreignKeys=foreignKeys,
                               force=force, backup=backup)
 
     def attachmentTrash(self):
@@ -106,19 +107,23 @@ class AsqueelDb(WriteMixin):
             raise ValueError('Run emptyAttachmentTrash on the shared database')
         return empty_trash(self, remove, before, limit, target)
 
-    def migrate(self, *, allow_removals=False, foreignKeys=True, force=False, backup=False):
+    def migrate(self, *, expected_plan=None, allow_removals=False, foreignKeys=True, force=False, backup=False):
         """Bring the live database to this model and return the result of the applied plan.
 
         Needs ``asqueel[migration]``. Raises :class:`~asqueel.migration.MigrationError`
         before any DDL when the backend cannot apply a change, and after applying
-        when differences remain. The options are those of :meth:`migration_plan`.
+        when differences remain. Pass a reviewed plan or its ID as ``expected_plan``
+        with the same migration options. Only a full analyzed plan checks counts.
         """
         from .migration import migrate
-        return migrate(self, allow_removals=allow_removals, foreignKeys=foreignKeys,
+        return migrate(self, expected_plan=expected_plan, allow_removals=allow_removals, foreignKeys=foreignKeys,
                        force=force, backup=backup)
 
     def __init__(self, source=None, *, parents=None, environment: Mapping[str, Any] | None = None,
-                 encryption_key: str | None = None):
+                 encryption_key: str | None = None, read_compiler: str = 'python'):
+        if read_compiler not in ('python', 'rust_raw', 'rust'):
+            raise ValueError("read_compiler must be 'python', 'rust_raw' or 'rust'")
+        self._read_compiler = read_compiler
         key = os.environ.get('GNR_ENCRYPTION_KEY') if encryption_key is None else encryption_key
         if key and key.startswith('env:'):
             key = os.environ.get(key[4:])
@@ -882,7 +887,13 @@ class AsqueelDb(WriteMixin):
     def compiler(self):
         adapter = self.adapter
         if adapter not in self._compilers:
-            self._compilers[adapter] = adapter.read_compiler(self.model, self)
+            if self.shared._read_compiler in ('rust_raw', 'rust'):
+                from .rust_raw import RustRawCompiler
+                self._compilers[adapter] = RustRawCompiler(
+                    self.model, adapter, _db=self, optimize=self.shared._read_compiler == 'rust'
+                )
+            else:
+                self._compilers[adapter] = adapter.read_compiler(self.model, self)
         return self._compilers[adapter]
 
     @property

@@ -248,7 +248,7 @@ def test_local_only(dsn):
 def test_export_runs_in_migration_without_asqueel(dsn):
     import json
 
-    from asqueel_migration import apply_migration, database_for, plan_migration
+    from asqueel_migration import database_for, migrate, migration_plan
     from psycopg.conninfo import conninfo_to_dict
 
     shared = recipe(dsn)
@@ -260,8 +260,8 @@ def test_export_runs_in_migration_without_asqueel(dsn):
     db = database_for('postgres', conninfo_to_dict(dsn), application_schemas=list(schemas))
     try:
         text = json.dumps(structure)
-        plan = plan_migration(db, text)
-        result = apply_migration(db, text, expected_plan=plan['plan_id'])
+        plan = migration_plan(db, text)
+        result = migrate(db, text, expected_plan=plan)
         assert result['verified'] and result['remaining']['empty']
         with db.adapter.connect() as conn:
             conn.execute("INSERT INTO app.issue (id, body) VALUES (9, 'documenti')")

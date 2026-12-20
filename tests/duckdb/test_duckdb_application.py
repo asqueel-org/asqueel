@@ -53,7 +53,7 @@ def test_crud_relations_and_rollback(db):
     rows = items.query('$amount,@customer_id.name AS who', where='$customer_id IN :ids',
                        ids=[1, 2]).fetch()
     assert [dict(row) for row in rows] == [{'who': 'Ada', 'amount': Decimal('14.50')}]
-    assert [row['n'] for row in customers.query('@items.aggr(count() AS n)', order_by='$id').fetch()] == [1, 0, 0]
+    assert [row['n'] for row in customers.query('@items.aggregate(count() AS n)', order_by='$id').fetch()] == [1, 0, 0]
     customers.update({'id': 1, 'name': 'Augusta'}, old_record={'id': 1, 'name': 'Ada'})
     assert customers.query('$name', where='$id=1').fetchRecord()['name'] == 'Augusta'
     assert customers.query(where='$id=3').sql_update({'name': 'Hopper'}) == 1
@@ -172,7 +172,7 @@ def test_ordered_collections(db):
     db.table('sales.item').sql_insert([{'id': 1, 'amount': 23, 'customer_id': 1},
                                       {'id': 2, 'amount': 29, 'customer_id': 1}])
     rows = db.table('sales.customer').query(
-        "@items.order_by('$amount DESC').aggr(join($id, ',') AS ids, to_json($id) AS entries)",
+        "@items.order_by('$amount DESC').aggregate(join($id, ',') AS ids, to_json($id) AS entries)",
         order_by='$id').fetch()
     assert rows[0]['ids'] == '2,1' and json.loads(rows[0]['entries']) == [{'id': 2}, {'id': 1}]
     assert rows[1]['ids'] == '' and json.loads(rows[1]['entries']) == []
