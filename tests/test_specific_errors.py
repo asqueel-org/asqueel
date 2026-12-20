@@ -85,8 +85,8 @@ def test_many_operation_without_handler(db):
 
 
 def test_aggregate_function(db):
-    with pytest.raises(UnsupportedFeatureError, match=r'aggr: median\(\) is not available in this release'):
-        compile_customer(db, '@invoices.aggr(median($total))')
+    with pytest.raises(UnsupportedFeatureError, match=r'aggregate: median\(\) is not available in this release'):
+        compile_customer(db, '@invoices.aggregate(median($total))')
 
 
 @pytest.mark.parametrize('key', ['join_on', 'cnd', 'between'])
@@ -97,8 +97,8 @@ def test_aggregate_on_a_relation_with_a_custom_join(key):
     model.relations.get_node('app.customer.@invoices').attr[key] = '$total>0'
     try:
         with pytest.raises(UnsupportedFeatureError,
-                           match=f'@invoices: aggr on a relation with {key}= is not available'):
-            compile_customer(opened, '@invoices.aggr(sum($total))')
+                           match=f'@invoices: aggregate on a relation with {key}= is not available'):
+            compile_customer(opened, '@invoices.aggregate(sum($total))')
     finally:
         opened.closeConnection()
 

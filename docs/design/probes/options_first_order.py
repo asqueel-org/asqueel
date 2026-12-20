@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from asqueel import AsqueelDb
 from asqueel.catalog import SqlModelCatalog
+from asqueel.configuration import compose_recipe
 from asqueel.model_source import prepare_source
 from examples.test_invoice_pg import source
 
@@ -28,9 +30,10 @@ def main():
                 [name(column) for column in columns] if columns is not None else [])
     config = source()
     before = config.source.to_json()
-    original = SqlModelCatalog(config)
-    prepared = SqlModelCatalog(prepare_source(config, options_first=True))
-    model = config.render(mode='objects_tree')
+    composed = compose_recipe(config)
+    original = SqlModelCatalog(composed)
+    prepared = SqlModelCatalog(prepare_source(composed))
+    model = AsqueelDb(config).model
     assert config.source.to_json() == before
     results = {}
     for key in prepared.tables:
@@ -38,11 +41,14 @@ def main():
         authored = [c for p, t, c in original.physical_columns if (p, t) == key]
         expanded = [c for p, t, c in prepared.physical_columns if (p, t) == key]
         actual = list(model.table(fullname).columns)
-        expected = legacy[fullname]
         assert expanded == actual
+        if fullname not in legacy:  # New shared tables have no legacy XML counterpart.
+            continue
+        expected = legacy[fullname]
         assert set(actual) == set(expected)
         results[fullname] = dict(authored=authored, expanded=expanded, legacy=expected,
                                  same_order=actual == expected)
+    assert len(results) == 74, 'expected all legacy invoice tables'
     mismatches = [key for key, value in results.items() if not value['same_order']]
     report = dict(tables=len(results), source_unchanged=True,
                   expanded_order_preserved=len(results), identical_field_sets=len(results),

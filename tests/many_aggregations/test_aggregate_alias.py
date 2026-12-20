@@ -1,0 +1,52 @@
+"""Only the full projection name is accepted."""
+import pytest
+
+from asqueel import UnsupportedFeatureError
+
+from .test_contracts import execute
+
+
+@pytest.mark.parametrize('expression', [
+    '@invoices.aggregate(count() AS n, sum($total) AS amount)',
+    '@invoices.aggregate(sum($total), avg($qty))',
+    '@large_invoices.aggregate(sum($total + :delta) AS adjusted)',
+    "@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)",
+    '@invoices.aggregate(count() AS n, pivot=($qty, [1:4]))',
+])
+def test_projection_spelling(model, connection, expression):
+    table = model.table('app.customer')
+    bindings = {'delta': 2} if ':delta' in expression else {}
+    new = table.query('$id,' + expression, order_by='$id', **bindings)
+    old = table.query('$id,' + expression.replace('.aggregate(', '.aggr('), order_by='$id', **bindings)
+    assert execute(connection, new)
+    with pytest.raises(UnsupportedFeatureError):
+        _ = old.compiled
+
+
+def test_reject_mixed_spelling(model):
+    with pytest.raises(UnsupportedFeatureError):
+        model.table('app.customer').query(
+            '$id, @invoices.aggregate(count() AS n), @invoices.aggr(sum($total) AS amount)'
+        ).compiled
+
+
+@pytest.mark.parametrize('name', ['aggregate', 'aggr'])
+@pytest.mark.parametrize('columns, options', [
+    ('COALESCE(@invoices.{name}(sum($total)),0)', {}),
+    ('@invoices.{name}(count()) AS n', {}),
+    ('$id', {'where': '@invoices.{name}(count())>0'}),
+    ('$id', {'order_by': '@invoices.{name}(sum($total)) DESC'}),
+    ("@invoices.order_by('$id').{name}(count($id))", {}),
+    ('@invoices.{name}(count(),pivot=($qty,[1:1]))', {}),
+])
+def test_projection_restrictions(model, name, columns, options):
+    with pytest.raises((UnsupportedFeatureError, ValueError)):
+        model.table('app.customer').query(
+            columns.format(name=name), **{k: v.format(name=name) for k, v in options.items()}
+        ).compiled
+
+
+@pytest.mark.parametrize('path', ['@invoices', "@invoices.order_by('$id')"])
+def test_partial_name_is_not_an_alias(model, path):
+    with pytest.raises(UnsupportedFeatureError):
+        model.table('app.customer').query(f'{path}.aggregat(count())').compiled

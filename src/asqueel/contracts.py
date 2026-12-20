@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from ._dependencies import SelectDependencies
+
 
 class UnsupportedFeatureError(ValueError):
     """The requested feature is outside the declared native profile."""
@@ -77,6 +79,9 @@ class CompiledQuery:
     # Public name -> logical placeholders allocated in the SELECT scopes.
     # Driver-specific name conversion happens after expanding an override.
     parameter_targets: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
+
+    # Compile-time provenance only. Driver bindings and query equality are unchanged.
+    dependencies: SelectDependencies | None = field(default=None, repr=False, compare=False)
 
     def require_parameters(self, supplied=()):
         if self.missing_parameters:

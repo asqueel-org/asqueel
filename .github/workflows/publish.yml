@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  native-wheels:
+    uses: ./.github/workflows/native.yml
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -58,7 +61,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: build
+    needs: [build, native-wheels]
     if: github.repository == 'asqueel-org/asqueel' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
@@ -69,7 +72,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: distributions
+          pattern: distributions*
+          merge-multiple: true
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
 
@@ -82,7 +86,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: distributions
+          pattern: distributions*
+          merge-multiple: true
           path: dist/
       - uses: actions/download-artifact@v4
         with:

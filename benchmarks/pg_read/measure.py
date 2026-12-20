@@ -80,7 +80,7 @@ def query(db, family, cut):
         return tbl.query("$id,$dept", where="$id<=:cut", cut=cut, order_by="$id", limit=20)
     if family == "aggregates":
         return tbl.query(
-            "$id,@facts.aggr(count() AS n,sum($amount) AS total)",
+            "$id,@facts.aggregate(count() AS n,sum($amount) AS total)",
             where="$id<=:cut",
             cut=cut,
             order_by="$id",

@@ -5,6 +5,7 @@ from functools import lru_cache
 import re
 from types import SimpleNamespace
 
+from ._dependencies import SelectDependencies
 from ._legacy_sql import embed_field_parameters, split_sql
 from ._sql_parameters import substitute_parameters
 from .compiler import _TreeContext, model_result_column
@@ -19,6 +20,7 @@ class _Rows:
     bags: tuple
     origins: tuple = ()
     reference: str | None = None
+    dependencies: SelectDependencies | None = None
 
 
 def _fields(plan, ctx):
@@ -344,7 +346,8 @@ def _fuse(text, vector, quote):
               FROM ({lexical}) t FULL JOIN ({semantic}) v ON t.pkey = v.pkey"""
     origins = tuple(branch[:-1] + (None,) * len(metrics)
                     for branch in text.origins + vector.origins)
-    return _Rows(sql, fields + metrics, (), origins)
+    return _Rows(sql, fields + metrics, (), origins,
+                 dependencies=SelectDependencies('RRF', inputs=(text.dependencies, vector.dependencies)))
 
 
 class _Scopes:
@@ -420,6 +423,7 @@ class _Scopes:
                 fields,
                 left.bags,
                 tuple(dict.fromkeys(left.origins + right.origins)),
+                dependencies=SelectDependencies(op, inputs=(left.dependencies, right.dependencies)),
             )
 
         table = query.table.model
@@ -499,7 +503,10 @@ class _Scopes:
                 raise UnsupportedFeatureError(
                     "Apply Bag conversions in the outermost derived projection"
                 )
-        return _Rows(sql, fields, bags, _origins(ctx, fields, inner, self.serial))
+        dependencies = plan.dependencies
+        if inner:
+            dependencies = replace(dependencies, inputs=(inner.dependencies,))
+        return _Rows(sql, fields, bags, _origins(ctx, fields, inner, self.serial), dependencies=dependencies)
 
 
 def compile_composition(compiler, query, options, *, count):
@@ -512,6 +519,7 @@ def compile_composition(compiler, query, options, *, count):
             f"SELECT COUNT(*) AS gnr_row_count FROM ({rows.sql}) AS counted",
             (ResultColumn("gnr_row_count", "L"),),
             (),
+            dependencies=SelectDependencies("count", inputs=(rows.dependencies,)),
         )
     sql = rows.sql
     if scopes.ctes:
@@ -535,6 +543,7 @@ def compile_composition(compiler, query, options, *, count):
         collection_parameters=tuple(sorted(collections)),
         value_parameters=tuple(sorted(targets)),
         columns=rows.fields,
+        dependencies=rows.dependencies,
         evaluateBagColumns=rows.bags,
         environment_keys=tuple(sorted(scopes.environment)),
         input_parameters=tuple(sorted(scopes.inputs)),

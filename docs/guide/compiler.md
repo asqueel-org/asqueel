@@ -1,6 +1,6 @@
 # Compile queries without executing them
 
-Asqueel has one live model and one SELECT compiler, `QueryCompiler`. On
+By default, Asqueel uses one live model and the Python SELECT compiler, `QueryCompiler`. On
 PostgreSQL the database uses its subclass `PostgresQueryCompiler`, which
 changes only the SQL forms where PostgreSQL differs; see
 [queries](queries.md#compose-reads). `AsqueelDb(source)` renders
@@ -165,11 +165,12 @@ subqueries keep their original sort expressions.
 Relations toward one use the legacy join resolution and aliases. A to-many
 relation operation is written `@relation.operation(...)`. Dispatch looks for
 `many_operation` and raises `UnsupportedFeatureError` when it is absent. The handlers
-`many_aggr` and `many_exists` share the relation correlation and virtual filters.
+`aggregate()` dispatches to `many_aggregate`.
+`many_aggregate` and `many_exists` share the relation correlation and virtual filters.
 The latter emits a correlated `EXISTS` with a constant projection. Its optional
 predicate resolves fields and parameters inside the child SELECT. See
 [existence predicates](queries.md#filter-by-related-rows-with-exists) and
-[aggregates](queries.md#aggregate-related-rows-with-aggr).
+[aggregates](queries.md#aggregate-related-rows-with-aggregate).
 
 Native SQL formulas, aliases, dependencies, formula parameters, supported macros,
 subqueries and bagItemColumn retain the tested legacy behavior. SQLite does not
@@ -205,3 +206,34 @@ database target raises `TypeError`.
 
 The SELECT and write compilers and physical migration projection consume that
 same hierarchy. There is no descriptor graph or alternative projection path.
+
+## Experimental native reads
+
+Python remains the default. On PostgreSQL, a platform wheel built with the
+native library supports `AsqueelDb(config, read_compiler="rust")`. This asks
+Rust to compile the read, inspect its SQL syntax tree and apply eligible
+rewrites. Choose `read_compiler="rust_raw"` for translation alone. Neither
+mode falls back to the Python compiler. A missing library, an incompatible
+ABI or an unsupported optimized dialect raises an error.
+
+Use the optimizer only for validated models and queries. Rewrites assume
+ordinary equality on compatible key types, deterministic collations and
+deterministic expressions. Evaluate result parity and execution plans on
+your own dataset before enabling it. An unchanged decision executes the
+original Rust SQL. Driver parameter binding stays with the adapter.
+
+To build a native wheel from the source distribution,
+build the Rust bindings with `cargo build --manifest-path native/bindings/Cargo.toml --release --locked --lib`.
+Set `ASQUEEL_BUILD_LIBRARY` to the absolute path of the resulting
+`libasqueel_raw.dylib` (macOS) or `libasqueel_raw.so` (Linux) when running
+`python -m hatchling build -t wheel`. Without that build setting the wheel
+is pure Python. An explicit `ASQUEEL_RAW_LIBRARY` overrides the packaged
+library at runtime.
+
+Build the syntax inspector with `cargo build --manifest-path native/inspect/Cargo.toml --release --locked`
+and point `ASQUEEL_BUILD_INSPECTOR` at the resulting executable when building
+a native wheel. At runtime, `asqueel.grammar.inspect_clause` and
+`asqueel.grammar.inspect_query` use the bundled inspector or an executable
+on PATH. Set `ASQUEEL_INSPECT` for an explicit override. Install `asqueel[inspection]`
+for a version of genro-bag supporting native TYTXL. The inspector does not
+execute Python or SQL.

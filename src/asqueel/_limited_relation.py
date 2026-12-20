@@ -1,6 +1,8 @@
 """Per-owner top N. Selection and consumption have separate SELECT scopes."""
 from dataclasses import dataclass, field, replace
 
+from ._dependencies import ReferenceBuilder
+
 from ._legacy_sql import projection_columns, split_sql
 from ._relation_query import _compile, _owner_source, _source, _tie_breakers
 from ._row_choice import ordering
@@ -39,7 +41,7 @@ def limited_source(ctx, alias, bindings, relation, curr, path):
                               alias_prefix=base + '_n', bindings=bindings.child(None, 's'))
         consumer.set_projection(rows.inner_rows, kind)
     else:
-        owner, base, target, where, _ = ctx._many_source(relation, curr, alias, path, 'aggr')
+        owner, base, target, where, _ = ctx._many_source(relation, curr, alias, path, 'aggregate')
         sort = _order(ctx, attrs, target.pkeys) if attrs.get('limit') else None
         direct_options = dict(table=target.fullname, where=where, order_by=sort, limit=attrs.get('limit'))
         source = ctx.subquery(dict(direct_options, columns='1'), owner, base, bindings, plan_only=True)
@@ -62,6 +64,7 @@ class Collection:
     query: dict | None
     direct_options: dict | None
     bindings: object
+    dependencies: ReferenceBuilder | None = None
     alias: str = ''
     inputs: dict = field(default_factory=dict)
     outputs: dict = field(default_factory=dict)
@@ -168,11 +171,20 @@ class Collection:
 def collection(ctx, alias, bindings, relation, curr, path):
     key = ('collection', alias, path, tuple(bindings.names.items()))
     if key not in ctx.collection_registry:
-        group = limited_source(ctx, alias, bindings, relation, curr, path)
+        previous = ctx.current_reference
+        ctx.current_reference = source = ReferenceBuilder()
+        try:
+            group = limited_source(ctx, alias, bindings, relation, curr, path)
+        finally:
+            ctx.current_reference = previous
+        group.dependencies = source
         group.alias = ctx._allocate_alias(key)
         ctx.collection_registry[key] = group
         ctx._join_sink.append(group.marker)
-    return ctx.collection_registry[key]
+    group = ctx.collection_registry[key]
+    if ctx.current_reference is not None:
+        ctx.current_reference.include(group.dependencies)
+    return group
 
 
 def limited_expression(ctx, alias, bindings, relation, curr, path, expression, aggregate, order_by, predicate):

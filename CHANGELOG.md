@@ -6,6 +6,52 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-20
+
+### Upgrade from 0.10.13
+
+- **Breaking:** replace `@relation.aggr(...)` with `@relation.aggregate(...)`
+  in projections, ordered aggregates and pivots. The `subQueryColumn`
+  keyword stays `aggr=`. Python remains the default read compiler.
+
+### Fixed
+
+- Each option controls the placement of its generated columns, including
+  search fields added together with their source columns.
+- Keep vector-distance result metadata consistent across projections.
+
+
+### Added
+
+- Inspect clauses and Python query composition without execution using
+  `asqueel.grammar.inspect_clause` and `inspect_query`. The optional native
+  inspector returns ordered Bags with UTF-8 byte ranges and diagnostics.
+
+- Add experimental PostgreSQL reads with the integrated Rust optimizer
+  via `AsqueelDb(config, read_compiler="rust")`. Use `"rust_raw"` for
+  translation alone. A native wheel can bundle the library, with
+  `ASQUEEL_RAW_LIBRARY` available as an explicit override. Native reads
+  accept calendar dates and never fall back to the Python compiler.
+  Python remains the default.
+
+- Document the Python query and composition grammar in downloadable EBNF, including CTEs, set operations and search constructors.
+
+- Generate downloadable model and options EBNF from the Python builder grammar
+  with `python -m asqueel.grammar_doc`.
+
+- Record immutable per-clause read dependencies on the compiled plan across
+  all five adapters. Preserve the existing SQL generation strategies.
+- Recognize static year formulas on physical dates through local aliases
+  and formula references. Queries use the adapter's year extraction, and
+  direct annual pivots can reuse PostgreSQL grouped and paged plans.
+
+### Changed
+
+- Require asqueel-migration 0.6.1 or later. `migrate()` executes directly
+  and accepts a reviewed plan or ID via `expected_plan`. The default
+  `migration_plan()` still analyzes conversion losses. Use `analyze=False`
+  for a structural preview.
+
 ## [0.10.13] — 2026-12-19
 
 ### Added

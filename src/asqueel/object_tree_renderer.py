@@ -18,7 +18,7 @@ def prepare_render_source(renderer):
     connection = db.value.get_node('connection') if db.value is not None else None
     implementation = ((connection.get_attr('implementation') if connection is not None else None)
                       or db.get_attr('implementation') or 'sqlite')
-    prepared = prepare_source(renderer.builder, implementation=implementation, options_first=True)
+    prepared = prepare_source(renderer.builder, implementation=implementation)
     prepared.validate_model()
     root = prepared.source.get_node('db').value
     for node in list(root or ()):

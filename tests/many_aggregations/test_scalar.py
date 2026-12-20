@@ -53,7 +53,7 @@ def test_nested_virtual_and_direct(backend, connection):
 
 @pytest.mark.parametrize('call', [
     'sum()', 'min()', 'max($id,$qty)', 'avg($qty,)', 'sum($id AS n)', 'count(*)',
-    'sum(DISTINCT)', 'count($id,$qty)', 'sum($total,$qty)', 'sum(@lines.aggr(sum($total)))',
+    'sum(DISTINCT)', 'count($id,$qty)', 'sum($total,$qty)', 'sum(@lines.aggregate(sum($total)))',
 ])
 def test_invalid_scalar(model, call):
     with pytest.raises((ValueError, UnsupportedFeatureError)):

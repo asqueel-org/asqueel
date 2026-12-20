@@ -5,6 +5,8 @@ it produces a live database with a resolved `.model`. Building or resolving a
 model does not create tables or open a connection. For a runnable application,
 start with the [tutorial](tutorial.md); this page explains the declaration choices.
 
+See the [model and options grammar](model-grammar.md) for the normalized tree, allowed option owners and EBNF downloads.
+
 ## Start with a recipe
 
 ```python

@@ -43,7 +43,7 @@ def test_two_casts_in_json_use_the_same_names_as_query(model, connection):
     selection = 'CAST($id AS NUMERIC), CAST($total AS NUMERIC)'
     names, values = execute(connection, model.table('app.invoice').query(
         selection, where='$customer_id=:customer', customer=1))
-    _, rows = execute(connection, query(model, f'@invoices.aggr(to_json({selection}) AS invoices)'))
+    _, rows = execute(connection, query(model, f'@invoices.aggregate(to_json({selection}) AS invoices)'))
     assert names == ['CAST__id_AS_NUMERIC_', 'CAST__total_AS_NUMERIC_']
     assert json_value(rows[0][0]) == [dict(zip(names, row)) for row in values]
 
@@ -51,7 +51,7 @@ def test_two_casts_in_json_use_the_same_names_as_query(model, connection):
 @pytest.mark.parametrize('selection, expected_names, expected_values', CASES)
 def test_casts_in_xml_need_no_explicit_alias(model, connection, xml_backend,
                                            selection, expected_names, expected_values):
-    names, rows = execute(connection, query(model, f'@invoices.aggr(to_xml({selection}) AS invoices)'))
+    names, rows = execute(connection, query(model, f'@invoices.aggregate(to_xml({selection}) AS invoices)'))
     assert names == ['invoices']
     root = ET.fromstring(rows[0][0])
     assert [node.tag for node in root] == ['r_0', 'r_1', 'r_2', 'r_3']
@@ -64,7 +64,7 @@ def test_casts_in_xml_need_no_explicit_alias(model, connection, xml_backend,
 def test_two_casts_xml_roundtrip_restores_generated_aliases(model, connection, xml_backend):
     module = pytest.importorskip('gnr.core.gnrclasses', reason='Optional real GenroPy catalog for typed Bag round-trip')
     _, rows = execute(connection, query(model,
-        '@invoices.aggr(to_xml(CAST($id AS NUMERIC), CAST($total AS NUMERIC)) AS invoices)'))
+        '@invoices.aggregate(to_xml(CAST($id AS NUMERIC), CAST($total AS NUMERIC)) AS invoices)'))
     bag = Bag.from_xml(rows[0][0], legacy_mode=True, catalog=module.GnrClassCatalog())
     for index in range(4):
         row = bag.get_item(f'r_{index}')

@@ -156,16 +156,16 @@ def test_invalid_pivot(spec):
     recipe, _, _ = source()
     t = AsqueelDb(recipe).table("app.customer")
     with pytest.raises(ValueError, match="pivot"):
-        t.query(f"@invoices.aggr(count() AS n,{spec})").compiled
+        t.query(f"@invoices.aggregate(count() AS n,{spec})").compiled
 
 
 def test_pivot_names_and_collisions():
     recipe, _, _ = source()
     t = AsqueelDb(recipe).table("app.customer")
-    columns = "@invoices.aggr(sum($total),pivot=($year,[2025,2022]))"
+    columns = "@invoices.aggregate(sum($total),pivot=($year,[2025,2022]))"
     assert [c["name"] for c in t.query(columns).columns] == ["_at_invoices_total_sum_2025",
                                                             "_at_invoices_total_sum_2022"]
     with pytest.raises(ValueError, match="Duplicate"):
         t.query(f"$id AS _at_invoices_total_sum_2025,{columns}").compiled
     with pytest.raises(ValueError, match="scalar"):
-        t.query("@invoices.aggr(to_json($id) AS rows,pivot=($year,[1]))").compiled
+        t.query("@invoices.aggregate(to_json($id) AS rows,pivot=($year,[1]))").compiled

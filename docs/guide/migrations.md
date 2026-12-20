@@ -27,12 +27,22 @@ with db.open() as mydb:
     print(plan['warnings'])        # backend warnings, including skipped changes
     print(plan['skipped'])         # changes the backend cannot apply
 
-    mydb.migrate()                 # applies the plan and returns the result
+    mydb.migrate(expected_plan=plan)  # checks the reviewed plan before applying
 ```
 
-The plan is the dict of `asqueel_migration.plan_migration()`; the result of
-`migrate()` is the dict of `asqueel_migration.apply_migration()`, with the same
-keys plus `execution`, `backups`, `verified` and `remaining`.
+Call `mydb.migrate()` directly when no review is needed. It checks conversion
+losses before executing DDL. Asqueel uses the `migration_plan` and `migrate`
+APIs of asqueel-migration 0.6.1. The result adds `execution`, `backups`,
+`verified` and `remaining` to the plan fields.
+
+Asqueel keeps `migration_plan(analyze=True)` as its default to show conversion
+losses. Use `analyze=False` for a structural preview without scanning data.
+The preview SQL assumes no losses and can change at execution time.
+
+For a reviewed migration, pass the same options and `expected_plan=plan`.
+A full analyzed plan checks both the structure and conversion counts.
+Passing only `expected_plan=plan['plan_id']` checks the structure. Neither
+form runs SQL supplied by the caller. A stale plan raises `MigrationError`.
 
 `migrate()` refuses before running any DDL when `plan['skipped']` is not empty,
 for example a column type change on SQLite. After applying, it compares the

@@ -33,7 +33,7 @@ def typed_query(model):
                  clock='time', utc='timestamptz')
     selection = ','.join(f'CAST(:{name} AS {kind}) AS {name}' for name, kind in casts.items())
     return model.table('app.customer').query(
-        f'@invoices.aggr(to_xml({selection}) AS invoices)',
+        f'@invoices.aggregate(to_xml({selection}) AS invoices)',
         where='$id=:customer', sqlparams=dict(VALUES, customer=3))
 
 
@@ -58,7 +58,7 @@ def test_compiled_xml_roundtrip_restores_all_frozen_python_types(model, connecti
 
 def test_xml_aliases_last_wins_and_actual_expression_type(model, connection, catalog):
     names, rows = execute(connection, query(model,
-        '@invoices.aggr(to_xml($id) AS invoices,'
+        '@invoices.aggregate(to_xml($id) AS invoices,'
         'to_xml($total AS amount, $qty AS amount, $total * $qty, $id AS CamelCase) AS invoices)'))
     assert names == ['invoices']
     bag = Bag.from_xml(rows[0][0], legacy_mode=True, catalog=catalog)
@@ -77,7 +77,7 @@ def test_xml_aliases_last_wins_and_actual_expression_type(model, connection, cat
 
 def test_xml_explicit_star_and_empty_roundtrip(model, connection, catalog):
     names, rows = execute(connection, query(model,
-        '@invoices.aggr(to_xml() AS implicit, to_xml(*) AS explicit)'))
+        '@invoices.aggregate(to_xml() AS implicit, to_xml(*) AS explicit)'))
     assert names == ['implicit', 'explicit']
     assert xml_shape(rows[0][0]) == xml_shape(rows[0][1])
     expected_names, expected_rows = execute(connection, model.table('app.invoice').query(
@@ -88,7 +88,7 @@ def test_xml_explicit_star_and_empty_roundtrip(model, connection, catalog):
         actual = bag.get_item(f'r_{index}')
         assert [node.label for node in actual] == expected_names
         assert [node.value for node in actual] == list(expected)
-    _, empty = execute(connection, query(model, '@invoices.aggr(to_xml())', customer=2))
+    _, empty = execute(connection, query(model, '@invoices.aggregate(to_xml())', customer=2))
     assert xml_shape(empty[0][0]) == xml_shape((DATA / 'empty.xml').read_text())
     assert len(Bag.from_xml(empty[0][0], legacy_mode=True, catalog=catalog)) == 0
 
@@ -99,8 +99,8 @@ def test_xml_order_binding_scopes_and_reuse(model, connection):
     params = {'offset': 99, 'customer': 1}
     q = model.table('app.customer').query(
         '$id+:offset AS outer_value,'
-        "@invoices.order_by('$adjusted_again DESC').aggr(to_xml($adjusted AS value) AS local),"
-        '@invoices.aggr(to_xml($total+:offset AS value) AS external)',
+        "@invoices.order_by('$adjusted_again DESC').aggregate(to_xml($adjusted AS value) AS local),"
+        '@invoices.aggregate(to_xml($total+:offset AS value) AS external)',
         where='$id=:customer', sqlparams=params)
     compiled = q.compiled
     names, rows = execute(connection, q)
@@ -120,7 +120,7 @@ def test_xml_order_binding_scopes_and_reuse(model, connection):
 
 def test_xml_shares_order_with_join_and_json(model, connection):
     _, rows = execute(connection, query(model,
-        "@invoices.order_by('@vat_id.rate DESC, $id DESC').aggr("
+        "@invoices.order_by('@vat_id.rate DESC, $id DESC').aggregate("
         "join($code, ',', '-') AS codes, to_json($code) AS json_rows, to_xml($code) AS xml_rows)"))
     assert rows[0][0] == '-,zz,-,xx'
     assert rows[0][1] == [{'code': code} for code in ('', 'zz', None, 'xx')]
@@ -132,7 +132,7 @@ def test_xml_shares_order_with_join_and_json(model, connection):
 @pytest.mark.parametrize('relation', ['large_invoices', 'above_customer'])
 def test_virtual_xml_filters_preserve_outer_rows(model, connection, relation):
     names, rows = execute(connection, model.table('app.customer').query(
-        f"$id,@{relation}.order_by('$id DESC').aggr(to_xml($id) AS invoices)", order_by='$id DESC'))
+        f"$id,@{relation}.order_by('$id DESC').aggregate(to_xml($id) AS invoices)", order_by='$id DESC'))
     assert names == ['id', 'invoices']
     assert [(id, [int(node[0].text) for node in ET.fromstring(xml)]) for id, xml in rows] == [
         (3, []), (2, []), (1, [4, 3, 2])]
@@ -140,7 +140,7 @@ def test_virtual_xml_filters_preserve_outer_rows(model, connection, relation):
 
 def test_to_one_prefix_then_xml(model, connection):
     _, rows = execute(connection, model.table('app.invoice').query(
-        '$id,@customer_id.@invoices.aggr(to_xml($code) AS invoices)', order_by='$id'))
+        '$id,@customer_id.@invoices.aggregate(to_xml($code) AS invoices)', order_by='$id'))
     assert [len(ET.fromstring(xml)) for id, xml in rows] == [4, 4, 4, 4, 1]
     last = ET.fromstring(rows[-1][1])
     assert last[0].tag == 'r_0' and last[0][0].get('_T') == 'NN'

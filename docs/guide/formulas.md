@@ -270,7 +270,7 @@ With neither `mode` nor `aggr`, the column is a plain scalar subquery on
 PostgreSQL and SQLite. `mode` accepts only `None`, `json` and `xml`;
 any other value raises `ValueError` and points to `aggr`.
 
-`aggr=` takes exactly one call of the `.aggr()` grammar (`count`, `sum`, `avg`,
+`aggr=` takes exactly one call of the `.aggregate()` grammar (`count`, `sum`, `avg`,
 `min`, `max`, `join`, `to_json`, `to_xml`). The aggregate replaces the
 `columns` of the query; the query's `order_by` orders `join`, `to_json` and
 `to_xml`. Two aggregates, or `aggr` together with `mode`, raise `ValueError`.

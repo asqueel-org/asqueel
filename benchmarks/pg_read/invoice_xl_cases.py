@@ -115,7 +115,7 @@ def leaves(db, case, v):
     if case.startswith("portfolio"):
         return [
             i.query(
-                "$customer_id AS buyer,@rows.aggr(count() AS n,sum($tot_price) AS amount)",
+                "$customer_id AS buyer,@rows.aggregate(count() AS n,sum($tot_price) AS amount)",
                 where="$date>=:i_start AND $total>=:floor",
                 i_start=v["start"],
                 floor=v["floor"],

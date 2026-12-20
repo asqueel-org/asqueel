@@ -81,22 +81,22 @@ def expand_attachments(expansions, links):
         if node.get_attr('size'):
             required['size'] = node.get_attr('size')
         child.table_default(caption_field='description', rowcaption='$description')
-        master = child.add('maintable_id', dtype, required=required)
+        master = child.add('maintable_id', dtype, position='first', required=required)
         child.relation(master, f'{parent}.{pk}', relation_name='atc_attachments', onDuplicate=False,
                        onDelete_sql='cascade', onUpdate_sql='cascade', onDelete='cascade', deferred=True)
-        file_id = child.add('file_id', 'A', required=dict(size='22', notnull=True, sqlname='file_id'))
+        file_id = child.add('file_id', 'A', position='first', required=dict(size='22', notnull=True, sqlname='file_id'))
         child.relation(file_id, REGISTRY + '.id', relation_name=key.replace('.', '_') + '_links',
                        onDelete_sql='restrict', onUpdate_sql='restrict', deferred=False)
         # A predeclared relation may have inherited foreign_key=False.
         for column in (master, file_id):
             relation = next(n for n in column.value if n.node_tag == 'relation')
             relation.attr.update(foreign_key=True)
-        child.add('description')
-        child.add('info', 'X')
+        child.add('description', position='first')
+        child.add('info', 'X', position='first')
         if attrs.get('types'):
-            child.add('atc_type', values=attrs['types'])
+            child.add('atc_type', position='first', values=attrs['types'])
         if attrs.get('download'):
-            child.add('atc_download', 'B')
+            child.add('atc_download', 'B', position='first')
         child.table.index(columns='maintable_id,file_id', unique=True)
 
 

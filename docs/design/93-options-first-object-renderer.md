@@ -4,7 +4,30 @@
 poi gli altri elementi. È un consumo logico della sezione options, senza
 modificare la source originale e senza ordinamenti nel compilatore.
 
-## Implementazione
+## Aggiornamento del 20 dicembre 2026
+
+Ogni opzione sceglie la posizione dei propri campi durante l'espansione.
+Il modello e la struttura per Migration usano la stessa copia preparata.
+La posizione della chiamata a `options()` nella ricetta resta irrilevante.
+
+- `position='first'` conserva l'ordine di emissione in testa alla raccolta.
+  Lo usano i campi di sistema e le altre opzioni che richiedono la precedenza.
+- `position='last'` accoda il campo dopo le dichiarazioni esistenti.
+  Lo usano il vettore full-text e l'hash del testo per gli embedding.
+- `position='after:campo'` colloca il nuovo campo subito dopo quello indicato
+  nella stessa raccolta. L'embedding segue l'hash della sorgente e precede
+  il proprio hash di versione.
+
+Il primo contributo di un'opzione determina la posizione del nodo anche se
+la ricetta lo aveva già dichiarato. I contributi successivi ne arricchiscono
+gli attributi senza duplicarlo o spostarlo. La scelta è interna alle opzioni.
+
+Quando si aggiungono insieme il testo e le sue colonne derivate a una tabella
+esistente, PostgreSQL deve conoscere la sorgente prima di valutare la definizione
+della colonna generata. Il test `tests/test_option_placement.py` verifica
+questo caso anche quando la colonna ha un nome SQL diverso.
+
+## Implementazione originaria di ottobre
 
 Il percorso `objects_tree` chiede a `prepare_source` l'espansione delle options
 prima delle dichiarazioni ordinarie. La preparazione lavora già su una copia

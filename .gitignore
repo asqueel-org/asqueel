@@ -49,3 +49,6 @@ docs/_build/
 
 # macOS filesystem metadata
 .DS_Store
+
+# Local builds of the optional compiler
+/native/**/target/

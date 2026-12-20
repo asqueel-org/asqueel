@@ -87,19 +87,19 @@ def expand_embeddings(database, expansions):
         vector = field + '_emb'
         _identifier(vector + '_stale')
         owner.table.attr.setdefault('embedding_fields', {})[field] = profile
-        owner.add(field + '_hash', 'T', required={'sql_generatedExpression': f'md5("{name}"::text)'})
-        owner.add(vector, 'VEC', required={'size': str(profile['dimensions'])})
+        owner.add(field + '_hash', 'T', position='last', required={'sql_generatedExpression': f'md5("{name}"::text)'})
+        owner.add(vector, 'VEC', position=f'after:{field}_hash', required={'size': str(profile['dimensions'])})
         index = _vector_index(attrs.get('indexed', False), profile['dimensions'])
         if index:
             method, storage = index
             owner.table.index(columns=vector, method=method, opclasses={vector: 'vector_cosine_ops'},
                               with_options=storage or None)
-        owner.add(vector + '_hash', 'T')
+        owner.add(vector + '_hash', 'T', position=f'after:{vector}')
         # Only the source hash is physical. A model change needs no generated-column DDL.
         stamp = f"('{profile['signature']}' || ${field}_hash)"
         owner.formula(vector + '_stale',
                       f"(${field} IS NOT NULL AND ${field} <> '' AND "
-                      f"(${vector} IS NULL OR ${vector}_hash IS DISTINCT FROM {stamp}))", dtype='B')
+                      f"(${vector} IS NULL OR ${vector}_hash IS DISTINCT FROM {stamp}))", position='last', dtype='B')
 
 
 @dataclass(frozen=True)

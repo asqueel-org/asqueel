@@ -77,7 +77,7 @@ until replaced or explicitly cleared. Clear it separately when erasing data.
 
 ## Optional cosine indexes
 
-Asqueel requires `asqueel-migration>=0.6.0` for the index contract.
+Asqueel requires `asqueel-migration>=0.6.1` for the index contract.
 Choose one declaration per field. Each example below is an alternative.
 
 ```python

@@ -16,9 +16,8 @@ from .model_source import options
 
 
 class _TableExpansion:
-    def __init__(self, builder, key, table, *, options_first=False):
+    def __init__(self, builder, key, table):
         self.builder, self.key, self.table = builder, '.'.join(key), table
-        self.options_first = options_first
         self.emitted = {}
 
     def spec(self, name):
@@ -43,7 +42,7 @@ class _TableExpansion:
                 return found
         return None
 
-    def add(self, name, dtype='T', *, kind='column', required=None, reason='option', **attributes):
+    def add(self, name, dtype='T', *, position, kind='column', required=None, reason='option', **attributes):
         existing = self.node(name)
         structure = {'dtype': dtype, **(required or {})}
         previous = {}
@@ -64,26 +63,38 @@ class _TableExpansion:
         declared = self.builder._get_schema_info(kind).get('declared_names') or set()
         generated = {key: data.pop(key) for key in list(data)
                      if key not in declared and not in_attribute_family(self.builder, kind, key)}
-        # The tree renderer consumes options before ordinary declarations.
-        # Keep the complete source available for validation/cross-table reads,
-        # but insert each generated field at the next option position.
+        # Placement belongs to the option. A repeated contribution enriches
+        # the same node without moving it a second time.
         collection = 'columns' if kind == 'column' else 'virtual_columns'
-        emitted = self.emitted.setdefault(collection, set())
-        first = self.options_first and name not in emitted
-        position = len(emitted) if first else None
-        result = getattr(self.table, kind)(name, node_position=position, **data)
+        emitted = self.emitted.setdefault(collection, {})
+        index = None
+        if name not in emitted:
+            if position == 'first':
+                index = sum(place == 'first' for place in emitted.values())
+            elif position.startswith('after:'):
+                anchor = position[6:]
+                sibling = self.node(anchor)
+                if anchor == name or sibling is None or sibling.parent_node.label != collection:
+                    raise ValueError(f'{self.key}.{name}: invalid placement anchor {anchor!r}')
+                keys = sibling.parent_bag.keys()
+                index = keys.index(sibling.label) + 1
+                if existing is not None and keys.index(existing.label) < index:
+                    index -= 1
+            elif position != 'last':
+                raise ValueError(f'{self.key}.{name}: invalid placement {position!r}')
+        result = getattr(self.table, kind)(name, node_position=index, **data)
         result.attr.update(generated)
-        if first:
+        if name not in emitted:
             if existing is not None:
-                # Composition updates a predeclared node in place. Preserve its
-                # children and attributes while consuming it in this first pass.
+                # The builder updates predeclared nodes in place. Move the
+                # node, preserving its relations, validations and metadata.
                 siblings = result.parent_bag
-                siblings.move(siblings.keys().index(result.label), position)
-            emitted.add(name)
+                siblings.move(siblings.keys().index(result.label), len(siblings) - 1 if index is None else index)
+            emitted[name] = position
         return result
 
-    def formula(self, name, formula=None, **attributes):
-        return self.add(name, attributes.pop('dtype', 'A'), kind='formulaColumn',
+    def formula(self, name, formula=None, *, position, **attributes):
+        return self.add(name, attributes.pop('dtype', 'A'), kind='formulaColumn', position=position,
                         sql_formula=formula, **attributes)
 
     def table_default(self, **attributes):
@@ -136,7 +147,7 @@ class _TableExpansion:
             required = {'size': '22'} if setting == 'id' else {}
             if setting == 'syscode':
                 required.update(size=':20', indexed=True, unique=True)
-            self.add(name, dtype, required=required, reason='sysFields',
+            self.add(name, dtype, position='first', required=required, reason='sysFields',
                      **{'group': group, 'name_long': '!![en]' + label, **attrs, **custom})
         if spec['id'] is not False:
             self.table_default(pkey='id')
@@ -147,7 +158,7 @@ class _TableExpansion:
                 self.table_default(**{key: value})
         pkey = self.table.get_attr('pkey')
         if pkey:
-            self.formula('__record_pointer', f" '{self.key}.' || ${pkey} ", group=group,
+            self.formula('__record_pointer', f" '{self.key}.' || ${pkey} ", position='first', group=group,
                          name_long='!![en]Record pointer')
         self.base_virtuals()
 
@@ -158,25 +169,25 @@ class _TableExpansion:
             ('__invalid_reasons', True, 'Invalid reasons'),
             ('__is_invalid_row', "$__invalid_reasons!=''", 'Invalid row'),
         ):
-            self.formula(name, expression, group=self.group, name_long='!![en]' + label)
+            self.formula(name, expression, position='first', group=self.group, name_long='!![en]' + label)
 
     def local(self):
         spec = self.spec('fullUpd')
         if spec is not None:
-            self.add(spec['field'], 'DHZ', indexed=True, group=self.group,
+            self.add(spec['field'], 'DHZ', position='first', indexed=True, group=self.group,
                      name_long='!![en]Full Update TS')
         spec = self.spec('df')
         if spec is not None:
-            self.add('df_fields', 'X', group='_')
-            self.add('df_fbcolumns', 'L', group='_')
-            self.add('df_custom_templates', 'X', group='_')
-            self.add('df_colswidth', group='_')
+            self.add('df_fields', 'X', position='first', group='_')
+            self.add('df_fbcolumns', 'L', position='first', group='_')
+            self.add('df_custom_templates', 'X', position='first', group='_')
+            self.add('df_colswidth', position='first', group='_')
         spec = self.spec('counter')
         if spec is not None:
             counter_attrs = {}
             if self.spec('hierarchical') is None:
                 counter_attrs['onInserting'] = 'setRowCounter'
-            self.add(spec['field'], 'L', group=self.group, name_long='!![en]Counter',
+            self.add(spec['field'], 'L', position='first', group=self.group, name_long='!![en]Counter',
                      **counter_attrs)
             if self.spec('hierarchical') is None:
                 self.table_default(order_by='$' + spec['field'])
@@ -192,21 +203,21 @@ class _TableExpansion:
         if id_column is None or self.table.get_attr('pkey') != 'id' or id_column.get_attr('size') != '22':
             raise ValueError(f'{self.key}: hierarchical requires id size 22 as primary key, as in legacy')
         parent = spec['parent']
-        col = self.add(parent, 'A', required={'size': '22'}, group='*', name_long='!![en]Parent id',
+        col = self.add(parent, 'A', position='first', required={'size': '22'}, group='*', name_long='!![en]Parent id',
                        onInserting='hierarchical_before', onUpdating='hierarchical_before',
                        onUpdated='hierarchical_after')
         self.relation(col, self.key + '.id', relation_name='_children', deferred=True, onDelete='cascade',
                       one_name='!![en]Parent', many_name='!![en]Children', one_group=self.group, many_group=self.group)
-        self.formula('child_count', dtype='L', group='*',
+        self.formula('child_count', position='first', dtype='L', group='*',
                      select=dict(table=self.key, where=f'${parent}=#THIS.id', columns='COUNT(*)'))
-        self.formula('hlevel', "length($hierarchical_pkey)-length(replace($hierarchical_pkey,'/',''))+1", group='*')
+        self.formula('hlevel', "length($hierarchical_pkey)-length(replace($hierarchical_pkey,'/',''))+1", position='first', group='*')
         if spec['root_id']:
-            col = self.add('root_id', 'A', required={'size': '22'}, group='*',
+            col = self.add('root_id', 'A', position='first', required={'size': '22'}, group='*',
                            sql_value='substr(:hierarchical_pkey,1,22)')
             self.relation(col, self.key + '.id', relation_name='_grandchildren', deferred=True,
                           onDelete='ignore', one_name='!![en]Root', many_name='!![en]Grandchildren')
         if spec['virtual_roots']:
-            self.add('_virtual_node', 'B', name_long='!![en]H.Virtual node')
+            self.add('_virtual_node', 'B', position='first', name_long='!![en]H.Virtual node')
         columns = spec.get('columns') or ()
         columns = split_names(columns) if isinstance(columns, str) else columns
         fields = []
@@ -222,14 +233,14 @@ class _TableExpansion:
             # the descriptive base columns: their default caption is the name.
             label = name
             unique = item.get('unique', False) if isinstance(item, Mapping) else False
-            self.add('hierarchical_' + name, required={'unique': unique},
+            self.add('hierarchical_' + name, position='first', required={'unique': unique},
                      name_long='!![en]Hierarchical ' + label, hierarchical_field_of=name)
-            self.add('_parent_h_' + name, group=self.group,
+            self.add('_parent_h_' + name, position='first', group=self.group,
                      name_long='!![en]Parent Hierarchical ' + label)
             fields.append(name)
-        self.add('hierarchical_pkey', required={'unique': True}, group=self.group,
+        self.add('hierarchical_pkey', position='first', required={'unique': True}, group=self.group,
                  name_long='!![en]Hierarchical pkey')
-        self.add('_parent_h_pkey', group=self.group)
+        self.add('_parent_h_pkey', position='first', group=self.group)
         fields.append('pkey')
         if spec.get('caption_field'):
             self.table_default(caption_field=spec['caption_field'])
@@ -237,9 +248,9 @@ class _TableExpansion:
             if counter.get('scope'):
                 raise ValueError(f'{self.key}: hierarchical counter cannot have a relative scope')
             for name in ('_h_count', '_parent_h_count'):
-                self.add(name, group=self.group)
+                self.add(name, position='first', group=self.group)
             formula = '$_h_count' if fields == ['pkey'] else f' COALESCE($_h_count,${fields[0]}) '
-            self.formula('_h_sortcol', formula, group=self.group)
+            self.formula('_h_sortcol', formula, position='first', group=self.group)
             self.table_default(order_by='$_h_sortcol')
         else:
             self.table_default(order_by='$hierarchical_' + fields[0])
@@ -262,11 +273,11 @@ def _linked_hierarchy(owner, spec, expansions):
     dtype = {'serial': 'L', 'serial4': 'I'}.get(dtype, dtype)
     required = {'size': column.get_attr('size')} if column.get_attr('size') else {}
     name = master.table.get_attr('name')
-    col = owner.add(f'{name}_{pkey}', dtype, required=required, group='_',
+    col = owner.add(f'{name}_{pkey}', dtype, position='first', required=required, group='_',
                     name_long=master.table.get_attr('name_long'))
     owner.relation(col, master.key + '.' + pkey, relation_name=owner.table.get_attr('name') + 's',
                    onDuplicate=False, deferred=True, onDelete='cascade')
-    root = master.add('root_' + owner.table.get_attr('name') + '_id', 'A', required={'size': '22'},
+    root = master.add('root_' + owner.table.get_attr('name') + '_id', 'A', position='first', required={'size': '22'},
                       name_long=f"{owner.table.get_attr('name_long')} root",
                       onInserting='insertLinkedHierarchicalRoot', onUpdating='updateLinkedHierarchicalRoot')
     master.relation(root, owner.key + '.id', one_one='*', onDuplicate=False, onDelete_sql='setnull',
@@ -285,8 +296,8 @@ def _relative_index(owner, spec, expansions):
         parts.insert(0, owner.key.split('.')[0])
     master = _target(expansions, '.'.join(parts[:2]), owner)
     xtd = _target(expansions, master.key + '_xtd', owner)
-    owner.add(spec['field'], 'L', name_long='!![en]Rel.Idx', group=owner.group, onInserting='setRelidx')
-    xtd.add(owner.key.replace('.', '_') + '_relidx', 'L',
+    owner.add(spec['field'], 'L', position='first', name_long='!![en]Rel.Idx', group=owner.group, onInserting='setRelidx')
+    xtd.add(owner.key.replace('.', '_') + '_relidx', 'L', position='first',
             name_long=f"{owner.table.get_attr('name_long')} relidx count")
 
 
@@ -304,7 +315,7 @@ def _cached_fetch_catalog(database):
         table.column(name, dtype=dtype, indexed=name == 'owner' or None)
 
 
-def expand_options(builder, *, options_first=False):
+def expand_options(builder):
     initial = SqlModelCatalog(builder)
     database = initial.database
     if database is not None:
@@ -320,7 +331,7 @@ def expand_options(builder, *, options_first=False):
     for path, node in catalog.nodes:
         if node.node_tag in ('sysrecords', 'release') and node.get_attr('enabled', True):
             raise UnsupportedFeatureError(f'{path}: {node.node_tag} is deferred; no expansion in this release')
-    expansions = {'.'.join(key): _TableExpansion(builder, key, entry['node'], options_first=options_first)
+    expansions = {'.'.join(key): _TableExpansion(builder, key, entry['node'])
                   for key, entry in catalog.tables.items()}
     with builder.contribution('@options'):
         # All local structures exist before cross-table contributions and relations.

@@ -1,7 +1,7 @@
 # Release Asqueel
 
 Distribution: `asqueel`. Python package: `asqueel`.
-Repository: `asqueel-org/asqueel`. Release version: `0.10.13`.
+Repository: `asqueel-org/asqueel`. Release version: `0.11.0`.
 See [CHANGELOG.md](CHANGELOG.md) for compatibility notes. Preparing and verifying
 the artifacts does not publish them.
 
@@ -40,7 +40,7 @@ or a `PYTHONPATH` pointing to either repository:
 
 ```sh
 python -m venv /tmp/asqueel-release-check
-/tmp/asqueel-release-check/bin/python -m pip install --index-url https://pypi.org/simple 'dist/asqueel-0.10.13-py3-none-any.whl[dev]' pytest-cov
+/tmp/asqueel-release-check/bin/python -m pip install --index-url https://pypi.org/simple 'dist/asqueel-0.11.0-py3-none-any.whl[dev]' pytest-cov
 /tmp/asqueel-release-check/bin/python -m pip check
 env -u PYTHONPATH /tmp/asqueel-release-check/bin/python scripts/check_installed.py --workers 2
 ```
@@ -73,7 +73,7 @@ contents have been reviewed. Uploaded PyPI files cannot be replaced in place.
 
 The wheel requires `genro-bag>=0.28.0`,
 `genro-builders>=0.29.0`, `genro-toolbox[crypto]>=0.22.1` and `genro-tytx>=0.16.4`.
-The `migration` and `dev` extras require `asqueel-migration>=0.6.0`.
+The `migration` and `dev` extras require `asqueel-migration>=0.6.1`.
 Internal tools have minimum versions only: do not add upper bounds to hide
 regressions. Fix incompatibilities with the latest published versions instead.
 CI is deliberately minimal while asqueel evolves: one job on Python 3.12
@@ -118,3 +118,14 @@ failed job instead of starting a duplicate run on the same commit.
 
 Read the Docs project/account
 configuration is independent of the checked-in Sphinx configuration.
+
+## Optional native wheels
+
+The reusable native workflow builds Linux x86-64 and macOS ARM64 wheels
+on PRs, on main and on release tags. It compiles the vendored sources
+under `native/` with locked dependencies, repairs the Linux wheel, and
+executes the installed compiler and syntax inspector outside the checkout.
+The publishing job requires both platform jobs and the portable build.
+The source distribution includes the native code. Users without a matching
+platform wheel can still install the pure Python package. See
+[native build instructions](native/README.md).

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 
-from asqueel_migration import StructureValidator, apply_migration, database_for, plan_migration
+from asqueel_migration import StructureValidator, UnsupportedMigration, database_for
 from asqueel_migration.exceptions import SqlMigrationError
 from asqueel_migration.structures import (
     COL_JSON_KEYS,
@@ -333,6 +333,10 @@ class SqlMigrationRenderer(RendererBase):
                 raise ValueError('attachments requires foreign keys')
             from .attachment_ddl import declare_triggers
             declare_triggers(root, tables)
+        # For live operations Migration validates the final destination itself.
+        # Keep standalone exports validated, including writes to a target.
+        if target is None and opts.get('_defer_validation'):
+            return structure
         structure = StructureValidator().validate(structure)
         if target is None:
             return structure
@@ -388,10 +392,11 @@ __all__ = ["SqlMigrationRenderer"]
 # Plan and apply a migration against the live database
 # ---------------------------------------------------------------------------
 
-def migration_plan(db, *, allow_removals=False, foreignKeys=True, force=False, backup=False) -> dict:
+def migration_plan(db, *, analyze=True, allow_removals=False, foreignKeys=True, force=False, backup=False) -> dict:
     """Compare ``db.model`` with the live database and return the plan; change nothing.
 
-    The plan is the dict of :func:`asqueel_migration.plan_migration`:
+    Use ``analyze=False`` for a structural preview without conversion counts.
+    The plan is the dict of :func:`asqueel_migration.migration_plan`:
     ``sql``, ``warnings``, ``skipped`` (the changes the backend cannot apply,
     also in ``warnings``) and ``empty``. ``foreignKeys=False`` projects no
     foreign key, the relation indexes stay. A type change that loses values is
@@ -401,17 +406,18 @@ def migration_plan(db, *, allow_removals=False, foreignKeys=True, force=False, b
     """
     database, desired = _migration_target(db, foreignKeys)
     try:
-        return plan_migration(database, desired, allow_removals=allow_removals, force=force, backup=backup)
+        return database.migrationPlan(desired, analyze=analyze, allow_removals=allow_removals,
+                                      force=force, backup=backup)
     except SqlMigrationError as error:
         raise MigrationError(str(error)) from error
     finally:
         database.closeConnection()
 
 
-def migrate(db, *, allow_removals=False, foreignKeys=True, force=False, backup=False) -> dict:
-    """Apply the plan and return the result; the options are those of :func:`migration_plan`.
+def migrate(db, *, expected_plan=None, allow_removals=False, foreignKeys=True, force=False, backup=False) -> dict:
+    """Apply directly or check a reviewed plan or identifier via ``expected_plan``.
 
-    The result is the dict of :func:`asqueel_migration.apply_migration`.
+    The result is the dict of :func:`asqueel_migration.migrate`.
     Refuses before any DDL when the plan has skipped changes. With ``backup``,
     every backup column that keeps lost values adds a warning to the result.
     After applying, raises :class:`MigrationError` if differences remain.
@@ -419,10 +425,9 @@ def migrate(db, *, allow_removals=False, foreignKeys=True, force=False, backup=F
     database, desired = _migration_target(db, foreignKeys)
     options = dict(allow_removals=allow_removals, force=force, backup=backup)
     try:
-        plan = plan_migration(database, desired, **options)
-        if plan['skipped']:
-            raise MigrationError('The backend cannot apply these changes: ' + '; '.join(plan['skipped']))
-        result = apply_migration(database, desired, expected_plan=plan['plan_id'], **options)
+        result = database.migrate(desired, expected_plan=expected_plan, **options)
+    except UnsupportedMigration as error:
+        raise MigrationError(f'The backend cannot apply these changes: {error}') from error
     except SqlMigrationError as error:
         raise MigrationError(str(error)) from error
     finally:
@@ -472,7 +477,7 @@ def _migration_target(db, foreignKeys):
         raise MigrationError(f'Unsupported migration backend: {implementation}')
     if not params.get('dbname'):
         raise MigrationError('Declare connection.name (or an explicit dbname in the legacy connection settings)')
-    desired = db.config.builder.render(mode='migration', foreignKeys=foreignKeys)
+    desired = db.config.builder.render(mode='migration', foreignKeys=foreignKeys, _defer_validation=True)
     # The physical destination is owned by connection settings, not the recipe root label.
     desired['root']['entity_name'] = params['dbname']
     schemas = sorted(desired['root']['schemas'])

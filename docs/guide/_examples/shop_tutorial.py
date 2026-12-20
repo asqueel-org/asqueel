@@ -27,7 +27,7 @@ class Shop(SqlDatabaseConfig):
         customer = tables.table("customer", pkey="id")
         customer.column("id", dtype="L")
         customer.column("name", dtype="T", notnull=True)
-        # Filtered subsets of the inverse relation "invoices", for aggr().
+        # Filtered subsets of the inverse relation "invoices", for aggregate().
         customer.virtualRelation("large_invoices", relation="@invoices", condition="$total > 30")
         customer.virtualRelation(
             "noted_large_invoices", relation="@large_invoices", condition="$note IS NOT NULL",
@@ -128,7 +128,7 @@ def read_invoices(db):
 def read_customers(db):
     customer = db.table("sales.customer")
     rows = customer.query(
-        columns="$id, $name, @invoices.aggr(count() AS invoices, sum($total) AS amount)",
+        columns="$id, $name, @invoices.aggregate(count() AS invoices, sum($total) AS amount)",
         order_by="$id",
     ).fetch()
     db.rollback()

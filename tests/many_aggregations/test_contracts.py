@@ -57,7 +57,7 @@ VALUE_CASES = [
 
 @pytest.mark.parametrize('expression, names, expected', VALUE_CASES)
 def test_approved_values_and_aliases(model, connection, expression, names, expected):
-    actual_names, rows = execute(connection, query(model, f'@invoices.aggr({expression})'))
+    actual_names, rows = execute(connection, query(model, f'@invoices.aggregate({expression})'))
     assert actual_names == names
     assert [list(row) for row in rows] == [expected]
 
@@ -68,28 +68,28 @@ def test_approved_values_and_aliases(model, connection, expression, names, expec
     ("join($code, ',', '-empty-')", ''),
 ])
 def test_no_correlated_rows(model, connection, aggregate, expected):
-    names, rows = execute(connection, query(model, f'@invoices.aggr({aggregate} AS result)', customer=2))
+    names, rows = execute(connection, query(model, f'@invoices.aggregate({aggregate} AS result)', customer=2))
     assert names == ['result']
     assert rows == [(expected,)]
 
 
 def test_null_code_in_existing_row_is_not_an_empty_set(model, connection):
     names, rows = execute(connection, query(
-        model, "@invoices.aggr(count() AS n, join($code, ',', '-empty-') AS codes)", customer=3))
+        model, "@invoices.aggregate(count() AS n, join($code, ',', '-empty-') AS codes)", customer=3))
     assert names == ['n', 'codes']
     assert rows == [(1, '-empty-')]
 
 
 def test_many_rows_never_multiply_outer_rows(model, connection):
     names, rows = execute(connection, model.table('app.customer').query(
-        '$id,@invoices.aggr(count() AS n, sum($total) AS total)', order_by='$id DESC'))
+        '$id,@invoices.aggregate(count() AS n, sum($total) AS total)', order_by='$id DESC'))
     assert names == ['id', 'n', 'total']
     assert rows == [(3, 1, 7), (2, 0, None), (1, 4, 100)]
 
 
 def test_order_override_applies_to_join(model, connection):
     names, rows = execute(connection, query(model,
-        "@invoices.order_by('$id DESC').aggr(join($code, ',', '-') AS codes)"))
+        "@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)"))
     assert names == ['codes']
     assert rows == [('-,zz,-,xx',)]
 
@@ -97,8 +97,8 @@ def test_order_override_applies_to_join(model, connection):
 def test_two_calls_keep_local_order_and_bindings(model, connection):
     q = model.table('app.customer').query(
         "$id + :offset AS outer_value,"
-        "@invoices.aggr(sum($adjusted) AS amount, join($code, ',') AS ascending),"
-        "@invoices.order_by('$id DESC').aggr(join($code, ',') AS descending)",
+        "@invoices.aggregate(sum($adjusted) AS amount, join($code, ',') AS ascending),"
+        "@invoices.order_by('$id DESC').aggregate(join($code, ',') AS descending)",
         where='$id=:customer', sqlparams={'offset': 99, 'customer': 1})
     names, rows = execute(connection, q)
     assert names == ['outer_value', 'amount', 'ascending', 'descending']
@@ -115,7 +115,7 @@ def json_value(value):
 @pytest.mark.parametrize('order, expected_ids', [('', [1, 2, 3, 4]), (".order_by('$id DESC')", [4, 3, 2, 1])])
 def test_json_selected_columns_alias_formula_relation_and_order(model, connection, order, expected_ids):
     names, rows = execute(connection, query(model,
-        f'@invoices{order}.aggr(to_json($id AS number, $double_total, @vat_id.rate AS rate) AS invoices)'))
+        f'@invoices{order}.aggregate(to_json($id AS number, $double_total, @vat_id.rate AS rate) AS invoices)'))
     assert names == ['invoices']
     assert json_value(rows[0][0]) == [
         {'number': id, 'double_total': id * 20, 'rate': 10 if id < 3 else 20}
@@ -127,13 +127,13 @@ def test_json_star_is_query_star_including_static_columns(model, connection):
         where='$customer_id=:customer', customer=1))
     expected = [dict(zip(names, row)) for row in rows]
     assert 'double_total' in names and 'adjusted' not in names
-    actual_names, actual = execute(connection, query(model, '@invoices.aggr(to_json())'))
+    actual_names, actual = execute(connection, query(model, '@invoices.aggregate(to_json())'))
     assert actual_names == ['_at_invoices_json']
     assert json_value(actual[0][0]) == expected
 
 
 def test_json_without_rows_is_empty_array(model, connection):
-    names, rows = execute(connection, query(model, '@invoices.aggr(to_json())', customer=2))
+    names, rows = execute(connection, query(model, '@invoices.aggregate(to_json())', customer=2))
     assert names == ['_at_invoices_json']
     assert json_value(rows[0][0]) == []
 
@@ -142,7 +142,7 @@ def test_json_without_rows_is_empty_array(model, connection):
                                          (".order_by('$id DESC')", ['', 'zz', None, 'xx'])])
 def test_xml_labels_follow_order_without_selecting_primary_key(model, connection, xml_backend, order, codes):
     names, rows = execute(connection, query(model,
-        f'@invoices{order}.aggr(to_xml($code) AS invoices)'))
+        f'@invoices{order}.aggregate(to_xml($code) AS invoices)'))
     assert names == ['invoices']
     root = ET.fromstring(rows[0][0])
     assert root.tag == 'GenRoBag'
@@ -156,12 +156,12 @@ def test_xml_labels_follow_order_without_selecting_primary_key(model, connection
 
 def test_xml_star_and_empty_bag(model, connection, xml_backend):
     star_names, _ = execute(connection, model.table('app.invoice').query())
-    names, rows = execute(connection, query(model, '@invoices.aggr(to_xml())'))
+    names, rows = execute(connection, query(model, '@invoices.aggregate(to_xml())'))
     assert names == ['_at_invoices_xml']
     root = ET.fromstring(rows[0][0])
     assert root.tag == 'GenRoBag' and len(root) == 4
     assert [field.tag for field in root[0]] == star_names
-    _, empty = execute(connection, query(model, '@invoices.aggr(to_xml())', customer=2))
+    _, empty = execute(connection, query(model, '@invoices.aggregate(to_xml())', customer=2))
     root = ET.fromstring(empty[0][0])
     assert root.tag == 'GenRoBag' and len(root) == 0
 
@@ -170,7 +170,7 @@ def test_sqlite_xml_rejection_identifies_the_missing_capability(model, backend):
     if backend != 'sqlite':
         pytest.skip('SQLite-only capability boundary')
     with pytest.raises(UnsupportedFeatureError) as caught:
-        query(model, '@invoices.aggr(to_xml())').compiled
+        query(model, '@invoices.aggregate(to_xml())').compiled
     assert 'to_xml' in str(caught.value) or 'XML' in str(caught.value)
 
 
@@ -191,7 +191,7 @@ def test_bare_many_paths_remain_rejected(model, expression):
 
 def test_shared_order_for_join_and_json_with_unselected_sort_field(model, connection):
     names, rows = execute(connection, query(model,
-        "@invoices.order_by('$qty DESC, $id').aggr("
+        "@invoices.order_by('$qty DESC, $id').aggregate("
         "join($code, ',', '-') AS codes, to_json($code) AS invoices)"))
     assert names == ['codes', 'invoices']
     assert rows[0][0] == '-,xx,zz,-'
@@ -200,7 +200,7 @@ def test_shared_order_for_join_and_json_with_unselected_sort_field(model, connec
 
 def test_to_one_prefix_changes_aggregation_context(model, connection):
     names, rows = execute(connection, model.table('app.invoice').query(
-        '$id,@customer_id.@invoices.aggr(count() AS n, sum($total) AS amount)', order_by='$id'))
+        '$id,@customer_id.@invoices.aggregate(count() AS n, sum($total) AS amount)', order_by='$id'))
     assert names == ['id', 'n', 'amount']
     assert rows == [(1, 4, 100), (2, 4, 100), (3, 4, 100), (4, 4, 100), (5, 1, 7)]
 
@@ -208,14 +208,14 @@ def test_to_one_prefix_changes_aggregation_context(model, connection):
 @pytest.mark.parametrize('relation', ['large_invoices', 'above_customer'])
 def test_filtered_virtual_many_relations_use_same_aggregation_contract(model, connection, relation):
     names, rows = execute(connection, model.table('app.customer').query(
-        f'$id,@{relation}.aggr(count() AS n, sum($total) AS amount)', order_by='$id'))
+        f'$id,@{relation}.aggregate(count() AS n, sum($total) AS amount)', order_by='$id'))
     assert names == ['id', 'n', 'amount']
     assert rows == [(1, 3, 90), (2, 0, None), (3, 0, None)]
 
 
 def test_xml_selected_formulas_and_related_fields_preserve_types(model, connection, xml_backend):
     names, rows = execute(connection, query(model,
-        '@invoices.aggr(to_xml($qty, $double_total, @vat_id.rate AS rate) AS invoices)'))
+        '@invoices.aggregate(to_xml($qty, $double_total, @vat_id.rate AS rate) AS invoices)'))
     assert names == ['invoices']
     root = ET.fromstring(rows[0][0])
     assert root.tag == 'GenRoBag' and len(root) == 4
@@ -233,8 +233,8 @@ def test_numeric_scopes_reuse_and_model_are_isolated(model, connection):
     bindings = {'offset': 99, 'customer': 1}
     q = model.table('app.customer').query(
         '$id+:offset AS outer_value,'
-        '@invoices.aggr(sum($adjusted) AS adjusted),'
-        '@invoices.aggr(sum($total+:offset) AS external, avg($adjusted_again) AS mean)',
+        '@invoices.aggregate(sum($adjusted) AS adjusted),'
+        '@invoices.aggregate(sum($total+:offset) AS external, avg($adjusted_again) AS mean)',
         where='$id=:customer', sqlparams=bindings)
     compiled = q.compiled
     names, rows = execute(connection, q)
@@ -252,12 +252,12 @@ def test_numeric_scopes_reuse_and_model_are_isolated(model, connection):
 
 
 @pytest.mark.parametrize('columns, options', [
-    ('$id', {'where': '@invoices.aggr(count())>0'}),
-    ('$id', {'order_by': '@invoices.aggr(sum($total)) DESC'}),
-    ('$id', {'where': '@invoices.aggr(count(),sum($total))>0'}),
-    ('$id', {'order_by': '@invoices.aggr(sum($total,$qty)) DESC'}),
-    ('COALESCE(@invoices.aggr(sum($total)),0)', {}),
-    ('@invoices.aggr(sum($total,$qty) AS one_name)', {}),
+    ('$id', {'where': '@invoices.aggregate(count())>0'}),
+    ('$id', {'order_by': '@invoices.aggregate(sum($total)) DESC'}),
+    ('$id', {'where': '@invoices.aggregate(count(),sum($total))>0'}),
+    ('$id', {'order_by': '@invoices.aggregate(sum($total,$qty)) DESC'}),
+    ('COALESCE(@invoices.aggregate(sum($total)),0)', {}),
+    ('@invoices.aggregate(sum($total,$qty) AS one_name)', {}),
 ])
 def test_no_implicit_scalar_or_tuple_extensions(model, columns, options):
     with pytest.raises((UnsupportedFeatureError, ValueError)):
@@ -266,7 +266,7 @@ def test_no_implicit_scalar_or_tuple_extensions(model, columns, options):
 
 def test_scalar_aggregate_in_filter_and_order(model, connection):
     table = model.table('app.customer')
-    q = table.query('$id,@invoices.aggr(count() AS n)',
+    q = table.query('$id,@invoices.aggregate(count() AS n)',
                     where='@invoices.count() >= :minimum', minimum=1,
                     order_by='@invoices.count() DESC,$id')
     assert execute(connection, q)[1] == [(1, 4), (3, 1)]
@@ -277,4 +277,4 @@ def test_scalar_aggregate_in_filter_and_order(model, connection):
 
 def test_repeated_generated_names_require_explicit_aliases(model):
     with pytest.raises(ValueError, match="explicit AS"):
-        query(model, "@invoices.aggr(join($code, ','), join($code, ';'))").compiled
+        query(model, "@invoices.aggregate(join($code, ','), join($code, ';'))").compiled

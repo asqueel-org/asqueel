@@ -40,7 +40,7 @@ def test_nonlocal_many_read_is_rejected_before_execution(parent, name):
         parent.query(f'@{name}.@max($id).id AS chosen'),
         parent.query('$id', where=f'@{name}.exists()'),
         parent.query(f'@{name}.sum($id) AS total'),
-        parent.query(f'@{name}.aggr(count() AS n, sum($id) AS total)'),
+        parent.query(f'@{name}.aggregate(count() AS n, sum($id) AS total)'),
         parent.query('$id', order_by=f'@{name}.count() DESC', limit=2),
     ):
         with pytest.raises(UnsupportedFeatureError, match='store'):

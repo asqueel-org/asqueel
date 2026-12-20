@@ -24,8 +24,10 @@ from ._projection_names import REQUIRES_ALIAS, choice_name, measure_name, path_n
 from ._row_choice import Selection, ordering, selection
 from ._sql_bindings import SqlBindings
 from ._sql_parameters import parameter_matches
-from ._sql_predicates import is_predicate
+from ._sql_predicates import expression_dtype
 from ._subquery_registry import SubqueryRegistry, reusable_exists, reuse_projected_order
+from ._dependencies import FieldUse, collect
+from ._expressions import DatePart, local_expression
 from ._pivot import expand_measures
 from ._many_aggregates import SCALAR_AGGREGATES, aggregate_columns, scalar_aggregate
 from .sql_compiled_query import SqlCompiledQuery
@@ -120,6 +122,7 @@ def _parse_row_policies(attributes: Mapping[str, Any]) -> RowPolicies:
         if attributes.get(key)})
 
 
+_AGGREGATE_CALLS = {'aggregate'}
 _ROW_CHOICES = {'@min', '@max', '@'}
 _MANY_CALL = re.compile(r'(@\w+(?:\.@?\w+)*)\.(@min|@max|@|\w+)\s*\(|(?P<direct>@)\s*\(')
 _CALL_BOUNDARIES = re.compile(r"'[^']*'|\"[^\"]*\"|[()]")
@@ -264,6 +267,8 @@ class _TreeContext:
         self.basealias = alias_prefix + '0'
         self.active_formulas = parent.active_formulas if parent else set()
         self.formula_definitions = parent.formula_definitions if parent else {}
+        self.expression_templates = parent.expression_templates if parent else {}
+        self.current_reference = None
         self.formula_bindings = {}
         self.period_parameters = {}
         self._many_columns = {}
@@ -383,6 +388,14 @@ class _TreeContext:
                 chunks.append(f""" '"' ||  ${name} || '::{dtype}"' """)
         return "'[' || " + " ||', '||".join(chunks) + " || ']' "
 
+    def _local_expression(self, table, name, part=None):
+        # Cache only unbound templates within this compilation, never SQL aliases
+        # or parameter values. Each pivot repeats its dimension for every measure.
+        key = (table.fullname, name, part)
+        if key not in self.expression_templates:
+            self.expression_templates[key] = local_expression(table, name, part)
+        return self.expression_templates[key]
+
     def formula(self, table, column, curr, alias):
         (formula, select, exists, subqueries), attrs = self.formula_definition(table, column)
         key = (table.fullname, alias, column.name)
@@ -391,6 +404,11 @@ class _TreeContext:
             self.formula_bindings[key] = self.bindings.child(values, 'f') if values else self.bindings
         bindings = self.formula_bindings[key]
         if column.tag == 'formulaColumn' and formula is not None:
+            expression = self._local_expression(table, column.name)
+            if self.current_reference is not None and expression is None:
+                self.current_reference.opaque = True
+            if isinstance(expression, DatePart):
+                formula = expression.sql(self.adapter)
             formula = _ENV.sub(lambda m: self.expand_env(m, table, column), formula)
         if select is not None or exists is not None:
             formula = '#default'
@@ -401,6 +419,8 @@ class _TreeContext:
         formula = expand_templates(formula, self.adapter)
         formula = self.expand_many_operations(formula, curr=curr)
         formula = bindings.substitute(self.text_search.expand(formula))
+        if self.current_reference is not None:
+            self.current_reference.parameters_in(formula, self.adapter.dialect)
         for name, (definition, is_exists) in subqueries.items():
             aggregate = attrs.get('mode') if column.tag == 'subQueryColumn' else None
             query = self.subquery(definition, curr, alias, bindings,
@@ -507,6 +527,10 @@ class _TreeContext:
         if projected_source:
             child.projection_paths = {}
         plan = child.select_plan(columns, where=where, **options)
+        if self.current_reference is not None:
+            outer = tuple(dict.fromkeys(_THIS.findall(correlation)))
+            kind = 'exists' if exists else 'source' if plan_only or projected_source else 'scalar'
+            self.current_reference.children.append(replace(plan.dependencies, outer_paths=outer, kind=kind))
         if projected_source:
             return plan, child
         if plan_only:
@@ -811,14 +835,14 @@ class _TreeContext:
                         if len(value) < 2 or value[0] not in ("'", '"') or value[-1] != value[0]:
                             raise ValueError('order_by requires one quoted query ordering')
                         order_by = value[1:-1].replace(value[0] * 2, value[0])
-                        following = re.match(r'\s*\.aggr\s*\(', expression[end:])
-                        if following is None:
-                            raise UnsupportedFeatureError('order_by must be followed by aggr')
+                        following = re.match(r'\s*\.(\w+)\s*\(', expression[end:])
+                        if following is None or following[1] not in _AGGREGATE_CALLS:
+                            raise UnsupportedFeatureError('order_by must be followed by aggregate()')
                         arguments, end = self._many_arguments(expression, end + following.end(), match[1])
-                        operation = 'aggr'
-                    if (projection and operation == 'aggr'
-                            and (expression[:match.start()].strip() or expression[end:].strip())):
-                        raise UnsupportedFeatureError('aggr must be a standalone projection')
+                        operation = following[1]
+                    if operation in _AGGREGATE_CALLS:
+                        if projection and (expression[:match.start()].strip() or expression[end:].strip()):
+                            raise UnsupportedFeatureError(f'{operation} must be a standalone projection')
                     context = dict(curr=origin, path=match[1], projection=projection)
                     if order_by is not None:
                         context['order_by'] = order_by
@@ -962,6 +986,8 @@ class _TreeContext:
         return value
 
     def _remember_field(self, table, alias, name):
+        if self.current_reference is not None:
+            self.current_reference.fields[FieldUse(table.fullname, alias, name)] = None
         if alias in self.row_fields:
             self.row_fields[alias][2][self.adapter.adaptSqlName(table.columns[name].sqlname)] = None
 
@@ -993,10 +1019,10 @@ class _TreeContext:
         default = path_name(path) + '_exists' if projection else None
         return self._defer_many(relation, curr, path, expression='1', predicate=predicate, default=default)
 
-    def many_aggr(self, relation, arguments, *, curr, path, projection=False, order_by=None):
+    def many_aggregate(self, relation, arguments, *, curr, path, projection=False, order_by=None):
         """Only a projection can expand into several named results."""
         if not projection:
-            raise UnsupportedFeatureError('aggr is supported only in projections')
+            raise UnsupportedFeatureError('aggregate is supported only in projections')
         columns = []
         for expression, name, aggregate, default, bucket in expand_measures(arguments, path):
             token = self._defer_many(relation, curr, path, expression=expression, bucket=bucket,
@@ -1125,16 +1151,22 @@ class _TreeContext:
     def _compile_many_column(self, alias, bindings, *, relation, curr, path, expression,
                              aggregate=None, order_by=None, predicate=None, bucket=None):
         """Correlate a many edge with its owner, then use the select_* algorithm."""
+        if self.current_reference is not None:
+            self.current_reference.collection(path, expression, relation, predicate, bucket,
+                                              order_by, aggregate, self.adapter.dialect)
         if isinstance(expression, RowChoice):
             return self._chosen_field(alias, bindings, relation, curr, path, expression)
         attrs = relation.attributes if getattr(relation, 'tag', None) == 'virtualRelation' else {}
         condition = predicate
         if bucket is not None:
             # Preserve the grouped plan when a date bucket is an indexable interval.
-            if not attrs and bucket.part == 'YEAR' and bucket.field.startswith('$'):
+            if (not attrs and bucket.part in (None, 'YEAR') and bucket.field.startswith('$')
+                    and isinstance(bucket.value, int)):
                 target = self.model.table(relation.attr['joiner']['many_relation'])
-                field = target.columns.get(bucket.field[1:])
-                condition = self.adapter.year_range(bucket.field, bucket.value, field)
+                dimension = self._local_expression(target, bucket.field[1:], bucket.part)
+                if isinstance(dimension, DatePart):
+                    bucket = replace(bucket, part=dimension.part, field='$' + dimension.field.name)
+                    condition = self.adapter.year_range(bucket.field, bucket.value, dimension.field)
             if condition is None:
                 from ._limited_relation import collection
                 group = collection(self, alias, bindings, relation, curr, path)
@@ -1148,7 +1180,7 @@ class _TreeContext:
                                       aggregate, order_by, predicate)
         exists = predicate is not None
         curr, alias, target, where, source = self._many_source(
-            relation, curr, alias, path, 'exists' if exists else 'aggr', condition)
+            relation, curr, alias, path, 'exists' if exists else 'aggregate', condition)
         options = dict(table=target.fullname, columns=expression, where=where)
         if aggregate in ('join', 'to_json', 'to_xml'):
             if order_by is None and getattr(relation, 'tag', None) == 'virtualRelation':
@@ -1200,9 +1232,11 @@ class _TreeContext:
                     name = None
                 if name is not None:
                     field = re.fullmatch(r'\$(\w+)', value)
-                    item = self.result_column(field[1], name) if field else ResultColumn(name)
-                    if not field and is_predicate(self.references.substitute(value, safe=True)):
-                        item = ResultColumn(name, 'B')
+                    if field:
+                        item = self.result_column(field[1], name)
+                    else:
+                        expression = self.references.substitute(value, safe=True)
+                        item = ResultColumn(name, expression_dtype(expression, self.adapter.dialect))
                     if field and self.projection_paths is not None:
                         self.projection_paths[name] = self.references.paths.get(field[1])
             if item is not None:
@@ -1311,7 +1345,8 @@ class _TreeContext:
         order_by = self.bindings.substitute(order_by) if order_by else order_by
         group_by = self.bindings.substitute(group_by) if group_by else group_by
         having = self.bindings.substitute(having) if having else having
-        self.references.resolve(self.get_field_alias)
+        self.cpl.dependencies = collect(self, columns, where, group_by, having, order_by,
+                                        limit, offset, distinct, for_update)
         self.cpl.columns, self.cpl.result_columns = self.projection(columns)
         self.cpl.where = self.references.substitute(where) if where else ''
         self.cpl.order_by = self.references.substitute(order_by) if order_by else ''
@@ -1560,6 +1595,7 @@ class QueryCompiler:
                                   not isinstance(plan.params.get(name), (tuple, list, set, frozenset))
                                   and self.adapter.parameter_name(name) in query.params)))
         return replace(query, columns=plan.result_columns, environment_keys=plan.environment_keys,
+                       dependencies=plan.dependencies,
                        for_update=plan.for_update, lock_table=plan.maintable, lock_column=plan.lock_column,
                        input_parameters=tuple(sorted(used_inputs)), value_parameters=values,
                        missing_parameters=tuple(sorted(placeholders - plan.params.keys())),

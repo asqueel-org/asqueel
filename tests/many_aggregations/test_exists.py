@@ -1,4 +1,4 @@
-"""Existence predicates use the same child scope and correlation as aggr()."""
+"""Existence predicates use the same child scope and correlation as aggregate()."""
 import pytest
 
 from asqueel import AsqueelDb, UnsupportedFeatureError
