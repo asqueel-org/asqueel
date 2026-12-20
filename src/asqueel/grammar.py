@@ -23,7 +23,7 @@ _POSITIONAL = {
 _LIMIT = 65536
 
 
-def _error(text, code, message, start, end, **attrs):
+def _error(text, code, message, start, end, **attrs) -> Bag:
     result = Bag()
     result.set_item('error', Bag(), kind='Diagnostic', text=text, code=code,
                     message=message, start=start, end=end, **attrs)
@@ -53,7 +53,7 @@ def inspect_clause(text: str, role: str = 'columns') -> Bag:
                               timeout=5, check=True)
     stream = io.StringIO(response.stdout.decode())
     _, result = Bag.from_tytxl(stream)
-    if stream.read() or list(result.keys()) not in ([role], ['error']):
+    if not isinstance(result, Bag) or stream.read() or list(result.keys()) not in ([role], ['error']):
         raise RuntimeError('Unexpected asqueel-inspect response')
     return result
 
