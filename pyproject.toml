@@ -117,6 +117,7 @@ markers = [
     "mysql: integration test requiring a reachable MySQL server; skipped when none answers",
     "pgbouncer: integration test requiring pgbouncer in session mode (GNR_TEST_PGBOUNCER_DSN)",
     "mssql: integration test requiring a reachable SQL Server, skipped without one",
+    "migration_engine(name): the test needs this migration engine ('python' or 'rust')",
 ]
 
 [tool.ruff]
