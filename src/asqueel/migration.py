@@ -492,4 +492,8 @@ def _migration_target(db, foreignKeys):
             app_conninfo, app_kwargs = db._connection_settings()
             state['connection'] = db.adapter.connect(app_conninfo, **app_kwargs)
         connection = state['connection']
-    return database_for(implementation, params, application_schemas=schemas, connection=connection), desired
+    # The engine is the configuration value, passed through; asqueel-migration selects it.
+    engine = db.config('migration_engine', default='python')
+    selection = {} if engine == 'python' else {'engine': engine}
+    return database_for(implementation, params, application_schemas=schemas, connection=connection,
+                        **selection), desired

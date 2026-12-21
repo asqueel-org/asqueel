@@ -22,8 +22,9 @@ class SqlDatabaseElements:
     @element(sub_tags='connection, packages[:1], extensions[:1], options[:1]', node_label='db')
     def db(self, name: str = 'db', implementation: str = 'sqlite', conninfo: str = '',
            connect_kwargs: dict | None = None, name_long: str | None = None,
-           name_short: str | None = None, comment: str | None = None):
-        ...
+           name_short: str | None = None, comment: str | None = None,
+           migration_engine: str = 'python'):
+        """``migration_engine`` goes to ``asqueel_migration.database_for(..., engine=)``."""
 
     @element(parent_tags='db', sub_tags='options[:1]')
     def connection(self, name: str | BagResolver = 'main', implementation: str | None = None,
