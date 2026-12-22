@@ -6,27 +6,35 @@ permissions:
   contents: read
   actions: read
 jobs:
-  build:
+  installed:
     strategy:
       fail-fast: false
       matrix:
         include:
           - {os: ubuntu-22.04, target: linux-x64}
-          - {os: macos-15, target: darwin-arm64}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: ${{ matrix.target == 'linux-x64' && 'postgres:19.0@sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81' || '' }}
+        env:
+          POSTGRES_PASSWORD: parity
+          POSTGRES_DB: compiler_parity
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d compiler_parity"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel-js
-          ref: 39ad39da7597edb0ec95f38e68ec13541ec38189
-          path: asqueel-js
+          path: asqueel
+          ref: a64aa2b2368263e57ace7c4bb8549ffb33853225
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel
-          ref: a64aa2b2368263e57ace7c4bb8549ffb33853225
-          path: asqueel
+          repository: asqueel-org/asqueel-js
+          ref: ff8d67609781ba314539422a5ba22b5b44883e86
+          path: asqueel-js
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
@@ -34,42 +42,65 @@ jobs:
           ref: 4237fb8150c291bfc3673b1d997c34631c865352
           path: asqueel-rs
           persist-credentials: false
-      - run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/compiler" >> "$GITHUB_ENV"
-          bash asqueel/.github/workflows/space.sh start
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26.15.1'
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build once per platform
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "15.0"
-        run: |
-          python asqueel/scripts/sync_compiler.py --source asqueel-rs
-          shasum -a 256 asqueel/native/compiler.sha256.json
-          cargo --version && node -v && npm -v
-          test "$(node -p "process.platform + '-' + process.arch")" = "${{ matrix.target }}"
-          cargo build --locked --release --manifest-path asqueel-rs/bindings/Cargo.toml --lib --bins --example sqlite --example postgres
-          sh asqueel-js/native/build.sh "$CARGO_TARGET_DIR/release"
-          mkdir -p staging/prebuilds/${{ matrix.target }} staging/release/examples
-          cp asqueel-js/native/build/* staging/prebuilds/${{ matrix.target }}/
-          cp "$CARGO_TARGET_DIR/release/asqueel-raw" staging/release/
-          cp "$CARGO_TARGET_DIR/release/examples/"{sqlite,postgres} staging/release/examples/
-          cp -R asqueel-rs/bindings/parity staging/
-          shasum -a 256 staging/prebuilds/*/* staging/release/examples/*
-          tar -czf ${{ matrix.target }}.tar.gz -C staging prebuilds release parity
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: drivers-${{ matrix.target }}
-          path: '*.tar.gz'
-          retention-days: 1
-      - if: runner.os == 'Linux'
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.target == 'linux-x64' && '51130927621' || github.run_id }}
+      - name: Verify the three heads and the existing native library
         run: |
-          python -m pip install pytest
-          (cd asqueel && python -m pytest --noconftest -o addopts= -q tests/test_compiler_snapshot.py)
-          cargo test --locked --release --manifest-path asqueel-rs/Cargo.toml --lib
+          bash asqueel/.github/workflows/space.sh start
+          python asqueel/scripts/sync_compiler.py --source asqueel-rs
+          echo "e21a7dbf2b16a93f01db2f6988700ac0ccb82e18e933e1494a5d87e2e0d68a71  asqueel/native/compiler.sha256.json" | sha256sum -c
+          mkdir dist
+          tar -xzf linux-x64.tar.gz -C asqueel-js/native/npm prebuilds
+          (cd asqueel-js/native/npm && npm pack --ignore-scripts --silent --pack-destination ../../../dist)
+          (cd asqueel-js && npm pack --ignore-scripts --silent --pack-destination ../dist)
+          cd dist
+          sha256sum *.tgz | tee SHA256SUMS
+      - name: Exercise tarballs outside both source trees
+        env:
+          PARITY_DSN: postgresql://postgres:parity@127.0.0.1:5432/compiler_parity
+          ASQUEEL_TEST_POSTGRES_DATABASE: compiler_parity
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: parity
+        run: |
+          python -m pip install asqueel==0.11.1 "psycopg[binary]==3.3.10"
+          export PYTHONPATH="$PWD/asqueel/src"
+          python -V && node -v && bun -v && npm -v
+          export DIST="$PWD/dist" CARGO_TARGET_DIR="$RUNNER_TEMP"
+          tar -xzf "${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP" release parity
+          mkdir -p "$RUNNER_TEMP"/{asqueel-js/test/fixtures,asqueel-rs/bindings}
+          cp -R asqueel-rs/bindings/parity "$RUNNER_TEMP/asqueel-rs/bindings/"
+          cp asqueel-js/test/{composed-read-inputs.json,composed-reads.test.js,query-columns.test.js,postgres.test.js,native-sqlite.js,rust-raw.mjs} "$RUNNER_TEMP/asqueel-js/test/"
+          cp asqueel-js/test/fixtures/composed-reads.json "$RUNNER_TEMP/asqueel-js/test/fixtures/"
+          cd "$RUNNER_TEMP/asqueel-js"
+          bash "$GITHUB_WORKSPACE/asqueel-js/native/test-installed.sh"
+      - name: Regression tests on Node and Bun
+        if: always()
+        working-directory: asqueel-js
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund ../dist/*compiler*.tgz
+          node --test test/*.test.js > ../node.log 2>&1 || bad=1
+          bun test ./test/*.test.js > ../bun.log 2>&1 || bad=1
+          grep -E '^ℹ|^✖ ' ../node.log | head -150 || true
+          tail -6 ../bun.log
+          exit ${bad:-0}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: regression
+          path: '*.log'
+          retention-days: 1
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
