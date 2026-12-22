@@ -1,5 +1,5 @@
 name: Tests
-run-name: Migration 0.7.0 installed wheel and Asqueel
+run-name: Asqueel with public Migration 0.7.0 and PostgreSQL 19
 on:
   workflow_dispatch:
 permissions:
@@ -29,18 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 6815bf3620d059184979876a10fc971567fe14df
+          ref: e7813895ea7eb865e08bccf28899da774154803d
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: distributions
-          repository: asqueel-org/asqueel-migration
-          github-token: ${{ github.token }}
-          run-id: 50991076994
-          path: wheels
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'rust'
         with:
@@ -65,12 +58,19 @@ jobs:
           docker image inspect pgvector/pgvector:pg19 --format '{{json .RepoDigests}}'
           docker exec ${{ job.services.postgres.id }} postgres --version
           (while true; do df -k / | tail -1 | awk '{print $3}' >> "$RUNNER_TEMP/usage"; sleep 3; done) </dev/null >/dev/null 2>&1 &
-          echo "18b07e907dad2ed1327f6143963f04a482597951bd338e2bb1587ac14ca141e7  wheels/asqueel_migration-0.7.0-py3-none-any.whl" | sha256sum -c -
-          echo "b0abedecb92e133b5d45f2b8b4ec967f5a642fb57f2b2e73ec1f57b226327576  wheels/asqueel_migration-0.7.0.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/sdist"
-          tar -xzf wheels/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
           python -m pip install -U pip
-          python -m pip install -e '.[dev]' wheels/*.whl
+          python -m pip install --report "$RUNNER_TEMP/installed.json" -e '.[dev]'
+          python - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          items = json.loads((Path(os.environ['RUNNER_TEMP']) / 'installed.json').read_text())['install']
+          package, = [v for v in items if v['metadata']['name']=='asqueel-migration']
+          info=package['download_info']
+          print(info)
+          assert package['metadata']['version']=='0.7.0'
+          assert info['url'].startswith('https://files.pythonhosted.org/')
+          assert info['archive_info']['hashes']['sha256']=='18b07e907dad2ed1327f6143963f04a482597951bd338e2bb1587ac14ca141e7'
+          PYTHON
           if [[ $MODE == rust ]]; then
             git -C engine rev-parse HEAD
             wheel=$(find native -name '*.whl')
@@ -86,13 +86,12 @@ jobs:
           assert "engine" in inspect.signature(m.database_for).parameters
           assert bool(importlib.util.find_spec("asqueel_migration_engine")) == (os.environ["MODE"]=="rust")
           PY
-      - name: Engine tests from Migration sdist
-        run: |
-          cd "$RUNNER_TEMP/sdist"
-          python -m pytest -o addopts= -v tests/test_engine.py tests/test_service.py tests/test_conversion_plans.py
+      - name: Lint
+        if: matrix.mode == 'python'
+        run: ruff check src tests scripts
       - name: Selection and migration in Asqueel
         if: always() && steps.install.outcome == 'success'
-        run: python -m pytest --no-cov -v tests/test_migration_engine.py tests/test_migration_legacy.py tests/test_postgres_attachments.py
+        run: python -m pytest --no-cov -v tests/test_migration_engine.py tests/test_migration_legacy.py tests/test_postgres_attachments.py tests/test_wf_phase21_delivery.py tests/documentation/test_examples.py
       - name: Disk
         if: always()
         run: |
