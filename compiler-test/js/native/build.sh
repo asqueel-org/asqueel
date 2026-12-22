@@ -11,6 +11,9 @@ Darwin)
     install_name_tool -id @loader_path/libasqueel_raw.dylib build/libasqueel_raw.dylib
     codesign --force --sign - build/libasqueel_raw.dylib
     set -- -bundle -undefined dynamic_lookup
+    if [ "${ASQUEEL_TARGET_ARCH:-}" = arm64 ]; then
+        set -- -arch arm64 "$@"
+    fi
     ;;
 Linux)
     cp "$lib/libasqueel_raw.so" build/
