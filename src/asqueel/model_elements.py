@@ -48,11 +48,12 @@ class ModelElements:
                 sqlprefix: bool | SQL_PREFIX = True, name_long: str | None = None,
                 name_short: str | None = None, name_full: str | None = None,
                 comment: str | None = None, path: str | None = None,
-                storename: str | None = None):
+                storename: str | None = None, noTestForMerge: bool = False):
         """Logical table namespace with an explicit physical placement.
 
         Args:
             name: semantic; package identifier.
+            noTestForMerge: disable field comparisons when merging record clusters.
             sqlschema: physical schema name, inferred without a schema declaration;
                 None selects the dialect default. Packages can share a schema.
             sqlprefix: True uses the package name, False omits the prefix.

@@ -56,6 +56,7 @@ Choose your starting point
    guide/models
    guide/queries
    guide/writes
+   guide/record-cluster
    guide/attachments
    guide/data-files
    guide/cached-fetch
