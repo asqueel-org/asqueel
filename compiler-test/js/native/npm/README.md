@@ -2,7 +2,7 @@
 
 Optional peer for the Rust read path in Asqueel JS. This candidate contains
 the Node-API adapter and the matching Rust shared library for Linux x64
-(glibc, built on Ubuntu 22.04) and macOS arm64 (built on macOS 15).
+(glibc, built on Ubuntu 22.04) and macOS arm64 (deployment target macOS 15).
 Install both candidate tarballs together. No install script, compiler,
 Python runtime or network download is required by the native binding.
 

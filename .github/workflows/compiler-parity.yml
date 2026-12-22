@@ -4,14 +4,14 @@ on:
     branches: ['ci/compiler-parity-0111']
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, target: linux-x64}
-          - {os: macos-15, target: darwin-arm64}
+          - {os: macos-26, target: darwin-arm64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -38,6 +38,8 @@ jobs:
           node-version: '26.15.1'
       - uses: dtolnay/rust-toolchain@stable
       - name: Build once per platform
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
         run: |
           python asqueel/scripts/sync_compiler.py --source asqueel-rs
           shasum -a 256 asqueel/native/compiler.sha256.json
@@ -86,6 +88,11 @@ jobs:
         with:
           pattern: drivers-*
           merge-multiple: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51110750875
+          name: drivers-linux-x64
       - name: Pack both candidates once
         run: |
           for f in linux-x64 darwin-arm64; do
@@ -107,7 +114,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-22.04, target: linux-x64}
-          - {os: macos-15, target: darwin-arm64}
+          - {os: macos-26, target: darwin-arm64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     services:
@@ -144,6 +151,8 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: drivers-${{ matrix.target }}
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.target == 'linux-x64' && '51110750875' || github.run_id }}
       - uses: actions/download-artifact@v8.0.2
         with:
           name: npm-candidates
