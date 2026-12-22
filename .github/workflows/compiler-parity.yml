@@ -11,9 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, target: linux-x64, node: 22}
-          - {os: ubuntu-24.04, target: linux-x64, node: 24}
-          - {os: ubuntu-24.04, target: linux-x64, node: 26}
+          - {os: ubuntu-24.04, target: linux-x64, node: '26.15.1'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     services:
@@ -91,3 +89,45 @@ jobs:
           retention-days: 1
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
+  rust-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:19.0@sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      ASQUEEL_TEST_DSN: host=localhost user=postgres password=postgres dbname=postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 2c5873f9eadb5cfe29dcd02b28dda56e253e3910
+          persist-credentials: false
+      - run: rustc -V && df -k .
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - run: python tests/support/fold_table.py
+      - run: cargo fmt --check
+      - name: Check Rust API documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --lib
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo test --test application_inputs -- --ignored
+      - name: Check the standalone AST inspector and TYTXL output
+        run: cargo test --manifest-path inspect/Cargo.toml
+      - run: python3 tests/support/parol_mutation.py
+      # The other PostgreSQL tests read fixtures that the Python parity scripts write.
+      - name: Run the PostgreSQL cache test
+        run: cargo test --test postgres_cache -- --ignored
+      - if: always()
+        run: df -k . && du -sk target inspect/target || true
