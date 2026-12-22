@@ -19,7 +19,16 @@ function checkedValue(key, value) {
 }
 
 export function rustRaw(source, dialect) {
-    const create = require(process.env.ASQUEEL_RAW_ADDON || '../native/build/raw.node');
+    let entry = process.env.ASQUEEL_RAW_ADDON;
+    if (!entry) {
+        try {
+            entry = require.resolve('@asqueel/asqueel-compiler');
+        } catch (cause) {
+            throw new Error('Rust reads require the optional @asqueel/asqueel-compiler package', {cause});
+        }
+    }
+    const create = require(entry);
+    if (typeof create !== 'function') throw new TypeError('Invalid native Asqueel compiler');
     const compile = create(source);
     let nativeCalls = 0;
     return {

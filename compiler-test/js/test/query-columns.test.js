@@ -1,7 +1,7 @@
 // Same model and expectations as Python tests/test_query_columns.py.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defineModel} from '../src/index.js';
+import {defineModel} from '@asqueel/asqueel-js';
 import {nativeSQLite, readOptions} from './native-sqlite.js';
 
 function metadata(root) {

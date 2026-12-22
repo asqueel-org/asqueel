@@ -1,0 +1,15 @@
+{
+  "name": "@asqueel/asqueel-compiler",
+  "version": "0.1.0-rc.1",
+  "description": "Asqueel Rust read compiler for Node.js and Bun (Node-API)",
+  "license": "Apache-2.0",
+  "main": "./index.cjs",
+  "exports": {".": "./index.cjs"},
+  "files": ["index.cjs", "prebuilds", "NOTICE", "LICENSE"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/asqueel-org/asqueel-js.git",
+    "directory": "native/npm"
+  },
+  "publishConfig": {"access": "public"}
+}

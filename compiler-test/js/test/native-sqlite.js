@@ -6,5 +6,5 @@ export const nativeSQLite = driver.openBunSQLite || driver.openNodeSQLite;
 
 // Default runs still exercise the JS compiler. Native parity runs fail on a missing addon.
 export const readOptions = process.env.ASQUEEL_TEST_READ_COMPILER === 'rust_raw'
-    ? {readCompiler: (await import('../src/rust-raw.js')).rustRaw}
+    ? {readCompiler: (await import('@asqueel/asqueel-js/rust')).rustRaw}
     : {};

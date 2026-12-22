@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {defineModel} from '../src/index.js';
+import {defineModel} from '@asqueel/asqueel-js';
 import {nativeSQLite, readOptions} from './native-sqlite.js';
 
 const SET_OPERATIONS = [['union', 'UNION'], ['unionAll', 'UNION ALL'], ['intersect', 'INTERSECT'], ['except', 'EXCEPT']];

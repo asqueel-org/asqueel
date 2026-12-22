@@ -72,8 +72,6 @@
   },
   "files": [
     "src",
-    "native/raw.c",
-    "native/build.sh",
     "LICENSE",
     "NOTICE",
     "README.md",
@@ -104,10 +102,14 @@
     "@duckdb/node-api": "2.0.1-r.1"
   },
   "peerDependencies": {
-    "@asqueel/asqueel-migration-engine": "0.5.x"
+    "@asqueel/asqueel-migration-engine": "0.5.x",
+    "@asqueel/asqueel-compiler": "0.1.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@asqueel/asqueel-migration-engine": {
+      "optional": true
+    },
+    "@asqueel/asqueel-compiler": {
       "optional": true
     }
   }
