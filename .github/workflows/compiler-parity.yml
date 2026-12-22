@@ -8,6 +8,16 @@ jobs:
   parity:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:19.0@sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81
+        env:
+          POSTGRES_PASSWORD: parity
+          POSTGRES_DB: compiler_parity
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d compiler_parity"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       PYTHON: python
     steps:
@@ -39,9 +49,9 @@ jobs:
           cp -R asqueel/native asqueel-rs
           cp -R asqueel/compiler-test/rs/. asqueel-rs/
           cp -R asqueel/compiler-test/js/. asqueel-js/
-          python -m pip install asqueel==0.11.1 pytest
+          python -m pip install asqueel==0.11.1 pytest "psycopg[binary]==3.3.10"
           python -m pip freeze
-          (cd asqueel-js && npm ci && npm run update:tools && npm ls --depth=0)
+          (cd asqueel-js && npm ci && npm run update:tools && npm install --no-save pg@8.23.1 && npm ls --depth=0)
           (cd asqueel && python -m pytest --noconftest -o addopts= -q tests/test_compiler_snapshot.py)
           python --version && node -v && bun -v && cargo --version
           sha256sum asqueel/native/compiler.sha256.json
@@ -62,6 +72,31 @@ jobs:
             node --test test/query-columns.test.js test/composed-reads.test.js
             bun test test/query-columns.test.js test/composed-reads.test.js
           done
+      - name: PostgreSQL catalog, parameters and transaction recovery
+        env:
+          ASQUEEL_TEST_POSTGRES_DATABASE: compiler_parity
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: parity
+        run: |
+          cd asqueel-js
+          node --test test/postgres.test.js
+          bun test test/postgres.test.js
+      - name: PostgreSQL native drivers and independent SQL oracle
+        env:
+          PARITY_BACKEND: postgres
+          PARITY_DSN: postgresql://postgres:parity@127.0.0.1:5432/compiler_parity
+        run: |
+          export ASQUEEL_RAW_ADDON="$PWD/asqueel-js/native/build/raw.node"
+          export ASQUEEL_RAW_LIBRARY="$PWD/asqueel-js/native/build/libasqueel_raw.so"
+          sha256sum "$CARGO_TARGET_DIR/release/examples/postgres"
+          for runtime in node bun; do
+            export ASQUEEL_PARITY_REPORT="$RUNNER_TEMP/pg-$runtime.json"
+            if [[ "$runtime" == node ]]; then export PARITY_SEED=yes; else export PARITY_SEED=no; fi
+            JS_RUNTIME="$runtime" python asqueel-rs/bindings/parity/check.py
+          done
+          cmp "$RUNNER_TEMP/pg-node.json" "$RUNNER_TEMP/pg-bun.json"
+          sha256sum "$RUNNER_TEMP/pg-node.json"
       - name: Rust optimizer and Bag regression tests
         run: cargo test --locked --release --manifest-path asqueel-rs/bindings/optimizer/Cargo.toml
       - if: always()

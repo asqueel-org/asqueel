@@ -4,9 +4,10 @@ import {defineModel} from '@asqueel/asqueel-js';
 import {nativeSQLite} from './native-sqlite.js';
 import {rustRaw} from '@asqueel/asqueel-js/rust';
 
+const pg = process.env.PARITY_BACKEND === 'postgres';
 const model = defineModel(root => {
-    const pkg = root.db({name: 'sales', implementation: 'sqlite'}).packages()
-        .package({name: 'app', sqlprefix: false, sqlschema: 'main'});
+    const pkg = root.db({name: 'sales', implementation: pg ? 'postgres' : 'sqlite'}).packages()
+        .package({name: 'app', sqlprefix: false, sqlschema: pg ? 'public' : 'main'});
     const customer = pkg.table({name: 'customer', pkey: 'id'});
     customer.column({name: 'id', dtype: 'L'});
     customer.column({name: 'name', dtype: 'T'});
@@ -19,10 +20,14 @@ const model = defineModel(root => {
     invoice.formulaColumn({name: 'double_amount', sql_formula: '$amount * 2', dtype: 'L'});
 });
 
-const adapter = nativeSQLite();
+const adapter = pg
+    ? await (await import('@asqueel/asqueel-js/adapters/postgres')).openNodePostgres({
+        connectionString: process.env.PARITY_DSN
+    })
+    : nativeSQLite();
 const fixture = new URL('../../asqueel-rs/bindings/parity/fixture.sql', import.meta.url);
 try {
-    await adapter.execute(fs.readFileSync(fixture, 'utf8'));
+    if (!pg) await adapter.execute(fs.readFileSync(fixture, 'utf8'));
     const db = model.queries(adapter, {readCompiler: rustRaw});
     const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
     const results = [];
@@ -59,7 +64,13 @@ try {
     const txRows = await db.transaction(tx => tx.table('app.customer').query({
         columns: '$id,@invoices.count() AS n', order_by: '$id'
     }).fetch());
-    assert.deepEqual(txRows.map(r => r.n), [2, 1, 0]);
+    assert.deepEqual(txRows.map(r => r.n), pg ? ['2', '1', '0'] : [2, 1, 0]);
+    if (pg) {
+        await assert.rejects(db.transaction(tx => tx.table('app.customer').query({
+            columns: '$id', where: '1 / 0 = 1'
+        }).fetch()), /division by zero/);
+        assert.equal(await db.transaction(tx => tx.table('app.customer').query('$id').count()), 3);
+    }
     console.log(JSON.stringify({calls, results}));
 } finally {
     await adapter.close();

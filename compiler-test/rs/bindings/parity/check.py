@@ -1,7 +1,8 @@
-"""Run the same Base reads through three native SQLite drivers, without fallback."""
+"""Run the same Base reads through three native SQLite or PostgreSQL drivers, without fallback."""
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -15,11 +16,17 @@ ROOT = HERE.parents[2]
 BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "asqueel-rs/target")) / "release"
 
 
+PG = os.getenv("PARITY_BACKEND", "sqlite") == "postgres"
+
+
 def recipe():
     cfg = SqlDatabaseConfig()
-    source = cfg.source.db("sales", implementation="sqlite")
-    source.connection("main", database=":memory:")
-    pkg = source.packages().package("app", sqlprefix=False, sqlschema="main")
+    if PG:
+        source = cfg.source.db("sales", implementation="postgres", conninfo=os.environ["PARITY_DSN"])
+    else:
+        source = cfg.source.db("sales", implementation="sqlite")
+        source.connection("main", database=":memory:")
+    pkg = source.packages().package("app", sqlprefix=False, sqlschema="public" if PG else "main")
     customer = pkg.table("customer", pkey="id")
     customer.column("id", dtype="L")
     customer.column("name", dtype="T")
@@ -107,6 +114,18 @@ def reference_python(requests, fixture):
         shared.close()
 
 
+def postgres_statement(plan):
+    # This corpus uses simple named scalar placeholders, no SQL literals containing colons.
+    slots = {}
+
+    def bind(match):
+        name = match[1]
+        return f"${slots.setdefault(name, len(slots) + 1)}"
+
+    sql = re.sub(r"(?<!:):([A-Za-z_]\w*)", bind, plan["sql"])
+    return sql, [plan["params"][name] for name in slots]
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Parity checks require enabled Python assertions")
@@ -114,34 +133,60 @@ def main():
     assert len(cases) == len({case["name"] for case in cases}) == 20
     requests = [r["request"] for r in cases]
     fixture = (HERE / "fixture.sql").read_text()
+    if PG:
+        import psycopg
+
+        cx = psycopg.connect(os.environ["PARITY_DSN"], autocommit=True)
+        assert cx.info.dbname == "compiler_parity" and cx.info.host == "127.0.0.1"
+        assert cx.info.server_version == 190000, cx.info.server_version
+        print("PostgreSQL", cx.info.server_version, "psycopg", psycopg.__version__)
+        # Seed once, then require the exact same fixture on the second runtime.
+        if os.environ.get("PARITY_SEED") == "yes":
+            with cx.transaction():
+                for stmt in fixture.split(";"):
+                    if stmt.strip():
+                        cx.execute(stmt)
+        fixture = ""
+    else:
+        cx = sqlite3.connect(":memory:")
+        cx.executescript(fixture)
     cfg = recipe()
     data = {"source": cfg.source.to_tytx(), "cases": requests}
-    rust = call([BIN / "examples/sqlite"], data)
+    rust = call([BIN / ("examples/postgres" if PG else "examples/sqlite")], data)
     plans = call([BIN / "asqueel-raw"], data)
     python_calls, python = python_plans(cfg, requests, fixture)
     reference = reference_python(requests, fixture)
     node = call([os.getenv("JS_RUNTIME", "node"), ROOT / "asqueel-js/test/rust-raw.mjs"], requests)
     assert python_calls == node["calls"] == len(cases)
     report = []
-    cx = sqlite3.connect(":memory:")
-    cx.executescript(fixture)
     for case, py, js, rs, plan, expected in zip(
         cases, python, node["results"], rust, plans, reference, strict=True
     ):
         cursor = cx.execute(case["reference"])
         names = [c[0] for c in cursor.description]
         rows = [list(r) for r in cursor.fetchall()]
+        if PG:
+            # pg returns int8 as exact decimal strings. Only normalize columns
+            # independently identified as bigint by the PostgreSQL oracle.
+            for i, col in enumerate(cursor.description):
+                if col.type_code == 20:
+                    for row in js["rows"]:
+                        if row[i] is not None:
+                            assert isinstance(row[i], str) and str(int(row[i])) == row[i]
+                            row[i] = int(row[i])
         assert expected == (rows, py["columns"]), (case["name"], expected, py)
         assert plan["compiler"] == "asqueel-rust-raw/1"
         for lang, r in [("python", py), ("js", js), ("rust", rs)]:
             assert r["names"] == names, (case["name"], lang, names, r["names"])
-            assert r["rows"] == rows, (case["name"], lang, rows, r["rows"])
-            assert r["sql"] == plan["sql"], (case["name"], lang, r["sql"], plan["sql"])
-            assert r["params"] == plan["params"], (
+            assert json.dumps(r["rows"]) == json.dumps(rows), (case["name"], lang, rows, r["rows"])
+            sql, params = (postgres_statement(plan) if PG and lang == "js"
+                           else (plan["sql"], plan["params"]))
+            assert r["sql"] == sql, (case["name"], lang, r["sql"], sql)
+            assert r["params"] == params, (
                 case["name"],
                 lang,
                 r["params"],
-                plan["params"],
+                params,
             )
         assert py["columns"] == js["columns"], (
             case["name"],
@@ -162,7 +207,7 @@ def main():
         )
     cx.close()
     print(
-        f"{len(report)}/{len(cases)} x 3 SQLite, native calls: Python {python_calls}, JS {node['calls']}"
+        f"{len(report)}/{len(cases)} x 3 {'PostgreSQL' if PG else 'SQLite'}, native calls: Python {python_calls}, JS {node['calls']}"
     )
     if path := os.environ.get("ASQUEEL_PARITY_REPORT"):
         Path(path).write_text(json.dumps(report, ensure_ascii=False, indent=2))
