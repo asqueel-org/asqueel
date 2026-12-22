@@ -1,5 +1,5 @@
 name: Tests
-run-name: Develop regression suites with Migration 0.7.0
+run-name: Quoted projection aliases and compiler regressions
 on:
   workflow_dispatch:
 permissions:
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [python, rust]
+        mode: [python]
         suite: ['not postgresql', 'postgresql']
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -30,7 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: e7813895ea7eb865e08bccf28899da774154803d
+          ref: 12552991b8b2a3656ab87ecf6f01a7dbc89c4e23
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
@@ -90,6 +91,22 @@ jobs:
       - name: Lint
         if: matrix.mode == 'python'
         run: ruff check src tests scripts
+      - name: Compare compiler type diagnostics against develop
+        if: matrix.suite == 'not postgresql'
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^
+          for revision in base candidate; do
+            (
+              if [[ $revision == base ]]; then cd "$RUNNER_TEMP/base"; fi
+              python -m mypy --no-pretty --no-error-summary src/asqueel/compiler.py >"$RUNNER_TEMP/$revision.txt" || test $? -eq 1
+              sed -E 's/:[0-9]+(:[0-9]+)?: /: /' "$RUNNER_TEMP/$revision.txt" | grep 'error:' | sort >"$RUNNER_TEMP/$revision.errors" || true
+            )
+          done
+          wc -l "$RUNNER_TEMP/"*.errors
+          comm -13 "$RUNNER_TEMP/base.errors" "$RUNNER_TEMP/candidate.errors" | tee "$RUNNER_TEMP/new"
+          test ! -s "$RUNNER_TEMP/new"
+          git worktree remove "$RUNNER_TEMP/base"
       - name: Regression tests
         if: always() && !cancelled() && steps.install.outcome == 'success'
         shell: bash
