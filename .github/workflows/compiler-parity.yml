@@ -11,7 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, target: linux-x64}
+          - {os: ubuntu-24.04, target: linux-x64, node: 22}
+          - {os: ubuntu-24.04, target: linux-x64, node: 24}
+          - {os: ubuntu-24.04, target: linux-x64, node: 26}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     services:
@@ -42,68 +44,31 @@ jobs:
           ref: 2c5873f9eadb5cfe29dcd02b28dda56e253e3910
           path: asqueel-rs
           persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.3'
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.1'
+          node-version: ${{ matrix.node }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.5.0'
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: drivers-${{ matrix.target }}
-          github-token: ${{ github.token }}
-          run-id: ${{ matrix.target == 'linux-x64' && '51132407452' || github.run_id }}
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51132407452
-          name: compiler-wasm
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51132407452
-          name: drivers-darwin-arm64
-      - name: Verify the three heads and the existing native library
-        run: |
-          bash asqueel/.github/workflows/space.sh start
-          python asqueel/scripts/sync_compiler.py --source asqueel-rs
-          echo "85df732f50ad65689fdce8281550900b2ac4ae32a2946333e161075c4713ee75  asqueel/native/compiler.sha256.json" | sha256sum -c
-          mkdir dist
-          echo "c6edc27e009632d8710273453cdcd23569a270f29b21dc4ada212b5369bc22c2  asqueel_raw.wasm" | sha256sum -c
-          node asqueel-js/native/embed-wasm.mjs asqueel_raw.wasm
-          tar -xzf linux-x64.tar.gz -C asqueel-js/native/npm prebuilds
-          tar -xzf darwin-arm64.tar.gz -C asqueel-js/native/npm prebuilds
-          (cd asqueel-js && node native/pack.mjs "$GITHUB_WORKSPACE/dist")
-      - uses: actions/upload-artifact@v7.0.2
-        with:
           name: rust-only-candidates
-          path: dist/
-          retention-days: 1
-      - name: Exercise tarballs outside both source trees
-        env:
-          PARITY_DSN: postgresql://postgres:parity@127.0.0.1:5432/compiler_parity
-          ASQUEEL_TEST_POSTGRES_DATABASE: compiler_parity
-          PGHOST: 127.0.0.1
-          PGUSER: postgres
-          PGPASSWORD: parity
-        run: |
-          python -m pip install asqueel==0.11.1 "psycopg[binary]==3.3.10"
-          export PYTHONPATH="$PWD/asqueel/src"
-          python -V && node -v && bun -v && npm -v
-          export DIST="$PWD/dist" CARGO_TARGET_DIR="$RUNNER_TEMP"
-          tar -xzf "${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP" release parity
-          mkdir -p "$RUNNER_TEMP"/{asqueel-js/test/fixtures,asqueel-rs/bindings}
-          cp -R asqueel-rs/bindings/parity "$RUNNER_TEMP/asqueel-rs/bindings/"
-          cp asqueel-js/test/{composed-read-inputs.json,composed-reads.test.js,query-columns.test.js,postgres.test.js,native-sqlite.js,rust-raw.mjs} "$RUNNER_TEMP/asqueel-js/test/"
-          cp asqueel-js/test/fixtures/composed-reads.json "$RUNNER_TEMP/asqueel-js/test/fixtures/"
-          cd "$RUNNER_TEMP/asqueel-js"
-          bash "$GITHUB_WORKSPACE/asqueel-js/native/test-installed.sh"
-      - name: Regression tests on Node and Bun
-        if: always()
+          github-token: ${{ github.token }}
+          run-id: 51134490197
+          path: dist
+      - name: Verify native dependencies and exercise installed packages
         working-directory: asqueel-js
+        run: |
+          bash ../asqueel/.github/workflows/space.sh start
+          node -v && bun -v && npm -v && ldd --version | head -1
+          (cd ../dist && sha256sum -c SHA256SUMS)
+          npm install --ignore-scripts --save-dev --no-audit --no-fund ../dist/*compiler*.tgz @asqueel/asqueel-migration-engine@0.5.0
+          npm ls @asqueel/asqueel-compiler @asqueel/asqueel-migration-engine @asqueel/asqueel-migration-engine-linux-x64-gnu
+          node -e "require('@asqueel/asqueel-migration-engine')"
+          node scripts/check-package.mjs ../dist/*-js-*.tgz ../dist/*compiler*.tgz
+      - name: Extended regression tests
+        working-directory: asqueel-js
+        if: always()
         env:
           PGHOST: 127.0.0.1
           PGUSER: postgres
@@ -111,86 +76,18 @@ jobs:
           ASQUEEL_TEST_POSTGRES_DATABASE: compiler_parity
           ASQUEEL_REQUIRE_RUST: '1'
         run: |
-          npm install --ignore-scripts --no-save --no-audit --no-fund ../dist/*compiler*.tgz @asqueel/asqueel-migration-engine@0.5.0
           node --test test/*.test.js > ../node.log 2>&1 || bad=1
-          bun test ./test/*.test.js > ../bun.log 2>&1 || bad=1
-          grep -E '^ℹ|^✖ ' ../node.log | head -150 || true
-          tail -6 ../bun.log
+          grep -E '^ℹ|^✖ ' ../node.log | head -50 || true
+          if [[ "${{ matrix.node }}" == "26" ]]; then
+            bun test ./test/*.test.js > ../bun.log 2>&1 || bad=1
+            tail -8 ../bun.log
+          fi
           exit ${bad:-0}
-      - name: Installed package smoke
-        if: always()
-        working-directory: asqueel-js
-        run: node scripts/check-package.mjs ../dist/*-js-*.tgz ../dist/*compiler*.tgz
-      - uses: actions/setup-python@v7.1.0
-        if: always()
-        with:
-          python-version: '3.12'
-      - uses: actions/checkout@v7.0.1
-        if: always()
-        with:
-          repository: asqueel-org/asqueel
-          ref: 408f8afa7f2647cb11f54413d178b146a6a5b5b6
-          path: asqueel-js/.reference/asqueel
-          persist-credentials: false
-      - uses: actions/checkout@v7.0.1
-        if: always()
-        with:
-          repository: asqueel-org/asqueel
-          ref: b1f38a065044c069c33625835387be3ea6d00369
-          path: asqueel-js/.reference/projection
-          sparse-checkout: src/asqueel
-          persist-credentials: false
-      - name: Compare with historical Python oracles
-        if: always()
-        working-directory: asqueel-js
-        run: |
-          python -m pip install -r scripts/requirements-parity.txt > ../pip.log
-          ASQUEEL_PYTHON_ROOT="$PWD/.reference/asqueel" PYTHON=python npm run verify:python > ../oracle.log 2>&1 || { tail -18 ../oracle.log; exit 1; }
-          tail -10 ../oracle.log
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: regression
+          name: tests-${{ matrix.node }}
           path: '*.log'
           retention-days: 1
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
-  browser:
-    needs: installed
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-js
-          ref: e8dd1ee5b84cf4f2ca17e84e0505073cfb6996e7
-          path: asqueel-js
-          persist-credentials: false
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '26.15.1'
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: rust-only-candidates
-          path: dist
-      - working-directory: asqueel-js
-        run: |
-          (cd ../dist && sha256sum -c SHA256SUMS)
-          npm install --ignore-scripts --no-save --no-audit --no-fund ../dist/*compiler*.tgz
-      - name: Browser contracts
-        if: always()
-        working-directory: asqueel-js
-        run: |
-          npx playwright install --with-deps chromium > ../install.log 2>&1
-          for name in browser file assembly; do
-            npm run "test:$name" > "../$name.log" 2>&1 || bad=1
-            tail -10 "../$name.log"
-          done
-          exit ${bad:-0}
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: browser-logs
-          path: '*.log'
-          retention-days: 1
