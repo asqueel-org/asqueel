@@ -14,6 +14,9 @@ All notable changes to asqueel are recorded here. The format follows
 
 ### Fixed
 
+- Preserve quoted result aliases such as `$id AS "a$$b"` in SQL and
+  result metadata. Keep spacing, field names, relation paths and macro
+  text inside quoted aliases literal.
 - Check the exact RESTRICT error for the PostgreSQL server version
   and verify referenced attachment files after rollback (#142).
 

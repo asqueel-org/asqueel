@@ -164,6 +164,38 @@ def _closing_parenthesis(text, start):
     raise ValueError('#TEMPLATE: missing closing parenthesis')
 
 
+_QUOTED_OUTPUT = re.compile(r'\s+AS\s+("(?:[^"]|"")*")\s*$', re.IGNORECASE)
+
+
+def _protect_output_names(columns):
+    """Keep quoted output names out of macro expansion and field discovery."""
+    if '"' not in columns:
+        return columns, None
+    try:
+        selected = split_sql(columns)
+    except ValueError:
+        # Preserve the compiler's diagnostics for malformed many-side calls.
+        return columns, None
+    prefix = '__asql_alias_'
+    while prefix in columns:
+        prefix = '_' + prefix
+    aliases = {}
+    for i, column in enumerate(selected):
+        match = _QUOTED_OUTPUT.search(column)
+        if match:
+            token = f'"{prefix}{i}"'
+            aliases[token] = match[1]
+            selected[i] = column[:match.start()] + ' AS ' + token
+    if not aliases:
+        return columns, None
+    pattern = re.compile(r'"' + prefix + r'[0-9]+"')
+
+    def restore(sql):
+        return pattern.sub(lambda m: aliases.get(m[0], m[0]), sql)
+
+    return ','.join(selected), restore
+
+
 def expand_templates(text, adapter):
     """#TEMPLATE('${n} - ${s}', $name AS n, $surname AS s) as the adapter's concatenation."""
     match = _TEMPLATE.search(text or '')
@@ -1244,7 +1276,11 @@ class _TreeContext:
             else:
                 # Partial metadata cannot be matched reliably to cursor positions.
                 metadata.append(None)
-            result.append(self.references.substitute(column, safe=True))
+            # A quoted output name is literal, even when it contains $$ or $field.
+            if len(parts) == 2 and parts[1].lstrip().startswith('"'):
+                result.append(self.references.substitute(parts[0], safe=True) + ' AS ' + parts[1])
+            else:
+                result.append(self.references.substitute(column, safe=True))
         if not all(metadata) and any(item and item.encrypted for item in metadata):
             raise ValueError("Name every result column when selecting encrypted fields")
         self.projected_fields = tuple(metadata)
@@ -1273,6 +1309,7 @@ class _TreeContext:
         if self.model_source and self.table.pkey:
             self.references.paths['pkey'] = self.table.pkey
         columns = columns if isinstance(columns, str) else ','.join(columns)
+        columns, restore_names = _protect_output_names(columns)
         # Child WHERE clauses already contain the parent's expanded #THIS references.
         self.bindings.check_sql(columns, where if self.parent is None else None, order_by, group_by, having)
         columns, where, order_by, group_by, having = (
@@ -1325,8 +1362,10 @@ class _TreeContext:
             for clause in (columns, where, order_by, group_by, having))
         for clause in (columns, where, order_by, group_by, having):
             self._check_macros(clause)
-        self.expanded_columns = columns
+        self.expanded_columns = restore_names(columns) if restore_names else columns
         columns = self.references.discover(columns)
+        if restore_names:
+            columns = restore_names(columns)
         if where:
             where, consumed = self.embed_where_parameters(where)
             where = self.expand_many_operations(where)
