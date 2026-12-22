@@ -6,7 +6,7 @@
 mod search;
 use crate::casefold::casefold;
 use crate::compiler::QueryCompiler;
-use crate::query::QueryArg;
+use crate::query::{QueryArg, ScopeRole};
 use crate::select::{ResultColumn, DERIVED_FROM};
 use crate::{ident, CompiledQuery, Error, Formula, Kwargs, SelectPlan, Table, TableModel};
 use indexmap::{IndexMap, IndexSet};
@@ -198,7 +198,7 @@ impl<'t> SqlQuery<'t> {
                 &self.bindings,
                 false,
                 None,
-                false,
+                ScopeRole::Application,
                 false,
             ),
             _ => self.table.compiler().compose_select(self, false),
@@ -223,7 +223,7 @@ impl<'t> SqlQuery<'t> {
                 &self.bindings,
                 false,
                 None,
-                false,
+                ScopeRole::Application,
                 true,
             ),
             (_, true) => self.table.compiler().compose_select(self, true),
@@ -905,6 +905,7 @@ struct Scopes<'c, C: QueryCompiler + ?Sized> {
     context: crate::environment::ContextValues,
     inputs: BTreeSet<String>,
     scoped: crate::ScopeBindings,
+    warnings: Vec<crate::UnusedQueryParameterWarning>,
     serial: usize,
     ctes: IndexMap<String, (usize, Rows, String)>,
 }
@@ -912,22 +913,6 @@ struct Scopes<'c, C: QueryCompiler + ?Sized> {
 impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
     /// Render one scope. A part is a set operand or the inner query of a query on a query.
     fn render(&mut self, query: &SqlQuery<'_>, part: bool) -> Result<Rows, Error> {
-        let mut options = query.options.clone();
-        let limited = |key: &str| {
-            options.iter().any(|(name, value)| {
-                *name == key
-                    && match value {
-                        QueryArg::Json(value) => crate::policies::truthy(value),
-                        QueryArg::Bindings(bindings) => !bindings.is_empty(),
-                    }
-            })
-        };
-        if part && !limited("limit") && !limited("offset") {
-            // The order of a part does not reach the result: render it without
-            // ORDER BY, also without the table order. Limit and offset keep it.
-            options.retain(|(name, _)| *name != "order_by");
-            options.push(("order_by", QueryArg::from("")));
-        }
         let inner = match &query.source {
             Source::Set(operation, first, second) => {
                 let (left, right) = (self.render(first, true)?, self.render(second, true)?);
@@ -1012,11 +997,15 @@ impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
         let inner_sql = inner.as_ref().map(|rows| rows.sql.clone());
         let derived = inner.map(Derived::new);
         let plan = query.table.compile_scope(
-            options,
+            query.options.clone(),
             &query.bindings,
             false,
             derived.as_ref(),
-            true,
+            if part {
+                ScopeRole::Operand
+            } else {
+                ScopeRole::Result
+            },
             false,
         )?;
         self.serial += 1;
@@ -1077,6 +1066,7 @@ impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
         );
         sql.push_str(&plan.sql[pos..]);
         let fields = self.fields(&plan)?;
+        self.warnings.extend(plan.warnings);
         for (key, value) in plan.context {
             if self.context.get(&key).is_some_and(|old| old != &value) {
                 return Err(Error::Composition(format!(
@@ -1138,6 +1128,7 @@ pub(crate) fn compile_composition<C: QueryCompiler + ?Sized>(
         context: Default::default(),
         inputs: BTreeSet::new(),
         scoped: Default::default(),
+        warnings: Vec::new(),
         serial: 0,
         ctes: IndexMap::new(),
     };
@@ -1166,6 +1157,7 @@ pub(crate) fn compile_composition<C: QueryCompiler + ?Sized>(
     Ok(SelectPlan {
         dependencies: rows.dependencies,
         scoped: Some(scopes.scoped),
+        warnings: scopes.warnings,
         for_update: None,
         lock_table: None,
         lock_column: None,

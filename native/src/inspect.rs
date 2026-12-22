@@ -2,6 +2,7 @@
 mod asql_grammar;
 #[path = "sql_lexer.rs"]
 mod sql_parameters;
+use sql_parameters::word;
 include!(concat!(env!("OUT_DIR"), "/asql_modules.rs"));
 #[derive(Debug)]
 enum Error {

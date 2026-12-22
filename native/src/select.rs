@@ -633,8 +633,9 @@ impl<'a> SelectContext<'a> {
                 reference.clone_from(path);
                 continue;
             }
+            let dialect = self.table.dialect;
             let (formula, attrs, bindings) = self.formula_sql(alias, name, definition, model)?;
-            let formula = formula.to_owned();
+            let formula = crate::sql_parameters::flatten_comments(formula, dialect)?.into_owned();
             let attrs = attrs.clone();
             let mut calls = BTreeMap::new();
             let mut formula =
@@ -811,12 +812,19 @@ impl<'a> SelectContext<'a> {
         Ok(fields.join(","))
     }
 
-    /// COUNT and numeric measures produce one value regardless of row order.
-    /// Resolve their explicit ordering in a separate scope so checking a
-    /// related field cannot change the measured rows or allocate live joins.
-    fn validate_scalar_order(&self, order: &many::SelectedOrder) -> Result<(), Error> {
-        self.bindings.check_sql(&[Some(&order.sql)])?;
-        let inputs = self.bindings.scope().available.clone();
+    /// Resolve an order which does not affect the rows in a separate scope.
+    /// Joins, calls and bindings discovered here must not change the live query.
+    fn validate_inactive_order(
+        &self,
+        sql: &str,
+        retained: Option<&many::SelectedOrder>,
+        columns: &str,
+    ) -> Result<(), Error> {
+        self.bindings.check_sql(&[Some(sql)])?;
+        // The predicate may already have allocated period bounds. They are
+        // private to that scope and cannot be passed back as user inputs.
+        let mut inputs = self.bindings.scope().available.clone();
+        inputs.retain(|name, _| !self.bindings.state().generated.contains(name));
         let bindings = SqlBindings::new(&inputs, None, "", self.table.dialect)?;
         let mut scope = SelectContext::new(
             self.table,
@@ -828,15 +836,33 @@ impl<'a> SelectContext<'a> {
         scope.kind = self.kind;
         scope.inherited = self.inherited.clone();
         let mut calls = BTreeMap::new();
-        let text = scope.lower_selected_order(&order.sql, order, &mut calls)?;
+        let text = if let Some(order) = retained {
+            scope.lower_selected_order(sql, order, &mut calls)?
+        } else {
+            scope.search = self.search.clone();
+            scope.composition = self.composition;
+            let text = scope.expression(sql, "order_by", self.root, &mut calls)?;
+            if let Kind::Derived(source) = scope.kind {
+                projection_names::derived_order(&text, columns, source)?
+            } else {
+                text
+            }
+        };
         macros::check(&text)?;
-        for range in crate::sql_parameters::parameter_matches(&text, self.table.dialect, None) {
-            let name = &text[range.start + 1..range.end];
-            if !inputs.contains_key(name) {
-                return Err(Error::Query(format!("Missing query parameters: {name}")));
+        if retained.is_some() {
+            for range in crate::sql_parameters::parameter_matches(&text, self.table.dialect, None) {
+                let name = &text[range.start + 1..range.end];
+                if !inputs.contains_key(name) {
+                    return Err(Error::Query(format!("Missing query parameters: {name}")));
+                }
             }
         }
         let mut refs = FieldReferences::default().raw(true);
+        if retained.is_none() && !matches!(self.kind, Kind::Derived(_)) {
+            if let Some(key) = &self.root.pkey {
+                refs.paths.insert("pkey".into(), key.clone());
+            }
+        }
         let expression = refs.discover(&text);
         refs.resolve(|path| match calls.get(path) {
             Some(call) => scope.scalar_sql(call, self.root, 0, &self.inherited),
@@ -866,6 +892,7 @@ impl<'a> SelectContext<'a> {
             group_by,
             having,
             composition,
+            inactive_order,
         } = options;
         self.composition = composition;
         let derived = matches!(self.kind, Kind::Derived(_));
@@ -894,6 +921,15 @@ impl<'a> SelectContext<'a> {
         }
         .filter(|s| !s.is_empty());
         let dialect = self.table.dialect;
+        let normalize = |text| crate::sql_parameters::flatten_comments(text, dialect);
+        let column_text = normalize(columns)?;
+        let columns = column_text.as_ref();
+        let predicate_text = predicate.map(normalize).transpose()?;
+        let predicate = predicate_text.as_deref();
+        let order_text = order_by.map(normalize).transpose()?;
+        let order_by = order_text.as_deref();
+        let group_by = group_by.as_deref().map(normalize).transpose()?;
+        let having = having.as_deref().map(normalize).transpose()?;
         // Child WHERE bindings are checked in their originating scope.
         let authored_where = match self.kind {
             Kind::Child => None,
@@ -963,6 +999,9 @@ impl<'a> SelectContext<'a> {
             Some(&mut environment_keys),
             &condition,
         )?;
+        if let Some(order) = inactive_order.as_deref() {
+            self.validate_inactive_order(&normalize(order)?, None, columns)?;
+        }
         let order_text = match (
             order_by,
             self.bound_order.take().filter(|_| self.table.raw_sql),
@@ -970,7 +1009,7 @@ impl<'a> SelectContext<'a> {
             (Some(s), Some(order)) => Some(self.lower_selected_order(s, &order, &mut calls)?),
             (Some(s), None) => Some(self.expression(s, "order_by", self.root, &mut calls)?),
             (None, Some(order)) if order.collection.is_some() => {
-                self.validate_scalar_order(&order)?;
+                self.validate_inactive_order(&order.sql, Some(&order), columns)?;
                 None
             }
             (None, _) => None,
@@ -1216,7 +1255,7 @@ impl<'a> SelectContext<'a> {
                 }
             }
         }
-        for column in projection_columns(&columns, ident, &names)? {
+        for column in projection_columns(&columns, ident, &names, self.table.raw_sql)? {
             let parts = split_sql(&column, " AS ")?;
             let mut item = None;
             if parts.len() == 2 {
@@ -1537,6 +1576,7 @@ impl<'a> SelectContext<'a> {
             plan: crate::SelectPlan {
                 dependencies,
                 scoped: None,
+                warnings: Vec::new(),
                 for_update,
                 lock_table,
                 lock_column,
