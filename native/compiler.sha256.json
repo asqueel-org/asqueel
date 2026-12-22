@@ -64,7 +64,7 @@
   "src/hooks/policy.rs": "244950da98d83d7623372ee9057144252e6c506043a2b805cdcd8fe75a9366e1",
   "src/hooks/postgres.rs": "77698ca2f2b58cc329ad63cebff44a4a6b30da51d8d5b9ab26b3a41bd0f0d4a5",
   "src/hooks/sqlite.rs": "507a79f88be648ee8252da1b48a208e5ee8638427b5bd4ff41839b872d7fe9d2",
-  "src/inspect.rs": "3ef8f13be95988776309e1d87aeda280c39bab6534c0ff64ecdb248b0c61e1b8",
+  "src/inspect.rs": "d2dfe26fc38ba44c0b5648c1629c76535dbfd7a6e86ce9e57eec3ad8ea405208",
   "src/lib.rs": "733564e0284f5c6819a8e33d7d431a17f19a77c4d4617d8173e3d51e09eee27b",
   "src/policies.rs": "507ac9986713d388242e11fcdbdc4d014a397ccae57c2ad53855eae301407d3d",
   "src/postgres_fetch.rs": "d998b8540716ec083282ca718f87c03d2976f6a599a09117feff95443afd07a4",
