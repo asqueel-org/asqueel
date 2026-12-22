@@ -6,6 +6,17 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Select the optional Rust schema migration engine with
+  `root.db(migration_engine="rust")`. Python remains the default.
+  The migration and development extras now require asqueel-migration 0.7.0.
+
+### Fixed
+
+- Check the exact RESTRICT error for the PostgreSQL server version
+  and verify referenced attachment files after rollback (#142).
+
 ## [0.11.0] — 2026-12-20
 
 ### Upgrade from 0.10.13

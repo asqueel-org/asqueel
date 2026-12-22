@@ -73,7 +73,7 @@ contents have been reviewed. Uploaded PyPI files cannot be replaced in place.
 
 The wheel requires `genro-bag>=0.28.0`,
 `genro-builders>=0.29.0`, `genro-toolbox[crypto]>=0.22.1` and `genro-tytx>=0.16.4`.
-The `migration` and `dev` extras require `asqueel-migration>=0.6.1`.
+The `migration` and `dev` extras require `asqueel-migration>=0.7.0`.
 Internal tools have minimum versions only: do not add upper bounds to hide
 regressions. Fix incompatibilities with the latest published versions instead.
 CI is deliberately minimal while asqueel evolves: one job on Python 3.12

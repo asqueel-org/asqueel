@@ -11,6 +11,21 @@ pip install 'asqueel[migration]'              # SQLite
 pip install 'asqueel[postgresql,migration]'   # PostgreSQL
 ```
 
+## Select the migration engine
+
+Python is the default and works without the native migration package.
+To use the Rust implementation, install a compatible
+`asqueel-migration-engine` 0.5.x wheel separately and select it when
+declaring the database in the model.
+
+```python
+db = root.db(migration_engine="rust")
+```
+
+This setting applies to schema migration only. A missing or incompatible
+binding raises an error. To return to Python, omit the setting or pass
+`migration_engine="python"`.
+
 ## Migrate from Python
 
 An application creates and evolves its tables from its `AsqueelDb`, on SQLite
@@ -32,7 +47,7 @@ with db.open() as mydb:
 
 Call `mydb.migrate()` directly when no review is needed. It checks conversion
 losses before executing DDL. Asqueel uses the `migration_plan` and `migrate`
-APIs of asqueel-migration 0.6.1. The result adds `execution`, `backups`,
+APIs of asqueel-migration 0.7.0 or later. The result adds `execution`, `backups`,
 `verified` and `remaining` to the plan fields.
 
 Asqueel keeps `migration_plan(analyze=True)` as its default to show conversion
