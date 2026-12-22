@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
-          ref: 2c5873f9eadb5cfe29dcd02b28dda56e253e3910
+          ref: 9f187c6a4d632a4cadcefa195183a40e0d247e37
           persist-credentials: false
       - run: rustc -V && df -k .
       - uses: actions/setup-python@v7.1.0
