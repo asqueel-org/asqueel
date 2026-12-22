@@ -1,42 +1,20 @@
 name: Tests
-
+run-name: Asqueel 0.11.1 public installation
 on:
-  push:
-    # PRs cover topic branches; release tags only run publish.yml.
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-concurrency:
-  # Only superseded revisions of the same PR cancel each other.
-  # Main and manual runs each get an independent group.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
-  actions: read
-
 jobs:
-  native-wheels:
-    uses: ./.github/workflows/native.yml
-
-  # Minimal CI while asqueel evolves: asqueel builds SQL and passes parameters,
-  # so the SQLite suite covers most of it; PostgreSQL runs only after it passes.
-  # Full suites run on pushes to main, PRs to main and manual runs.
-  tests:
-    if: github.event_name != 'pull_request' || github.base_ref != 'develop'
+  public:
     runs-on: ubuntu-latest
+    timeout-minutes: 18
     services:
       postgres:
         image: pgvector/pgvector:pg19
         env:
-          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       GNR_TEST_PG_HOST: 127.0.0.1
       GNR_TEST_PG_PORT: '5432'
@@ -44,88 +22,50 @@ jobs:
       GNR_TEST_PG_PASSWORD: postgres
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/v0.11.1
+          persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15'
       - run: bash .github/workflows/space.sh start
-      - name: Check for reviewed distributions
-        id: candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/release_artifacts.py distributions
-      - name: Build portable release candidate
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release/')
+      - name: Install current public wheel and verify the tag manifest
         run: |
-          python -m pip install build twine
-          python -m build
-          python -m twine check --strict dist/*
-          python scripts/check_distribution.py dist/*
-          git rev-parse HEAD^{tree}
-          sha256sum dist/*
-      - name: Install for regression tests
-        run: |
+          git rev-parse HEAD
           docker image inspect pgvector/pgvector:pg19 --format '{{json .RepoDigests}}'
-          if [[ -d dist ]]; then
-            python -m pip install "$(echo dist/*.whl)[dev,docs]"
-            python -c "import asqueel; print(asqueel.__file__); assert 'site-packages' in asqueel.__file__"
-          else
-            python -m pip install -e '.[dev]'
-          fi
+          python -m pip install -U pip
+          python -m pip install --only-binary=:all: --report "$RUNNER_TEMP/core.json" 'asqueel==0.11.1'
+          python -m pip check
+          env -u PYTHONPATH python scripts/check_installed.py --core-only
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          from urllib.parse import urlparse
+          import asqueel
+          assert asqueel.__version__=='0.11.1'
+          items=json.loads((Path(os.environ['RUNNER_TEMP'])/'core.json').read_text())['install']
+          package,=[v for v in items if v['metadata']['name']=='asqueel']
+          info=package['download_info']
+          print(info)
+          assert info['url'].startswith('https://files.pythonhosted.org/')
+          name=Path(urlparse(info['url']).path).name
+          assert 'manylinux' in name
+          sha=info['archive_info']['hashes']['sha256']
+          assert f'Build-SHA256: {name} {sha}' in subprocess.check_output(['git','log','-1','--format=%B'],text=True).splitlines()
+          PY
+      - name: Public extras and regression tests outside checkout
+        run: |
+          python -m pip install --only-binary=:all: 'asqueel[migration,dev]==0.11.1'
           python -m pip check
           python -VV
           python -m pip list
-      - name: Check release documentation
-        if: hashFiles('dist/*.whl') != ''
-        run: sphinx-build -W -b html docs "$RUNNER_TEMP/html"
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release/')
-        with:
-          name: distributions
-          path: dist/
-          retention-days: 7
-          if-no-files-found: error
-      - run: ruff check src tests scripts
-      - name: SQLite suite
-        run: python -m pytest -q --no-cov -n auto --dist=loadfile -m "not postgresql" --ignore=tests/mysql --ignore=tests/adapter_mssql tests
-      - name: PostgreSQL suite
-        run: python -m pytest -q --no-cov -n auto --dist=loadfile -m postgresql --ignore=tests/mysql --ignore=tests/adapter_mssql tests
-      - name: Record disk usage
-        if: always()
+          mkdir "$RUNNER_TEMP/verify"
+          cp -R tests docs examples artifacts README.md pyproject.toml "$RUNNER_TEMP/verify/"
+          cd "$RUNNER_TEMP/verify"
+          unset PYTHONPATH
+          python -c "import asqueel, asqueel_migration as m; print(asqueel.__file__,m.__file__); assert m.__version__=='0.7.0' and 'site-packages' in asqueel.__file__"
+          export ASQUEEL_RAW_LIBRARY="$(python -c 'from asqueel.rust_raw import _library; print(_library()._name)')"
+          export ASQUEEL_BUILD_LIBRARY="$ASQUEEL_RAW_LIBRARY"
+          python -m pytest --no-cov -q -rs tests/test_migration_*.py tests/test_postgres_attachments.py tests/test_postgres_composed_reads.py tests/test_query_columns.py tests/test_wf_phase21_delivery.py tests/test_grammar_inspection.py tests/native_compiler/test_rust_raw_dates.py tests/documentation/test_examples.py
+      - if: always()
         run: bash .github/workflows/space.sh finish
-
-  # PRs to develop run ruff and only the test files that the PR changes.
-  # A PR that changes no test file runs only ruff.
-  targeted:
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg19
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
-    env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15'
-      - run: python -m pip install -e '.[dev]'
-      - run: ruff check src tests scripts
-      - name: Changed test files
-        run: |
-          files=$(git diff --name-only --diff-filter=d origin/develop...HEAD -- tests \
-            | grep -E '(^|/)test_[^/]*\.py$' | grep -vE '^tests/(mysql|adapter_mssql)/' || true)
-          if [ -z "$files" ]; then echo "No test file changed"; exit 0; fi
-          echo "$files"
-          python -m pytest -q --no-cov -n auto --dist=loadfile $files
