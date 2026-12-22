@@ -114,7 +114,15 @@ def reference_python(requests, fixture):
         shared.close()
 
 
-def postgres_statement(plan):
+def postgres_statement(plan, lang):
+    if lang == "rust":
+        return plan["sql"], plan["params"]
+    if lang == "python":
+        # psycopg uses named slots even when the query repeats a value.
+        sql = re.sub(r"(?<!:):([A-Za-z_]\w*)", lambda m: f"%({m[1]})s",
+                     plan["sql"].replace("%", "%%"))
+        return sql, plan["params"]
+    assert lang == "js"
     # This corpus uses simple named scalar placeholders, no SQL literals containing colons.
     slots = {}
 
@@ -179,7 +187,7 @@ def main():
         for lang, r in [("python", py), ("js", js), ("rust", rs)]:
             assert r["names"] == names, (case["name"], lang, names, r["names"])
             assert json.dumps(r["rows"]) == json.dumps(rows), (case["name"], lang, rows, r["rows"])
-            sql, params = (postgres_statement(plan) if PG and lang == "js"
+            sql, params = (postgres_statement(plan, lang) if PG
                            else (plan["sql"], plan["params"]))
             assert r["sql"] == sql, (case["name"], lang, r["sql"], sql)
             assert r["params"] == params, (
