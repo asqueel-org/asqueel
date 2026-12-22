@@ -74,7 +74,8 @@ the complete row, as above, or only the columns to change with their key:
 `customer.update({"id": 3, "name": "Katherine Johnson"})`. Without `old_record`
 the update raises `ValueError` when a relation pointing to this table declares
 `onUpdate`: the cycle needs the old key to apply it. The UPDATE does not check
-how many rows it changed.
+how many rows it changed. `old_record` does not detect a value that another
+user changed. For optimistic concurrency, see [record clusters](record-cluster.md).
 
 `insertOrUpdate(record)` reads the row of the record's key with
 `for_update=True` and the query's default filters. Without a row it runs
