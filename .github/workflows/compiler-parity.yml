@@ -28,18 +28,18 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           path: asqueel
-          ref: b5085c2dbc750a0198db9e10589327f3799b0c67
+          ref: 7d2b587fc8579c50bc9599d741fa4c41bf0f7d7b
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-js
-          ref: 4628911691598fd5f2c1f55c53fbdeade3728cae
+          ref: 39ad39da7597edb0ec95f38e68ec13541ec38189
           path: asqueel-js
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
-          ref: 61f3dd2f17dabf285fbbbe6fd9be70c3e0931f14
+          ref: 62038b070108e69c5a7512f695660d2ee2894743
           path: asqueel-rs
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
@@ -62,22 +62,16 @@ jobs:
           run-id: 51117176895
           name: npm-candidates
           path: native-dist
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          repository: asqueel-org/asqueel-js
-          github-token: ${{ github.token }}
-          run-id: 51123335325
-          name: npm-package
-          path: js-dist
       - name: Verify the three heads and the existing native library
         run: |
           bash asqueel/.github/workflows/space.sh start
           python asqueel/scripts/sync_compiler.py --source asqueel-rs
           echo "896f5b5da600733106a71186e6bc2a50a26a63397a6e46849e5ec88674bd7459  asqueel/native/compiler.sha256.json" | sha256sum -c
           mkdir dist
-          cp native-dist/*compiler*.tgz js-dist/dist/*.tgz dist/
+          cp native-dist/*compiler*.tgz dist/
+          (cd asqueel-js && npm pack --ignore-scripts --silent --pack-destination ../dist)
           cd dist
-          echo "3e286193efe2d817fd07993f76b5dd972ae638802a6472ea06d45269965611cb  asqueel-asqueel-js-0.10.2.tgz" > SHA256SUMS
+          sha256sum asqueel-asqueel-js-*.tgz | tee SHA256SUMS
           echo "0bfd5b986063e6a066e1b418622f315276d3a1f5c9c40596fedcee74cee03cba  asqueel-asqueel-compiler-0.1.0-rc.1.tgz" >> SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Exercise tarballs outside both source trees
@@ -99,5 +93,21 @@ jobs:
           cp asqueel-js/test/fixtures/composed-reads.json "$RUNNER_TEMP/asqueel-js/test/fixtures/"
           cd "$RUNNER_TEMP/asqueel-js"
           bash "$GITHUB_WORKSPACE/asqueel-js/native/test-installed.sh"
+      - name: Regression tests on Node and Bun
+        if: always()
+        working-directory: asqueel-js
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund ../dist/*compiler*.tgz
+          node --test test/*.test.js > ../node.log 2>&1 || bad=1
+          bun test ./test/*.test.js > ../bun.log 2>&1 || bad=1
+          grep -E '^ℹ|^✖ ' ../node.log | head -150 || true
+          tail -6 ../bun.log
+          exit ${bad:-0}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: regression
+          path: '*.log'
+          retention-days: 1
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
