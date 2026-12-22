@@ -6,6 +6,24 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] — 2026-12-22
+
+### Added
+
+- Select the optional Rust schema migration engine with
+  `root.db(migration_engine="rust")`. Python remains the default.
+  The migration and development extras now require asqueel-migration 0.7.0.
+  The optional migration binding is distributed separately from the native
+  query compiler.
+
+### Fixed
+
+- Preserve quoted result aliases such as `$id AS "a$$b"` in SQL and
+  result metadata. Keep spacing, field names, relation paths and macro
+  text inside quoted aliases literal.
+- Check the exact RESTRICT error for the PostgreSQL server version
+  and verify referenced attachment files after rollback (#142).
+
 ## [0.11.0] — 2026-12-20
 
 ### Upgrade from 0.10.13

@@ -4,6 +4,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   native:
@@ -15,26 +16,36 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.15'
+      - run: bash .github/workflows/space.sh start
+      - name: Check for reviewed distributions
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_artifacts.py distributions-${{ matrix.os }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+        if: steps.candidate.outputs.reused != 'true'
+      - uses: actions/cache@v6.1.0
+        if: steps.candidate.outputs.reused != 'true'
         with:
           path: |
             ~/.cargo/registry
             target
           key: compiler-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**/*.lock', 'native/**/*.rs', 'native/grammar/*') }}
       - name: Build pinned compiler and syntax inspector
+        if: steps.candidate.outputs.reused != 'true'
         run: |
           cmp docs/guide/expressions.ebnf native/grammar/expressions.ebnf
           cargo build --locked --release --manifest-path native/bindings/Cargo.toml --lib
           cargo build --locked --release --manifest-path native/inspect/Cargo.toml
           cargo test --locked --release --manifest-path native/bindings/optimizer/Cargo.toml
       - name: Build platform wheel
+        if: steps.candidate.outputs.reused != 'true'
         run: |
-          python -m pip install hatchling twine
+          python -m pip install hatchling
           extension=so
           if [ "$(uname)" = Darwin ]; then extension=dylib; fi
           export ASQUEEL_BUILD_LIBRARY="$CARGO_TARGET_DIR/release/libasqueel_raw.$extension"
@@ -47,19 +58,31 @@ jobs:
           else
             cp staging/*.whl dist/
           fi
+      - name: Verify native package
+        run: |
+          python -m pip install twine
+          git rev-parse HEAD^{tree}
+          shasum -a 256 dist/*
           python -m twine check --strict dist/*
           python scripts/check_distribution.py dist/*
       - name: Exercise installed native components
         run: |
           python -m pip install dist/*.whl pytest 'psycopg[binary]'
+          python -m pip check
+          python -VV
+          python -m pip list
           cp tests/native_compiler/test_rust_raw_dates.py tests/test_grammar_inspection.py "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
           python -c "from asqueel.grammar import inspect_clause; assert inspect_clause('1').get_node('columns') is not None"
           export ASQUEEL_RAW_LIBRARY="$(python -c 'from asqueel.rust_raw import _library; print(_library()._name)')"
           export ASQUEEL_BUILD_LIBRARY="$ASQUEEL_RAW_LIBRARY"
           python -m pytest -q test_rust_raw_dates.py test_grammar_inspection.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: 7
           name: distributions-${{ matrix.os }}
           path: dist/*.whl
           if-no-files-found: error
+      - name: Record disk usage
+        if: always()
+        run: bash .github/workflows/space.sh finish

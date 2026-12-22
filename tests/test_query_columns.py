@@ -66,3 +66,42 @@ def test_generated_names_respect_utf8_and_reserved_suffixes():
     assert results == [common + f"_{i:02x}" for i in range(1, 256)]
     with pytest.raises(ValueError, match="No free suffix"):
         aliases(names + [common + "_zzz"])
+
+
+@pytest.mark.parametrize('alias', [
+    'a$$b', '$id', '@missing.name', 'città "AS" $missing', 'x  as  y , z',
+    '#THIS.id', '#ENV(x)', 'x, #TEMPLATE($id)', ':value', 'a "quoted" $id',
+])
+def test_literal_projection_alias(alias):
+    config = SqlDatabaseConfig()
+    root = config.source.db('quoted', implementation='sqlite')
+    root.connection('main', database=':memory:')
+    pkg = root.packages().package('app', sqlprefix=False)
+    state = pkg.table('state', pkey='id')
+    state.column('id', dtype='I')
+    state.column('name', dtype='T')
+    city = pkg.table('city', pkey='id')
+    city.column('id', dtype='I', name_long='Identifier')
+    city.column('state', dtype='I').relation('app.state.id')
+    owner = AsqueelDb(config)
+    try:
+        with owner.open() as db:
+            db.execute('CREATE TABLE state(id integer, name text)').close()
+            db.execute('CREATE TABLE city(id integer, state integer)').close()
+            db.execute("INSERT INTO state VALUES (1, 'West')").close()
+            db.execute('INSERT INTO city VALUES (42, 1)').close()
+            db.commit()
+            table = db.table('app.city')
+            quoted = alias.replace('"', '""')
+            columns = f'$id as "{quoted}", @state.name AS region, CAST($id AS TEXT) AS label'
+            query = table.query(columns)
+            assert query.columns[0] == dict(name=alias, dtype='I', source='app.city.id',
+                                            name_long='Identifier', name_short=None)
+            assert f'AS "{quoted}"' in query.sqltext
+            for selection in (query, query.union(table.query(columns))):
+                assert [c['name'] for c in selection.columns] == [alias, 'region', 'label']
+                row, = selection.fetch()
+                assert list(row.keys()) == [alias, 'region', 'label']
+                assert list(row) == [42, 'West', '42']
+    finally:
+        owner.close()

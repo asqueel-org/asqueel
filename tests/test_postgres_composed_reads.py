@@ -91,3 +91,14 @@ def test_grouped_foreign_key_survives_two_derived_levels(sales):
     assert Counter((row['region'], row['total']) for row in wide.fetch()) == {
         ('North', 150): 1, ('South', 195): 1, (None, 10): 1,
     }
+
+
+def test_literal_aliases_and_real_references_in_same_projection(sales):
+    columns = ('$id AS "@customer_id.name", @customer_id.name AS "$id", '
+               '$amount + :delta AS "total  as  $$ #ENV(test)", $label AS "__asql_alias_0"')
+    query = sales.query(columns, where='$id=:n', n=1, delta=7)
+    names = ['@customer_id.name', '$id', 'total  as  $$ #ENV(test)', '__asql_alias_0']
+    assert [field['name'] for field in query.columns] == names
+    row, = query.fetch()
+    assert list(row.keys()) == names
+    assert list(row) == [1, 'North', 107, 'Ada']

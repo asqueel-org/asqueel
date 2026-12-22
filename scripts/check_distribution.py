@@ -1,10 +1,12 @@
 """Validate Asqueel artifacts before upload."""
 import sys
 import tarfile
+import tomllib
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
+version = tomllib.loads((Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text())['project']['version']
 for filename in sys.argv[1:]:
     path = Path(filename)
     if path.suffix == '.whl':
@@ -17,6 +19,7 @@ for filename in sys.argv[1:]:
             raw = archive.extractfile(next(n for n in names if n.endswith('/PKG-INFO'))).read()
     metadata = BytesParser().parsebytes(raw)
     assert metadata['Name'] == 'asqueel'
+    assert metadata['Version'] == version, 'Distribution version differs from pyproject.toml'
     assert not any('genro_sql/' in n for n in names)
     for required in ('__init__.py', 'py.typed'):
         assert any(('/' + n).endswith('/asqueel/' + required) for n in names), required

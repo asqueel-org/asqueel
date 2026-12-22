@@ -10,6 +10,8 @@ Legacy reference: ``gnrsqlmigration/orm_extractor.py`` on ``origin/develop``:
 """
 from __future__ import annotations
 
+import json
+import shutil
 from uuid import uuid4
 
 import psycopg
@@ -163,10 +165,10 @@ def test_indexed_dict_with_an_unknown_option_is_refused():
 # foreignKeys=False (SQLite)
 # ---------------------------------------------------------------------------
 
-def _sqlite_recipe(path):
+def _sqlite_recipe(path, **db_options):
     class Recipe(SqlDatabaseConfig):
         def main(self, root):
-            db = root.db()
+            db = root.db(**db_options)
             db.connection(name=str(path), implementation='sqlite')
             tables = db.packages().package('app', sqlschema='app', sqlprefix=False).tables()
             customer = tables.table('customer', pkey='id').columns()
@@ -362,6 +364,7 @@ def test_migrate_still_refuses_skipped_changes_before_any_ddl(tmp_path):
         changed.closeConnection()
 
 
+@pytest.mark.migration_engine('python')
 def test_direct_migration_validates_once_and_reads_only_as_needed(tmp_path):
     from unittest.mock import patch
 
@@ -383,6 +386,115 @@ def test_direct_migration_validates_once_and_reads_only_as_needed(tmp_path):
                 assert read.call_count == expected_reads
     finally:
         db.closeConnection()
+
+
+@pytest.mark.migration_engine('rust')
+def test_direct_migration_on_the_rust_engine_validates_once_and_reads_only_as_needed(tmp_path):
+    """The Rust counterpart of the test above.
+
+    The Rust engine validates and reads the catalog inside one request; the
+    Python validator and reader must not run. Each migrate is one request.
+    The results equal those of the Python engine on the same database file:
+    the first migrate applies and verifies the changes, the second finds no
+    change and applies nothing.
+    """
+    from unittest.mock import patch
+
+    engine = pytest.importorskip('asqueel_migration_engine')
+    from asqueel_migration import StructureValidator
+    from asqueel_migration.migrator import SqlMigrator
+
+    # The plan identifiers include the file name: both engines use the same
+    # folder, emptied before each run (the schema app is a second file there).
+    folder = tmp_path / 'direct'
+    path = folder / 'direct.db'
+    results = {}
+    for name in ('python', 'rust'):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        db = AsqueelDb(_sqlite_recipe(path, migration_engine=name))
+        requests = []
+        run = engine.run
+
+        def counted(job, session=None, requests=requests, run=run):
+            requests.append(json.loads(job)['request']['op'])
+            return run(job, session)
+
+        try:
+            db.config.builder.render(mode='migration')
+            with patch.object(engine, 'run', counted), patch.object(
+                    StructureValidator, 'validate', autospec=True,
+                    side_effect=StructureValidator.validate) as validate, patch.object(
+                    SqlMigrator, 'extractSql', autospec=True, side_effect=SqlMigrator.extractSql) as read:
+                results[name] = [db.migrate(foreignKeys=False) for _ in range(2)]
+        finally:
+            db.closeConnection()
+        if name == 'rust':
+            assert requests == ['migrate', 'migrate']
+            assert validate.call_count == 0
+            assert read.call_count == 0
+        else:
+            assert requests == []
+            assert (validate.call_count, read.call_count) == (2, 3)
+    assert results['rust'] == results['python']
+    first, second = results['rust']
+    assert first['sql'] and first['verified'] and first['remaining']['empty']
+    assert second['empty'] and second['sql'] == ''
+
+
+@pytest.mark.migration_engine('rust')
+def test_rust_engine_errors_reach_the_caller_as_with_python(tmp_path):
+    """An error inside the Rust engine reaches the test as the Python engine raises it."""
+    pytest.importorskip('asqueel_migration_engine')
+    outcomes = {}
+    for name in ('python', 'rust'):
+        path = tmp_path / name / 'errors.db'
+        path.parent.mkdir()
+        db = AsqueelDb(_sqlite_recipe(path, migration_engine=name))
+        try:
+            plan = db.migration_plan(foreignKeys=False)
+            with pytest.raises(MigrationError) as stale:
+                db.migrate(expected_plan='0' * 64, foreignKeys=False)
+            db.migrate(expected_plan=plan, foreignKeys=False)
+        finally:
+            db.closeConnection()
+        data = AsqueelDb(_sqlite_recipe(path, migration_engine=name)).open()
+        try:
+            data.execute("INSERT INTO app.invoice (id, customer_id) VALUES (1, 7), (2, 7)")
+            data.commit()
+        finally:
+            data.closeConnection()
+        unique = AsqueelDb(_unique_customer_recipe(path, migration_engine=name))
+        try:
+            with pytest.raises(MigrationError) as failed:
+                unique.migrate(foreignKeys=False)
+        finally:
+            unique.closeConnection()
+        cause = failed.value.__cause__
+        outcomes[name] = (type(stale.value.__cause__).__name__, str(stale.value),
+                          type(cause).__name__, str(cause).replace(str(tmp_path / name), '<dir>'),
+                          type(cause.original_error).__module__, type(cause.original_error).__name__,
+                          str(cause.original_error), cause.original_error.sqlite_errorcode)
+    assert outcomes['rust'] == outcomes['python']
+    assert outcomes['rust'][:3] == ('StaleMigrationPlan', 'The migration plan changed; request and review '
+                                    'a new plan', 'MigrationExecutionError')
+    assert outcomes['rust'][4:6] == ('sqlite3', 'IntegrityError')
+
+
+def _unique_customer_recipe(path, **db_options):
+    class Recipe(SqlDatabaseConfig):
+        def main(self, root):
+            db = root.db(**db_options)
+            db.connection(name=str(path), implementation='sqlite')
+            tables = db.packages().package('app', sqlschema='app', sqlprefix=False).tables()
+            customer = tables.table('customer', pkey='id').columns()
+            customer.column('id', dtype='L')
+            invoice = tables.table('invoice', pkey='id')
+            columns = invoice.columns()
+            columns.column('id', dtype='L')
+            columns.column('customer_id', dtype='L')
+            invoice.indexes().index(name='invoice_customer_key', columns='customer_id', unique=True)
+    return Recipe
 
 
 def test_reviewed_plan_requires_the_same_options_and_catalog(tmp_path):

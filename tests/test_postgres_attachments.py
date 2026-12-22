@@ -162,9 +162,14 @@ def test_replacement_and_guards(shared):
         with pytest.raises(errors.UniqueViolation):
             doc.addAttachment(1, file_id=one['file_id'])
         db.rollback()
-        with pytest.raises(errors.ForeignKeyViolation):
+        # PostgreSQL 18 split RESTRICT (23001) from other FK violations (23503).
+        version = int(db.execute('SHOW server_version_num').fetchone()[0])
+        violation = errors.RestrictViolation if version >= 180000 else errors.ForeignKeyViolation
+        with pytest.raises(violation):
             db.execute('DELETE FROM _asql_.attachment_file').close()
         db.rollback()
+        for attachment in (one, two):
+            assert state(db, attachment['file_id'])['ref_count'] == 1
         with pytest.raises(errors.RaiseException, match='immutable'):
             db.execute("UPDATE _asql_.attachment_file SET filepath='x'").close()
         db.rollback()
