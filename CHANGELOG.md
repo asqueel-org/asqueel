@@ -6,6 +6,12 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Synchronize the optional native read compiler, PostgreSQL optimizer and
+  expression inspector with asqueel-rs. Verify the bundled sources and
+  dependency locks before native wheel builds. Python remains the default.
+
 ## [0.11.1] — 2026-12-22
 
 ### Added

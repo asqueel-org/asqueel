@@ -21,6 +21,8 @@ jobs:
         with:
           python-version: '3.15'
       - run: bash .github/workflows/space.sh start
+      - name: Verify native compiler snapshot
+        run: python scripts/sync_compiler.py
       - name: Check for reviewed distributions
         id: candidate
         env:

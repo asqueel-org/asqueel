@@ -18,7 +18,10 @@ pub(crate) fn code_ranges(
         .filter(move |m| {
             m.as_str().starts_with(['"', '`'])
                 || (m.as_str().starts_with('$') && m.as_str().len() > 1)
-                || (!include_literals && m.as_str().starts_with('\''))
+                || (!include_literals
+                    && (m.as_str().starts_with('\'')
+                        || m.as_str().starts_with("E'")
+                        || m.as_str().starts_with("e'")))
                 || m.as_str().starts_with("--")
                 || m.as_str().starts_with("/*")
         })
@@ -362,8 +365,10 @@ pub(super) fn encode(s: &str, role: &str) -> Result<Encoded, Error> {
             _ if prev.eq_ignore_ascii_case("AS") && mode != "sql" => {
                 code = if word.starts_with('"') {
                     "QUOTED_NAME"
-                } else {
+                } else if crate::word(word) {
                     "WORD"
+                } else {
+                    return Err(Error::Query(format!("Invalid result alias {word}")));
                 }
             }
             "*" if matches!(mode, "columns" | "to_json" | "to_xml")

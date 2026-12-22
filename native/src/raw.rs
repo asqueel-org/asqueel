@@ -46,6 +46,11 @@ enum Step {
         table: String,
         options: serde_json::Map<String, Value>,
     },
+    Search {
+        table: String,
+        method: SearchMethod,
+        options: serde_json::Map<String, Value>,
+    },
     Derived {
         parent: usize,
         options: serde_json::Map<String, Value>,
@@ -62,14 +67,72 @@ enum Step {
     },
 }
 
-fn with_options<'a>(
+#[derive(Clone, Copy, serde::Deserialize)]
+enum SearchMethod {
+    #[serde(rename = "tsQuery")]
+    Text,
+    #[serde(rename = "vectorQuery")]
+    Vector,
+    #[serde(rename = "hybridQuery")]
+    Hybrid,
+}
+
+impl SearchMethod {
+    fn build(
+        self,
+        table: &Table,
+        mut args: serde_json::Map<String, Value>,
+    ) -> Result<crate::SqlQuery<'_>, Error> {
+        for name in args.keys() {
+            if matches!(name.as_str(), "where" | "for_update")
+                || (name == "order_by" && !matches!(self, Self::Text))
+            {
+                return Err(Error::Query(format!("Unsupported search option {name}")));
+            }
+        }
+        let mut field = || match args.remove("field") {
+            Some(Value::String(field)) => Ok(field),
+            _ => Err(Error::Query("Expected search field".into())),
+        };
+        let (mut query, bindings) = match self {
+            Self::Text => {
+                let text = args.remove("querystring").unwrap_or(Value::Null);
+                let (opts, bindings) =
+                    split_options(args, &["condition", "field", "language", "rank", "snippet"]);
+                (table.ts_query(text, opts)?, bindings)
+            }
+            Self::Vector => {
+                let field = field()?;
+                let vector = args
+                    .remove("vector")
+                    .ok_or_else(|| Error::Query("Expected vector".into()))?;
+                let (opts, bindings) = split_options(args, &["condition"]);
+                (table.vector_query(&field, vector, opts)?, bindings)
+            }
+            Self::Hybrid => {
+                let field = field()?;
+                let text = args
+                    .remove("querystring")
+                    .ok_or_else(|| Error::Query("Expected querystring".into()))?;
+                let vector = args.remove("vector").filter(|v| !v.is_null());
+                let (opts, bindings) =
+                    split_options(args, &["condition", "language", "mode", "candidates"]);
+                (table.hybrid_query(text, &field, vector, opts)?, bindings)
+            }
+        };
+        query.bind_search_inputs(&bindings);
+        Ok(query)
+    }
+}
+
+fn split_options(
     args: serde_json::Map<String, Value>,
-    build: impl FnOnce(Kwargs<QueryArg>) -> crate::SqlQuery<'a>,
-) -> crate::SqlQuery<'a> {
+    extra: &[&'static str],
+) -> (Kwargs<QueryArg>, Vec<(String, Value)>) {
     let mut options = Vec::new();
     let mut bindings = Vec::new();
     for (name, value) in args {
-        if let Some(key) = OPTIONS.iter().copied().find(|k| *k == name) {
+        if let Some(key) = OPTIONS.iter().chain(extra).copied().find(|k| *k == name) {
             options.push((key, QueryArg::Json(value)));
         } else {
             // Validate reserved names, duplicates and actual use in compile_scope,
@@ -77,6 +140,14 @@ fn with_options<'a>(
             bindings.push((name, value));
         }
     }
+    (options, bindings)
+}
+
+fn with_options<'a>(
+    args: serde_json::Map<String, Value>,
+    build: impl FnOnce(Kwargs<QueryArg>) -> crate::SqlQuery<'a>,
+) -> crate::SqlQuery<'a> {
+    let (options, bindings) = split_options(args, &[]);
     let mut query = build(options);
     query.bindings = bindings;
     query
@@ -161,7 +232,7 @@ impl RawCompiler {
             return Err(Error::Composition("Expected 1 to 256 query steps".into()));
         }
         for step in &steps {
-            if let Step::Table { table, .. } = step {
+            if let Step::Table { table, .. } | Step::Search { table, .. } = step {
                 let t = match self.tables.entry(table.clone()) {
                     std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::btree_map::Entry::Vacant(e) => {
@@ -180,6 +251,11 @@ impl RawCompiler {
                     table,
                     options: opts,
                 } => with_options(opts, |args| self.tables[&table].sql_query(args)),
+                Step::Search {
+                    table,
+                    method,
+                    options,
+                } => method.build(&self.tables[&table], options)?,
                 Step::Derived {
                     parent,
                     options: opts,
@@ -242,14 +318,16 @@ impl RawCompiler {
             .scoped
             .as_ref()
             .map(|s| json!({"targets":s.targets,"missing":s.missing,"fixed":s.fixed}));
-        Ok(
-            json!({"compiler":"asqueel-rust-raw/1","dialect":self.dialect,
+        let mut response = json!({"compiler":"asqueel-rust-raw/1","dialect":self.dialect,
             "sql":p.sql,"params":p.params,"columns":p.columns,
             "input_parameters":p.input_parameters,"local_parameters":p.local_parameters(),
             "environment_keys":p.environment_keys,"evaluate_bag_columns":p.evaluate_bag_columns,
             "for_update":p.for_update,"lock_table":p.lock_table,"lock_column":p.lock_column,
-            "scopes":scopes,"dependencies":p.dependencies}),
-        )
+            "scopes":scopes,"dependencies":p.dependencies});
+        if !p.warnings.is_empty() {
+            response["warnings"] = json!(p.warnings);
+        }
+        Ok(response)
     }
 }
 

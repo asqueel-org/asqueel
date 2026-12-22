@@ -354,3 +354,22 @@ pub(super) fn fuse(text: Rows, vector: Rows) -> Result<Rows, Error> {
         origins,
     })
 }
+
+impl SqlQuery<'_> {
+    /// Keyword parameters supplied to a search belong to its candidate
+    /// reads. In fusion both branches need the input before scopes are
+    /// renamed. The outer page must not capture the binding.
+    pub(crate) fn bind_search_inputs(&mut self, values: &[(String, Value)]) {
+        match &mut self.source {
+            super::Source::Table => self.bindings.extend_from_slice(values),
+            super::Source::Derived(parent) => parent.bind_search_inputs(values),
+            super::Source::Set(_, left, right) => {
+                left.bind_search_inputs(values);
+                right.bind_search_inputs(values);
+            }
+            super::Source::Cte(_, _, parent) => {
+                std::sync::Arc::make_mut(parent).bind_search_inputs(values)
+            }
+        }
+    }
+}

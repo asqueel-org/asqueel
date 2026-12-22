@@ -133,6 +133,7 @@ impl crate::CompiledQuery {
             evaluate_bag_columns: Vec::new(),
             live: None,
             dependencies: Default::default(),
+            warnings: Vec::new(),
             expansion: None,
             parameter_targets: Default::default(),
             for_update: None,
@@ -178,6 +179,7 @@ impl crate::CompiledQuery {
             params,
             live: None,
             dependencies: Default::default(),
+            warnings: Vec::new(),
             expansion: None,
             parameter_targets: Default::default(),
             ..self.clone()
