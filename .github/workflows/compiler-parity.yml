@@ -9,14 +9,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/compiler
       PYTHON: python
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           path: asqueel
           persist-credentials: false
-      - run: bash asqueel/.github/workflows/space.sh start
+      - run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/compiler" >> "$GITHUB_ENV"
+          bash asqueel/.github/workflows/space.sh start
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-js
