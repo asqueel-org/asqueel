@@ -1,7 +1,7 @@
 # Release Asqueel
 
 Distribution: `asqueel`. Python package: `asqueel`.
-Repository: `asqueel-org/asqueel`. Release version: `0.11.0`.
+Repository: `asqueel-org/asqueel`. Release version: `0.11.1`.
 See [CHANGELOG.md](CHANGELOG.md) for compatibility notes. Preparing and verifying
 the artifacts does not publish them.
 
@@ -40,7 +40,7 @@ or a `PYTHONPATH` pointing to either repository:
 
 ```sh
 python -m venv /tmp/asqueel-release-check
-/tmp/asqueel-release-check/bin/python -m pip install --index-url https://pypi.org/simple 'dist/asqueel-0.11.0-py3-none-any.whl[dev]' pytest-cov
+/tmp/asqueel-release-check/bin/python -m pip install --index-url https://pypi.org/simple 'dist/asqueel-0.11.1-py3-none-any.whl[dev]' pytest-cov
 /tmp/asqueel-release-check/bin/python -m pip check
 env -u PYTHONPATH /tmp/asqueel-release-check/bin/python scripts/check_installed.py --workers 2
 ```
@@ -110,11 +110,22 @@ not start a second copy. A newer revision cancels the previous run of that same
 PR; main and manual runs remain independent. The required job names and test
 coverage are unchanged.
 
-Version tags trigger only `publish.yml`, which builds, validates and smoke-tests
-the distributions before uploading them. They do not restart the full test
-matrix. Publish from the verified release commit. Use `workflow_dispatch` only
-when an additional full test run is deliberately needed; prefer rerunning a
-failed job instead of starting a duplicate run on the same commit.
+For a release, open a PR from a `release/` branch to main. Check the
+successful Tests run, the tested Git tree, and the SHA-256 of each of the
+four distributions independently. Put the following lines in the merge
+commit body, with one digest line per file.
+
+```text
+Build-Run: <Tests run ID>
+Build-Tree: <full Git tree ID>
+Build-SHA256: <filename> <SHA-256>
+```
+
+Merge with the same tree. Main and the tag verify the recorded tree and
+file digests before using the packages. Tag that exact commit after main
+passes. The tag requires these fields and reuses the tested distributions
+within the seven-day artifact retention period. Never promote a build from
+an untrusted branch. Manual dispatch builds for verification only.
 
 Read the Docs project/account
 configuration is independent of the checked-in Sphinx configuration.
@@ -122,7 +133,7 @@ configuration is independent of the checked-in Sphinx configuration.
 ## Optional native wheels
 
 The reusable native workflow builds Linux x86-64 and macOS ARM64 wheels
-on PRs, on main and on release tags. It compiles the vendored sources
+on PRs and ordinary pushes to main. Release merges and tags retest the approved wheels. It compiles the vendored sources
 under `native/` with locked dependencies, repairs the Linux wheel, and
 executes the installed compiler and syntax inspector outside the checkout.
 The publishing job requires both platform jobs and the portable build.

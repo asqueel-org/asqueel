@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   native-wheels:
@@ -15,7 +16,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       # Before PyPI: a tag without its CHANGELOG.md section stops here.
       - name: Extract the changelog section of the tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -27,13 +28,20 @@ jobs:
       # Outside the checkout, so the sdist does not pick it up.
       - name: Upload the release notes
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: 7
           name: release-notes
           path: ${{ runner.temp }}/release-notes.md
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.15'
+      - run: bash .github/workflows/space.sh start
+      - name: Check for reviewed distributions
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_artifacts.py distributions
       - run: python -m pip install build twine
       - name: Verify version tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -45,6 +53,8 @@ jobs:
           assert os.environ['GITHUB_REF_NAME'] == f'v{version}', 'Tag/version mismatch'
           PYCODE
       - run: python -m build
+        if: steps.candidate.outputs.reused != 'true'
+      - run: sha256sum dist/*
       - run: python -m twine check --strict dist/*
       - run: python scripts/check_distribution.py dist/*
       - name: Smoke-test wheel and source distribution
@@ -55,10 +65,14 @@ jobs:
             "$smoke_dir/bin/python" -m pip install "$artifact"
             (cd /tmp && "$smoke_dir/bin/python" -c "import asqueel; from importlib.metadata import version; assert asqueel.__version__ == version('asqueel')")
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
+          retention-days: 7
           name: distributions
           path: dist/
+      - name: Record disk usage
+        if: always()
+        run: bash .github/workflows/space.sh finish
 
   publish:
     needs: [build, native-wheels]
@@ -70,12 +84,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: distributions*
           merge-multiple: true
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
 
   github-release:
     needs: publish
@@ -84,12 +98,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: distributions*
           merge-multiple: true
           path: dist/
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-notes
       - name: Create the GitHub Release
