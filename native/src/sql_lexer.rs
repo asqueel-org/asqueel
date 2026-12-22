@@ -1,6 +1,29 @@
-//! SQL token boundaries shared by the compiler and the standalone syntax inspector.
+//! SQL token boundaries shared by the compiler and the standalone inspector.
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
+
+pub(crate) fn word(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+}
+
+pub(crate) const ESCAPE_BODY: &str = r"[eE]'(?:\\[\s\S]|''|[^'\\])*";
+static ESCAPE_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^{ESCAPE_BODY}'")).unwrap());
+
+/// E-prefixed SQL text has backslash escapes as well as doubled quotes.
+/// A terminal e in a longer identifier is not a string prefix.
+pub(crate) fn escape_end(sql: &str, start: usize) -> Option<usize> {
+    let tail = &sql[start..];
+    if !(tail.starts_with("E'") || tail.starts_with("e'"))
+        || sql[..start].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    {
+        return None;
+    }
+    ESCAPE_LITERAL
+        .find(tail)
+        .map(|literal| start + literal.end())
+}
+
 pub(crate) const DOLLAR_TAG: &str = r"\$(?:[\w&&\D]\w*)?\$";
 static OPEN_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{DOLLAR_TAG}")).unwrap());
 
@@ -51,6 +74,8 @@ pub(crate) fn sql_tokens<'a>(
         let start = m.start();
         pos = if m.as_str() == "$" {
             dollar_end(sql, start).unwrap_or(m.end())
+        } else if matches!(m.as_str(), "E" | "e") {
+            escape_end(sql, start).unwrap_or(m.end())
         } else {
             m.end()
         };

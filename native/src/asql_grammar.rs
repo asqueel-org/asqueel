@@ -710,10 +710,14 @@ fn native_clauses_do_not_supply_logical_evidence() {
         let native = parse(sql, role).unwrap();
         assert_eq!(native.kind, kind);
         assert!(!native.logical(), "{role}: {sql}");
-        let literal = "$tag$@items.count(), $id #ENV(missing) :hidden '$tag$";
-        let opaque = parse(literal, role).unwrap();
-        assert_eq!(opaque.kind, kind);
-        assert!(!opaque.logical(), "{role}: {literal}");
+        for literal in [
+            "$tag$@items.count(), $id #ENV(missing) :hidden '$tag$",
+            r"E'it\'s @items.count(), $id #ENV(missing) :hidden'",
+        ] {
+            let opaque = parse(literal, role).unwrap();
+            assert_eq!(opaque.kind, kind);
+            assert!(!opaque.logical(), "{role}: {literal}");
+        }
         let logical = parse("$id", role).unwrap();
         assert_eq!(logical.kind, kind);
         assert!(logical.logical(), "{role}");
@@ -912,7 +916,7 @@ pub(crate) fn parts(nodes: &[Node]) -> impl Iterator<Item = &[Node]> {
 
 #[test]
 fn canonical_cases() {
-    let data = std::fs::read_to_string("tests/parol_cases.tsv").unwrap();
+    let data = include_str!("../tests/parol_cases.tsv");
     let mut failures = Vec::new();
     for (i, line) in data.lines().enumerate() {
         let mut cols = line.splitn(3, '\t');
@@ -933,7 +937,7 @@ fn canonical_cases() {
                 i + 1,
                 result
                     .err()
-                    .map(|e| e.to_string().chars().take(120).collect::<String>())
+                    .map(|e| format!("{e:?}").chars().take(120).collect::<String>())
             ));
         }
     }
@@ -987,7 +991,7 @@ fn reference_probes(
 #[test]
 fn branch_mutations() {
     use std::collections::BTreeMap;
-    let corpus = std::fs::read_to_string("tests/parol_cases.tsv").unwrap();
+    let corpus = include_str!("../tests/parol_cases.tsv");
     let mut witnesses = BTreeMap::new();
     for (i, line) in corpus.lines().enumerate() {
         let mut cols = line.splitn(3, '\t');

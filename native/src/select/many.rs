@@ -71,7 +71,7 @@ pub(super) struct AggregateColumn<'a> {
 type Projections<'a> = (Cow<'a, str>, BTreeMap<String, AggregateColumn<'a>>);
 
 fn label(name: &str) -> Result<String, Error> {
-    if symbol(name) {
+    if crate::word(name) {
         return Ok(name.to_owned());
     }
     if name.len() > 2 && super::QUOTED_NAME.is_match(name) {

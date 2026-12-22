@@ -6,7 +6,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 const OPTIONS:&str="'StartSel=<mark>, StopSel=</mark>, MaxWords=20, MinWords=5, MaxFragments=99, FragmentDelimiter=<hr/>'";
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Search {
     vectors: BTreeMap<String, (String, String)>,
     channels: BTreeMap<String, (String, String, String)>,

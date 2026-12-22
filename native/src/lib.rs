@@ -2,6 +2,7 @@
 use genro_bag::{Bag, BagNode};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use sql_lexer::word;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -49,10 +50,32 @@ pub(crate) struct ScopeBindings {
     fixed: std::collections::BTreeSet<String>,
 }
 
+/// A query keyword that was not consumed in its own SELECT scope.
+/// Values are deliberately omitted, including for environment bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnusedQueryParameterWarning {
+    pub name: String,
+    pub input_parameters: Vec<String>,
+}
+
+impl std::fmt::Display for UnusedQueryParameterWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "query keyword '{}' is not used by the query; its parameters are: {}",
+            self.name,
+            self.input_parameters.join(", ")
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SelectPlan {
     #[serde(skip)]
     pub dependencies: SelectDependencies,
+    /// Unused direct keywords in scope order, sorted by name within a scope.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<UnusedQueryParameterWarning>,
     #[serde(skip)]
     scoped: Option<ScopeBindings>,
     /// Python plan.for_update, lock_table and lock_column: the SQLite
@@ -95,6 +118,9 @@ impl SelectPlan {
 pub struct CompiledQuery {
     #[serde(skip)]
     pub dependencies: SelectDependencies,
+    /// The warnings emitted by the named plan, retained across rebindings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<UnusedQueryParameterWarning>,
     /// Public input to each independently scoped SQL binding, in branch order.
     #[serde(skip)]
     pub parameter_targets: BTreeMap<String, Vec<String>>,
@@ -233,6 +259,7 @@ fn ident(text: &str) -> Result<String, Error> {
     Ok(format!("\"{}\"", text.replace('"', "\"\"")))
 }
 
+/// Expression grammar WORD. Model identifiers use the narrower symbol rule.
 fn symbol(name: &str) -> bool {
     let mut chars = name.bytes();
     chars

@@ -1,0 +1,67 @@
+name: Isolated compiler parity
+on:
+  push:
+    branches: ['ci/compiler-parity-*']
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/compiler
+      PYTHON: python
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: asqueel
+          persist-credentials: false
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-js
+          ref: e26a28ae88038ffef365d0467c50ea16b80c158a
+          path: asqueel-js
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15'
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare isolated consumers
+        run: |
+          cp -R asqueel/native asqueel-rs
+          cp -R asqueel/compiler-test/rs/. asqueel-rs/
+          cp -R asqueel/compiler-test/js/. asqueel-js/
+          python -m pip install asqueel==0.11.1 pytest
+          python -m pip freeze
+          (cd asqueel-js && npm ci && npm run update:tools && npm ls --depth=0)
+          (cd asqueel && python -m pytest --noconftest -o addopts= -q tests/test_compiler_snapshot.py)
+          python --version && node -v && bun -v && cargo --version
+          sha256sum asqueel/native/compiler.sha256.json
+      - name: Build once and test Node, Python and native Rust
+        run: |
+          ASQUEEL_PARITY_REPORT="$RUNNER_TEMP/node.json" sh asqueel-rs/bindings/verify.sh
+          sha256sum asqueel-js/native/build/* "$CARGO_TARGET_DIR/release/examples/sqlite"
+      - name: Check Bun and both JS compiler paths
+        run: |
+          export ASQUEEL_RAW_ADDON="$PWD/asqueel-js/native/build/raw.node"
+          export ASQUEEL_RAW_LIBRARY="$PWD/asqueel-js/native/build/libasqueel_raw.so"
+          ASQUEEL_PARITY_REPORT="$RUNNER_TEMP/bun.json" JS_RUNTIME=bun python asqueel-rs/bindings/parity/check.py
+          cmp "$RUNNER_TEMP/node.json" "$RUNNER_TEMP/bun.json"
+          sha256sum "$RUNNER_TEMP/node.json"
+          cd asqueel-js
+          for compiler in js rust_raw; do
+            export ASQUEEL_TEST_READ_COMPILER=$compiler
+            node --test test/query-columns.test.js test/composed-reads.test.js
+            bun test test/query-columns.test.js test/composed-reads.test.js
+          done
+      - name: Rust optimizer and Bag regression tests
+        run: cargo test --locked --release --manifest-path asqueel-rs/bindings/optimizer/Cargo.toml
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
