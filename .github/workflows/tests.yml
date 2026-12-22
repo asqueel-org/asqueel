@@ -1,5 +1,5 @@
 name: Tests
-run-name: Asqueel with public Migration 0.7.0 and PostgreSQL 19
+run-name: Develop regression suites with Migration 0.7.0
 on:
   workflow_dispatch:
 permissions:
@@ -11,6 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [python, rust]
+        suite: ['not postgresql', 'postgresql']
     runs-on: ubuntu-latest
     timeout-minutes: 35
     services:
@@ -89,9 +90,19 @@ jobs:
       - name: Lint
         if: matrix.mode == 'python'
         run: ruff check src tests scripts
-      - name: Selection and migration in Asqueel
-        if: always() && steps.install.outcome == 'success'
-        run: python -m pytest --no-cov -v tests/test_migration_engine.py tests/test_migration_legacy.py tests/test_postgres_attachments.py tests/test_wf_phase21_delivery.py tests/documentation/test_examples.py
+      - name: Regression tests
+        if: always() && !cancelled() && steps.install.outcome == 'success'
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          args=(-n auto --dist=loadfile)
+          if [[ $MODE == rust ]]; then
+            export PYTHONPATH="$PWD/engine/tests/asqueel_plugin"
+            args=(-p asqueel_rust_engine)
+          fi
+          python -m pytest -q -rs --no-cov "${args[@]}" -m "$SUITE" --ignore=tests/mysql --ignore=tests/adapter_mssql tests | tee "$RUNNER_TEMP/result"
+          if [[ $MODE == rust ]]; then grep -E ', [1-9][0-9]* on the Rust engine' "$RUNNER_TEMP/result"; fi
       - name: Disk
         if: always()
         run: |
