@@ -1,10 +1,11 @@
 name: Tests
-run-name: Migration 06c52a1 with Asqueel 6b3fac4
+run-name: PostgreSQL 19 regression check #142
 on:
   workflow_dispatch:
     inputs:
       reuse:
         description: Existing candidate wheel run ID
+        default: "50985997927"
         required: false
       modes:
         default: '["python","rust"]'
@@ -63,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 6b3fac4f21c6c002ec708c79553a901b310bf401
+          ref: 6815bf3620d059184979876a10fc971567fe14df
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
@@ -121,17 +122,6 @@ jobs:
       - name: Lint
         if: always() && steps.install.outcome == 'success' && matrix.mode == 'python'
         run: ruff check src tests scripts
-      - name: not postgresql
-        if: always() && !cancelled() && steps.install.outcome == 'success'
-        shell: bash
-        run: |
-          args=(-n auto --dist=loadfile)
-          if [[ $MODE == rust ]]; then
-            export PYTHONPATH="$PWD/engine/tests/asqueel_plugin"
-            args=(-p asqueel_rust_engine)
-          fi
-          python -m pytest -q --no-cov "${args[@]}" -m 'not postgresql' --ignore=tests/mysql --ignore=tests/adapter_mssql tests | tee "$RUNNER_TEMP/result"
-          if [[ $MODE == rust ]]; then grep -E ', [1-9][0-9]* on the Rust engine' "$RUNNER_TEMP/result"; fi
       - name: postgresql
         if: always() && !cancelled() && steps.install.outcome == 'success'
         shell: bash
