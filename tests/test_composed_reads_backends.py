@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from asqueel import AsqueelDb, SqlDatabaseConfig, UnsupportedFeatureError
-from tests.native_support import postgres_dsn
+from tests.native_support import assert_single_detail_aggregate, postgres_dsn
 
 SET_OPERATIONS = ((add, "UNION"), (or_, "UNION ALL"), (and_, "INTERSECT"), (sub, "EXCEPT"))
 # The named method of each set operation and its operator short form.
@@ -163,6 +163,12 @@ def model(dialect, server=None, *, indexed=False):
     for name, expr in (("n_invoices", "count(*)"), ("invoiced", "sum($total)")):
         customer.formulaColumn(
             name, dtype="L", select=dict(table="app.invoice", columns=expr, where="$who=#THIS.id")
+        )
+    for label, slot, threshold in (("lower", "floor", 40), ("equivalent", "other", 40), ("higher", "floor", 80)):
+        customer.formulaColumn(
+            f"count_{label}", dtype="L",
+            select=dict(table="app.invoice", columns="COUNT(*)",
+                        where=f"$who=#THIS.id AND $total>=:{slot}", sqlparams={slot: threshold}),
         )
     supplier = pkg.table("supplier", pkey="id")
     supplier.column("id", dtype="I")
@@ -611,7 +617,7 @@ def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy, requ
     assert ("LEFT JOIN LATERAL" in query.sqltext) == (postgres and legacy)
     if postgres and not legacy:
         assert query.sqltext.count("GROUP BY") == 1
-        assert query.sqltext.count("SELECT") == 2
+        assert_single_detail_aggregate(db, query, "invoice")
 
 
 def test_one_override_reaches_all_branches_and_outer_levels(db, monkeypatch):
@@ -2017,3 +2023,15 @@ def test_pivot_ignores_overflow_outside_owner_set(request):
         assert q.fetch(row_factory=tuple) == [(1, 2, 30), (2, 0, None), (3, 0, None), (4, 0, None)]
         db.execute("UPDATE payment SET who=4 WHERE who=999").close()
         assert customers.query(columns, where="$id=1").fetch(row_factory=tuple) == [(1, 2, 30)]
+
+
+def test_local_constants_are_independent_of_public_floor(db):
+    q = db.table("app.customer").query(
+        "$id,$count_lower,$count_equivalent,$count_higher", where="$id=:floor", floor=1, order_by="$id")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple) == [(1, 2, 2, 1)]
+    assert q.fetch(floor=2, row_factory=tuple) == [(2, 1, 1, 0)]
+    assert q.fetch(floor=4, row_factory=tuple) == [(4, 0, 0, 0)]
+    assert q.compiled is plan
+    if db.adapter.dialect == "postgres":
+        assert q.sqltext.upper().count("COUNT(*)") == 2

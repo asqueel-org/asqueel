@@ -5,7 +5,7 @@ import pytest
 
 from asqueel import AsqueelDb, SqlDatabaseConfig
 from asqueel.contracts import UnsupportedFeatureError
-from tests.native_support import postgres_dsn
+from tests.native_support import assert_single_detail_aggregate, postgres_dsn
 
 pytestmark = pytest.mark.postgresql
 
@@ -338,7 +338,7 @@ def test_derived_wildcard_preserves_quoted_name_and_rejects_duplicate_names(peop
 def test_extended_measures(people):
     q = people.query("$id,$n_id,$s_id,$min_amount,$max_amount,$avg_amount", order_by="$id")
     assert q.sqltext.count("GROUP BY") == 1
-    assert q.sqltext.count("SELECT") == 2
+    assert_single_detail_aggregate(people.db, q, "fact")
     assert [tuple(row) for row in q.fetch()] == [
         (1, 2, 9, 9, 9, 9),
         (2, 1, None, None, None, None),
@@ -975,3 +975,13 @@ def test_winner_aggregate_selective_derived_read(people):
     assert q.sqltext.count('"pg_temp"."sale"') == 1
     assert q.fetch(row_factory=tuple, selected=1) == [(1, 1, 10, 2)]
     assert q.fetch(row_factory=tuple, selected=4) == [(4, None, None, 0)]
+
+
+def test_equal_public_defaults_keep_independent_ranked_inputs(people):
+    q = people.query("$id,$num_left,$num_right,$pick_left,$pick_right",
+                     where="$id=:owner", owner=1, a=2, b=2, order_by="$id")
+    plan = q.compiled
+    assert tuple(q.fetch()[0]) == (1, 3, 3, 1, 1)
+    assert tuple(q.fetch(b=5)[0]) == (1, 3, 1, 1, 2)
+    assert tuple(q.fetch(a=None)[0]) == (1, 0, 3, None, 1)
+    assert q.compiled is plan
