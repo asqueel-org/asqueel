@@ -1,9 +1,20 @@
 # Compile queries without executing them
 
-By default, Asqueel uses one live model and the Python SELECT compiler, `QueryCompiler`. On
-PostgreSQL the database uses its subclass `PostgresQueryCompiler`, which
-changes only the SQL forms where PostgreSQL differs; see
-[queries](queries.md#compose-reads). `AsqueelDb(source)` renders
+Asqueel compiles reads with Rust by default and optimizes PostgreSQL queries.
+Select `read_compiler="rust_raw"` to inspect unoptimized SQL or
+`read_compiler="python"` to use the Python compiler described below.
+
+When you edit a declared column's attributes, including a nested formula
+parameter, each native compiler refreshes its model on the next compilation.
+Create a new query to see the change. Previously compiled queries keep their
+original parameters. Rebuild the model for structural changes.
+
+You can bind a Python `datetime.time` directly. PostgreSQL receives a typed
+time value, including microseconds and any fixed UTC offset.
+
+The Python compiler uses `QueryCompiler` and its PostgreSQL subclass
+`PostgresQueryCompiler` for [composed reads](queries.md#compose-reads).
+`AsqueelDb(source)` renders
 the composed recipe into itself and constructs the hierarchical `DbModel`. Its tables own the operational `SqlTable` objects; relations are
 resolved from the model's `relations` branch.
 

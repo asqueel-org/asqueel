@@ -3,7 +3,6 @@
 Keep the recipe immutable. Each compiler consumes the same revision independently.
 Copies returned to callbacks are regular containers and never notify the model.
 """
-from copy import deepcopy
 
 
 class _Dict(dict):
@@ -11,8 +10,8 @@ class _Dict(dict):
         self._changed = notify
         super().__init__((k, _watch(v, notify)) for k, v in value.items())
 
-    def __deepcopy__(self, memo):
-        return deepcopy(dict(self), memo)
+    def __reduce__(self):
+        return dict, (dict(self),)
 
     def __setitem__(self, key, value):
         super().__setitem__(key, _watch(value, self._changed))
@@ -26,9 +25,11 @@ class _Dict(dict):
         for key, value in dict(*args, **kwargs).items():
             self[key] = value
 
-    def __ior__(self, values):
+    def _merge(self, values):
         self.update(values)
         return self
+
+    __ior__ = _merge
 
     def setdefault(self, key, default=None):
         if key not in self:
@@ -53,13 +54,21 @@ class _Dict(dict):
             self._changed()
 
 
+def _mutator(method):
+    def mutate(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        self._changed()
+        return result
+    return mutate
+
+
 class _List(list):
     def __init__(self, value, notify):
         self._changed = notify
         super().__init__(_watch(v, notify) for v in value)
 
-    def __deepcopy__(self, memo):
-        return deepcopy(list(self), memo)
+    def __reduce__(self):
+        return list, (list(self),)
 
     def __setitem__(self, key, value):
         if isinstance(key, slice):
@@ -79,22 +88,12 @@ class _List(list):
         super().insert(index, _watch(value, self._changed))
         self._changed()
 
-    def __iadd__(self, values):
+    def _extend(self, values):
         self.extend(values)
         return self
 
-    def __imul__(self, n):
-        super().__imul__(n)
-        self._changed()
-        return self
-
-    def _mutator(method):
-        def mutate(self, *args, **kwargs):
-            result = method(self, *args, **kwargs)
-            self._changed()
-            return result
-        return mutate
-
+    __iadd__ = _extend
+    __imul__ = _mutator(list.__imul__)
     __delitem__ = _mutator(list.__delitem__)
     clear = _mutator(list.clear)
     pop = _mutator(list.pop)

@@ -1,6 +1,6 @@
 """Regression cases for mutable declarations and typed parameters on native reads."""
 import os
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import time, timedelta, timezone
 
 import pytest
@@ -46,6 +46,9 @@ def test_new_reads_observe_edits_without_mutating_previous_plans_or_recipe(engin
             assert not release.alive
             assert original.fetch(row_factory=tuple) == [(5,), (10,)]
             current = db.compiler._release
+            shallow = copy(columns['scaled'].attributes)
+            shallow['var_factor'] = 99
+            assert columns['scaled'].attributes['var_factor'] == 31
             copied = deepcopy(columns['total'].attributes)
             copied['select']['sqlparams']['k'] = 10
             assert table.query('$total', limit=1).fetch(row_factory=tuple) == [(2,)]
@@ -113,5 +116,47 @@ def test_clock_bound_by_psycopg():
             connection.execute('CREATE TEMP TABLE invoice (id bigint)')
             connection.execute('INSERT INTO invoice VALUES (1)')
             assert connection.execute(compiled.sql, compiled.params).fetchone() == (clock, zoned)
+    finally:
+        owner.close()
+
+
+def test_nested_lists_and_replaced_parameters_are_observed():
+    cfg = recipe('postgres')
+    table = cfg.source.get_node('db.packages.app.tables.invoice')
+    table.formulaColumn('subset', dtype='L', select=dict(
+        table='app.invoice', columns='SUM($id)', where='$id IN :ids', sqlparams={'ids': [1, 2]}))
+    owner = AsqueelDb(cfg)
+    try:
+        table = owner.table('app.invoice')
+
+        def values():
+            return next(iter(table.query('$subset').compiled.params.values()))
+
+        attrs = table.model.virtual_columns['subset'].attributes
+        params = attrs['select']['sqlparams']
+        assert values() == [1, 2]
+        params['ids'].append(3)
+        assert values() == [1, 2, 3]
+        params.update(ids=[4])
+        assert values() == [4]
+        params['ids'][:] = [5, 6]
+        assert values() == [5, 6]
+        del params['ids'][0]
+        assert values() == [6]
+    finally:
+        owner.close()
+
+
+def test_failed_refresh_does_not_reuse_stale_values_and_recovers():
+    owner = AsqueelDb(recipe('postgres'))
+    try:
+        table = owner.table('app.invoice')
+        attrs = table.model.virtual_columns['scaled'].attributes
+        assert list(table.query('$scaled').compiled.params.values()) == [5]
+        attrs['var_factor'] = object()
+        with pytest.raises(TypeError, match='Unsupported Rust read parameter'):
+            table.query('$scaled').compiled
+        attrs['var_factor'] = 7
+        assert list(table.query('$scaled').compiled.params.values()) == [7]
     finally:
         owner.close()
