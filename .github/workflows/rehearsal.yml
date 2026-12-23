@@ -1,4 +1,4 @@
-name: Disjunctive EXISTS plans, paired timings and semantic guards
+name: Compare grouped child flags to correlated EXISTS on hosted fixtures
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -185,14 +185,33 @@ jobs:
              for table in ('customer','invoice','office','sale'):cur.execute('ANALYZE '+table)
              cur.execute('SET LOCAL jit=off')
            finally:cur.close()
+          def grouped(sql,dual):
+           schema=re.search(r'FROM ("[^"]+")\."invoice"',sql)[1]
+           def param(n):return ':'+n if d=='sqlite' else '%('+n+')s'
+           def flag(n):
+            x=f'COALESCE(f.{n},0)'
+            return '('+x+'>0)' if d=='postgres' else x
+           if dual:
+            fields=f'{flag("a")} AS a,{flag("b")} AS b'
+            metrics=','.join(f'MAX(CASE WHEN "total">{param(k)} THEN 1 ELSE 0 END) AS {a}' for a,k in [('a','low'),('b','high')])
+            pred='c."id"=4 OR (f.a=1 AND NOT (f.b=1 OR c."id"=3))'
+           else:
+            fields=flag('hit')+' AS present'
+            metrics='1 AS hit'
+            pred="""c."name"<>'AND OR' AND (f.hit=1 OR c."name"='Dan')"""
+           cond='' if dual else 'WHERE "total">60'
+           return f'''SELECT c."id" AS "id",{fields} FROM {schema}."customer" AS c
+           LEFT JOIN (SELECT "who",{metrics} FROM {schema}."invoice" {cond} GROUP BY "who") AS f ON f."who"=c."id"
+           WHERE {pred} ORDER BY c."id"'''
+
           def compare(conn,key,sql,p):
            old=prior[key]['queries'][2 if 'parent_list' in key else 0]
            text=old['sql']
            if d=='mysql':
             new=re.search('asqueel_composed_[a-f0-9]+',sql)
             if new:text=re.sub('asqueel_composed_[a-f0-9]+',new[0],text)
-           assert json.loads(json.dumps(p,default=str))==old['p'],(p,old['p'])
-           sqls=[text,sql]
+
+           sqls=[text,sql,grouped(sql,"precedence" in key)]
            out=[dict(sql=q,ms=[]) for q in sqls]
            cur=conn.cursor()
            def run(i):
@@ -209,12 +228,13 @@ jobs:
               cur.execute('EXPLAIN FORMAT=TRADITIONAL '+q,p)
               fields=[r[0] for r in cur.description]
               out[i]['traditional']=[dict(zip(fields,r)) for r in cur.fetchall()]
-            for trial in range(10):
-             for i in ((0,1) if trial%2==0 else (1,0)):
+            for trial in range(12):
+             for i in list(__import__("itertools").permutations(range(3)))[trial%6]:
               rows,t=run(i)
               assert len(rows)==out[i]['n']
               out[i]['ms'].append(t)
-            return dict(key=key,d=d,params=p,results=out,same=out[0]['digest']==out[1]['digest'])
+            assert len({q['digest'] for q in out})==1,key
+            return dict(key=key,d=d,params=p,results=out,same=True)
            finally:cur.close()
           ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
           for d in sys.argv[1:]:
@@ -245,7 +265,12 @@ jobs:
               if not baseline:
                populate(conn)
                for key,(sql,p) in large.items():
-                measurements.append(compare(conn,key,sql,p))
+                if 'precedence' in key:
+                 for lo,hi in [(50,50),(20,90),(90,20),(None,90),(20,None)]:
+                  measurements.append(compare(conn,key,sql,dict(low=lo,high=hi)))
+                elif 'keywords' in key and d=='mssql':
+                 measurements.append(compare(conn,key,sql,p))
+                else:continue
                 Path('out/'+d+'-pairs.json').write_text(json.dumps(measurements,default=str))
              finally:
               adapter.execute=execute
@@ -264,19 +289,6 @@ jobs:
             out/*.json
             before/*.json
           retention-days: 5
-      - name: Regression tests for direct and disjunctive EXISTS
-        run: |
-          cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py -k exists tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection -m "not mysql and not mssql" > core.log 2>&1 || { tail -28 core.log; exit 1; }
-          tail -2 core.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tests-core
-          path: asqueel/core.log
-          retention-days: 5
-      - if: always()
-        run: bash asqueel/.github/workflows/space.sh finish
   databases:
     if: always()
     runs-on: ubuntu-24.04
@@ -445,14 +457,33 @@ jobs:
              for table in ('customer','invoice','office','sale'):cur.execute('ANALYZE '+table)
              cur.execute('SET LOCAL jit=off')
            finally:cur.close()
+          def grouped(sql,dual):
+           schema=re.search(r'FROM ("[^"]+")\."invoice"',sql)[1]
+           def param(n):return ':'+n if d=='sqlite' else '%('+n+')s'
+           def flag(n):
+            x=f'COALESCE(f.{n},0)'
+            return '('+x+'>0)' if d=='postgres' else x
+           if dual:
+            fields=f'{flag("a")} AS a,{flag("b")} AS b'
+            metrics=','.join(f'MAX(CASE WHEN "total">{param(k)} THEN 1 ELSE 0 END) AS {a}' for a,k in [('a','low'),('b','high')])
+            pred='c."id"=4 OR (f.a=1 AND NOT (f.b=1 OR c."id"=3))'
+           else:
+            fields=flag('hit')+' AS present'
+            metrics='1 AS hit'
+            pred="""c."name"<>'AND OR' AND (f.hit=1 OR c."name"='Dan')"""
+           cond='' if dual else 'WHERE "total">60'
+           return f'''SELECT c."id" AS "id",{fields} FROM {schema}."customer" AS c
+           LEFT JOIN (SELECT "who",{metrics} FROM {schema}."invoice" {cond} GROUP BY "who") AS f ON f."who"=c."id"
+           WHERE {pred} ORDER BY c."id"'''
+
           def compare(conn,key,sql,p):
            old=prior[key]['queries'][2 if 'parent_list' in key else 0]
            text=old['sql']
            if d=='mysql':
             new=re.search('asqueel_composed_[a-f0-9]+',sql)
             if new:text=re.sub('asqueel_composed_[a-f0-9]+',new[0],text)
-           assert json.loads(json.dumps(p,default=str))==old['p'],(p,old['p'])
-           sqls=[text,sql]
+
+           sqls=[text,sql,grouped(sql,"precedence" in key)]
            out=[dict(sql=q,ms=[]) for q in sqls]
            cur=conn.cursor()
            def run(i):
@@ -469,12 +500,13 @@ jobs:
               cur.execute('EXPLAIN FORMAT=TRADITIONAL '+q,p)
               fields=[r[0] for r in cur.description]
               out[i]['traditional']=[dict(zip(fields,r)) for r in cur.fetchall()]
-            for trial in range(10):
-             for i in ((0,1) if trial%2==0 else (1,0)):
+            for trial in range(12):
+             for i in list(__import__("itertools").permutations(range(3)))[trial%6]:
               rows,t=run(i)
               assert len(rows)==out[i]['n']
               out[i]['ms'].append(t)
-            return dict(key=key,d=d,params=p,results=out,same=out[0]['digest']==out[1]['digest'])
+            assert len({q['digest'] for q in out})==1,key
+            return dict(key=key,d=d,params=p,results=out,same=True)
            finally:cur.close()
           ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
           for d in sys.argv[1:]:
@@ -505,7 +537,12 @@ jobs:
               if not baseline:
                populate(conn)
                for key,(sql,p) in large.items():
-                measurements.append(compare(conn,key,sql,p))
+                if 'precedence' in key:
+                 for lo,hi in [(50,50),(20,90),(90,20),(None,90),(20,None)]:
+                  measurements.append(compare(conn,key,sql,dict(low=lo,high=hi)))
+                elif 'keywords' in key and d=='mssql':
+                 measurements.append(compare(conn,key,sql,p))
+                else:continue
                 Path('out/'+d+'-pairs.json').write_text(json.dumps(measurements,default=str))
              finally:
               adapter.execute=execute
@@ -524,16 +561,3 @@ jobs:
             out/*.json
             before/*.json
           retention-days: 5
-      - name: Regression tests for direct and disjunctive EXISTS
-        run: |
-
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py -k exists  -m "mysql or mssql" > db.log 2>&1 || { tail -28 db.log; exit 1; }
-          tail -2 db.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tests-db
-          path: db.log
-          retention-days: 5
-      - if: always()
-        run: bash .github/workflows/space.sh finish
