@@ -122,3 +122,35 @@ def observe(model, table, column):
         model._read_revision += 1
 
     column.attributes = _Dict(original, changed)
+
+
+def observe_relation(model, table, node):
+    """Invalidate readers only when the effective predicate of this traversal changes."""
+    key = (table, node.label.removeprefix('@'))
+
+    def predicate():
+        attrs = node.attr
+        for name in ('join_on', 'cnd', 'between'):
+            if attrs.get(name):
+                return name, attrs[name]
+        return None
+
+    original = predicate()
+
+    def changed(**_):
+        # BagNode.attr is read-only as a property. Direct item writes bypass
+        # Bag events, while set_attr can replace its backing mapping.
+        if not isinstance(node.attr, _Dict):
+            node._attr = _Dict(node.attr, changed)
+        current = predicate()
+        edits = model._read_conditions
+        if current == edits.get(key, original):
+            return
+        if current == original:
+            edits.pop(key, None)
+        else:
+            edits[key] = current
+        model._read_revision += 1
+
+    changed()
+    node.subscribe('asqueel-read-condition', changed)

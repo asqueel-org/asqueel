@@ -60,7 +60,7 @@ def _dependencies(data):
     })
 
 
-def _source_for_adapter(source, dialect, edits=None):
+def _source_for_adapter(source, dialect, edits=None, conditions=None):
     """Match the effective connection dialect, without changing the model."""
     encoded = source.to_tytx()
     model = json.loads(encoded.removesuffix('::X'))
@@ -79,6 +79,11 @@ def _source_for_adapter(source, dialect, edits=None):
                         row[4][name] = value
         if not row[0] and row[2] == 'db':
             row[4]['implementation'] = dialect
+            row[4].pop('_asql_live_conditions', None)
+            if conditions:
+                row[4]['_asql_live_conditions'] = json.dumps([
+                    (owner, label, predicate) for (owner, label), predicate in conditions.items()
+                ], ensure_ascii=False)
         elif row[2] == 'formulaColumn' and len(row) > 4 and 'var_kwargs' in (row[4] or {}):
             attrs = row[4]
             for key, value in (attrs.pop('var_kwargs') or {}).items():
@@ -161,7 +166,7 @@ class RustRawCompiler(QueryCompiler):
         if self._revision == revision:
             return
         source = _source_for_adapter(self._db.config.builder.source, self.adapter.dialect,
-                                     self.model._read_edits)
+                                     self.model._read_edits, self.model._read_conditions)
         handle = self._lib.asql_v1_open(source)
         if not handle:
             raise RuntimeError('Cannot open native read model')

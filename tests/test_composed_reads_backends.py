@@ -1899,3 +1899,57 @@ def test_dependency_composition_keeps_set_operands_separate(db):
     assert [s.clause("where").parameters for s in union.inputs] == [("a",), ("b",)]
     assert all(s.limit is None for s in union.inputs)
     assert q.fetch(a=1, b=2, row_factory=tuple) == [(1,), (3,)]
+
+
+def test_live_relation_predicate_rebind_and_restore(db):
+    invoice = db.table("app.invoice")
+    customer = db.table("app.customer")
+    node = db.model.relations.get_node("app.invoice.@who")
+    source = db.config.builder.source.to_tytx()
+
+    def names(**params):
+        query = invoice.query("$id,@who.name AS person", order_by="$id", **params)
+        return query.fetch(row_factory=tuple)
+
+    original = [(10, "Ada"), (11, "Ada"), (12, "Bea"), (13, None), (14, "Cal")]
+    assert names() == original  # populate the native table cache first
+    try:
+        node.attr["cnd"] = "$who=@who.id AND $total>:minimum"
+        assert names(minimum=60) == [(10, "Ada"), (11, None), (12, "Bea"), (13, None), (14, None)]
+        assert names(minimum=90) == [(10, "Ada"), (11, None), (12, None), (13, None), (14, None)]
+        # The invoice predicate belongs to the forward traversal only.
+        assert customer.query("$id,@app_invoice_who.sum($total) AS amount", order_by="$id").fetch(
+            row_factory=tuple) == [(1, 150), (2, 70), (3, 20), (4, None)]
+        node.set_attr(join_on="$who=@who.id AND $total<:minimum")
+        assert names(minimum=60) == [(10, None), (11, "Ada"), (12, None), (13, None), (14, "Cal")]
+        del node.attr["join_on"]
+        assert names(minimum=0) == original
+        del node.attr["cnd"]
+        node.attr["between"] = "$total;@who.id;@who.id"
+        assert names() == [(i, None) for i in range(10, 15)]
+    finally:
+        for key in ("join_on", "cnd", "between"):
+            node.attr.pop(key, None)
+    assert names() == original
+    assert db.config.builder.source.to_tytx() == source
+
+
+@pytest.mark.parametrize("key", ["join_on", "cnd", "between"])
+def test_live_relation_inverse_refuses_custom_aggregate(db, key):
+    node = db.model.relations.get_node("app.customer.@app_invoice_who")
+    table = db.table("app.customer")
+
+    def query():
+        return table.query("$id,@app_invoice_who.aggregate(sum($total) AS amount)", order_by="$id")
+
+    expected = [(1, 150), (2, 70), (3, 20), (4, None)]
+    assert query().fetch(row_factory=tuple) == expected
+    try:
+        node.attr.update({key: "$total>0"})
+        with pytest.raises(UnsupportedFeatureError, match=f"@app_invoice_who: aggregate on a relation with {key}="):
+            query().compiled
+        assert db.table("app.invoice").query("@who.name AS person", where="$id=10").fetch(
+            row_factory=tuple) == [("Ada",)]
+    finally:
+        del node.attr[key]
+    assert query().fetch(row_factory=tuple) == expected
