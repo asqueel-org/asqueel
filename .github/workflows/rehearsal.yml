@@ -1,4 +1,4 @@
-name: Three-repository integration
+name: Python compiler contracts and backend regressions
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
+          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -76,7 +76,93 @@ jobs:
       - name: Check focused
         run: |
           cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/native_compiler/test_live_columns.py tests/object_tree/test_minimal_select.py::test_quoted_physical_names_and_live_object_identity tests/object_tree/test_phase4_star_bag.py::test_bag_model_untouched_and_effective_declaration_reloaded tests/object_tree/test_phase4_star_bag.py::test_unsupported_static_is_not_silently_dropped tests/native_compiler/test_rust_raw_dates.py tests/object_tree/test_phase3_formulas.py::test_method_mapping_and_model_are_not_mutated_or_cached_between_compiles tests/many_aggregations/test_xml.py::test_compiled_xml_matches_frozen_bag_types_values_and_escaping tests/test_postgres_reuse_safety.py::test_grouping_equality tests/test_citext_keys.py > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
+          cat > ../cases.txt <<'ENDCASES'
+          tests/object_tree/test_minimal_select.py::test_no_model_conversion_and_no_sql_state_on_objects[sqlite]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.median($total)-median-arguments0]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.calc($total:sum AS total_sum,$total:avg AS total_avg)-calc-arguments1]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.median(COALESCE($total,0), 'a)b,c', :amount)-median-arguments2]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.unknown()-unknown-arguments3]
+          tests/object_tree/test_legacy_resolution.py::test_resolve_distinct_fields_once_across_clauses[sqlite]
+          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[False-False]
+          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[False-True]
+          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[True-False]
+          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[True-True]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$n_id>=1 AND $id<=:bound]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound AND $n_id>=1]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound OR $n_id=0]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[NOT($id<=:bound)]
+          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound AND COALESCE($s_id,0)>=0]
+          tests/object_tree/test_minimal_select.py::test_no_model_conversion_and_no_sql_state_on_objects[postgres]
+          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[@winner.amount-values0-False]
+          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[@winner.amount-values0-True]
+          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[$sold-values1-False]
+          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[$sold-values1-True]
+          tests/test_postgres_aggregate_strategy.py::test_grouped_top_fallbacks
+          tests/test_postgres_aggregate_strategy.py::test_two_grouped_tops_keep_separate_choices
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options0]
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options1]
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options2]
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options0]
+          tests/test_composed_reads_backends.py::test_shared_aggregates_match_scalar_subqueries[postgres-True]
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options1]
+          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options2]
+          tests/test_postgres_aggregate_strategy.py::test_extended_fallbacks
+          tests/test_postgres_aggregate_strategy.py::test_grouped_count_zero_and_combined_parent_filter
+          tests/test_postgres_aggregate_strategy.py::test_fused_null_key_and_scalar_fallback
+          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options0]
+          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options1]
+          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options2]
+          tests/test_postgres_aggregate_strategy.py::test_isolated_compiler_options_and_composed_query
+          tests/test_postgres_aggregate_strategy.py::test_separate_public_inputs_even_with_equal_defaults
+          tests/test_postgres_aggregate_strategy.py::test_parameterized_top_in_on_and_dependent_formula
+          tests/test_postgres_aggregate_strategy.py::test_repeated_public_parameter_supplied_only_at_fetch
+          tests/test_postgres_aggregate_strategy.py::test_generated_sources_do_not_expose_bare_k_or_chosen
+          tests/test_postgres_aggregate_strategy.py::test_page_before_projection_keeps_hidden_keys_and_bindings
+          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[union-ids0]
+          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[unionAll-ids1]
+          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[intersect-ids2]
+          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[except_-ids3]
+          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options0]
+          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options1]
+          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options2]
+          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options3]
+          tests/test_postgres_aggregate_strategy.py::test_page_propagates_through_transparent_scopes_only
+          tests/test_postgres_aggregate_strategy.py::test_outer_page_does_not_truncate_set_branches
+          tests/test_postgres_aggregate_strategy.py::test_outer_filter_avoids_global_aggregation[False]
+          tests/test_postgres_aggregate_strategy.py::test_outer_filter_avoids_global_aggregation[True]
+          tests/test_postgres_aggregate_strategy.py::test_public_override_preserves_formula_locals_and_environment
+          tests/test_postgres_aggregate_strategy.py::test_nested_scalar_registry
+          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_retains_top_and_separate_correlations
+          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_preserves_parameter_identity
+          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_preserves_scalar_cardinality
+          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_fallbacks
+          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_is_local_to_each_set_operand
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-@facts.exists()-expected0]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-NOT @facts.exists()-expected1]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-$id>1 AND @facts.exists()-expected2]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-NOT $has_facts-expected3]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@recent.exists()-@recent.exists()-expected4]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@other.exists()-NOT @other.exists()-expected5]
+          tests/test_postgres_aggregate_strategy.py::test_exists_filter_binds_independent_thresholds
+          tests/test_postgres_aggregate_strategy.py::test_exists_repeated_projection
+          tests/test_postgres_aggregate_strategy.py::test_exists_conditional_and_volatile_fallbacks
+          tests/test_postgres_aggregate_strategy.py::test_winner_aggregates_share_joined_source_and_keep_types
+          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options0]
+          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options1]
+          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options2]
+          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options3]
+          tests/test_postgres_aggregate_strategy.py::test_winner_aggregate_belongs_to_its_own_ranking
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.median($total)-median-arguments0]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.calc($total:sum AS total_sum,$total:avg AS total_avg)-calc-arguments1]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.median(COALESCE($total,0), 'a)b,c', :amount)-median-arguments2]
+          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.unknown()-unknown-arguments3]
+          tests/object_tree/test_legacy_rewrite_contracts.py::test_legacy_sql_and_kwargs_contract[postgres-correlated_subqueries]
+          tests/object_tree/test_legacy_rewrite_contracts.py::test_legacy_sql_and_kwargs_contract[postgres-formula_chain]
+          tests/object_tree/test_legacy_resolution.py::test_resolve_distinct_fields_once_across_clauses[postgres]
+          ENDCASES
+          python -m pytest -o addopts= -vv --tb=short @../cases.txt > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
+          grep -q '83 passed' ../focused.log
           tail -10 ../focused.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -107,7 +193,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
+          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -187,7 +273,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
+          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -278,7 +364,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
+          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
