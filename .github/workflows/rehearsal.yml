@@ -6,56 +6,62 @@ permissions:
   contents: read
   actions: read
 jobs:
-  python-tests:
-    runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
-    env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
+  installed:
+    runs-on: macos-26
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: fa2f8dd88c211842b04f524890e83cc95385c289
+          repository: asqueel-org/asqueel-js
+          ref: a14baf0f0ce5db1328df730f347f703e3fd3ba0f
+          path: asqueel-js
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
-      - run: bash .github/workflows/space.sh start
-
-
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.1'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
       - uses: actions/download-artifact@v8.0.2
         with:
+          repository: asqueel-org/asqueel-js
           github-token: ${{ github.token }}
-          run-id: 51275887456
-          name: python-regression
-      - run: |
-          echo "471c6a9d18d8584a2873de9d33236b6ebbae5a7b1571e9355cc7f976fdf76b94  $(echo dist/*.whl)" | sha256sum -c
-          python -m pip install "$(echo dist/*.whl)[dev]"
-          python -m pip check
-          export PYTHONPATH=$RUNNER_TEMP
-          cat > "$RUNNER_TEMP/engine.py" <<'PY'
-          import os
-          from asqueel import AsqueelDb
-          def pytest_configure(config):
-              assert AsqueelDb.__init__.__kwdefaults__['read_compiler'] == 'rust'
-              AsqueelDb.__init__.__kwdefaults__['read_compiler'] = os.environ['ENGINE']
-          PY
-          status=0
-          for engine in python rust_raw rust; do
-            echo "Compiler $engine"
-            ENGINE=$engine python -m pytest -p engine -o addopts= -vv --tb=short -m postgresql tests/test_postgres_reuse_safety.py::test_grouping_equality tests/object_tree/test_phase3_formulas.py::test_method_mapping_and_model_are_not_mutated_or_cached_between_compiles tests/many_aggregations/test_xml.py::test_compiled_xml_matches_frozen_bag_types_values_and_escaping || status=1
-          done
-          exit "$status"
+          run-id: 51275418825
+          name: drivers-darwin-arm64
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          repository: asqueel-org/asqueel-js
+          github-token: ${{ github.token }}
+          run-id: 51275418825
+          name: npm-candidates
+          path: dist
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: fa2f8dd88c211842b04f524890e83cc95385c289
+          path: asqueel
+          persist-credentials: false
+      - run: bash asqueel/.github/workflows/space.sh start
+      - name: Exercise tarballs outside both source trees
+        env:
+          PARITY_DSN: postgresql://postgres:parity@127.0.0.1:5432/compiler_parity
+          ASQUEEL_TEST_POSTGRES_DATABASE: compiler_parity
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: parity
+        run: |
+          python -m pip install ./asqueel "psycopg[binary]==3.3.10"
+          python -V && node -v && bun -v && npm -v
+          export DIST="$PWD/dist" CARGO_TARGET_DIR="$RUNNER_TEMP"
+          tar -xzf "darwin-arm64.tar.gz" -C "$RUNNER_TEMP" release parity
+          mkdir -p "$RUNNER_TEMP"/{asqueel-js/test/fixtures,asqueel-rs/bindings}
+          mv "$RUNNER_TEMP/parity" "$RUNNER_TEMP/asqueel-rs/bindings/"
+          cp asqueel-js/test/{composed-read-inputs.json,composed-reads.test.js,query-columns.test.js,postgres.test.js,native-sqlite.js,rust-raw.mjs} "$RUNNER_TEMP/asqueel-js/test/"
+          cp asqueel-js/test/fixtures/composed-reads.json "$RUNNER_TEMP/asqueel-js/test/fixtures/"
+          cd "$RUNNER_TEMP/asqueel-js"
+          bash "$GITHUB_WORKSPACE/asqueel-js/native/test-installed.sh"
       - if: always()
-        run: bash .github/workflows/space.sh finish
+        run: bash asqueel/.github/workflows/space.sh finish
