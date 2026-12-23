@@ -12,7 +12,7 @@ pytestmark = pytest.mark.postgresql
 
 
 @contextmanager
-def sandbox(text=False):
+def sandbox(text=False, *, read_compiler="rust"):
     config = SqlDatabaseConfig()
     root = config.source.db("case", implementation="postgres")
     root.connection("main", dsn=postgres_dsn())
@@ -72,7 +72,7 @@ def sandbox(text=False):
             columns="SUM($amount)",
         ),
     )
-    owner = AsqueelDb(config)
+    owner = AsqueelDb(config, read_compiler=read_compiler)
     db = owner.open()
     try:
 
@@ -177,3 +177,55 @@ def test_page_cardinality(ref_type):
         # With a tie either label can win. The limit must hold regardless.
         assert len(actual[0]) == 1
         assert actual[1] == expected[1]
+
+
+@pytest.mark.parametrize("read_compiler", ["rust_raw", "rust"])
+@pytest.mark.parametrize("kind", ["view", "overflow"])
+@pytest.mark.parametrize("scope", ["null", "orphan", "range", "page", "selected"])
+def test_selected_group_boundary(read_compiler, kind, scope):
+    """Use a separate SQL oracle. Python strategy flags do not disable native plans."""
+    import psycopg
+
+    with sandbox(read_compiler=read_compiler) as (t, execute):
+        bad = {"null": "NULL", "orphan": "99", "range": "1", "page": "3", "selected": "2"}[scope]
+        execute("CREATE TEMP TABLE client(id int primary key)",
+                "INSERT INTO client VALUES (1),(2),(3),(4)")
+        if kind == "view":
+            error = psycopg.errors.DivisionByZero
+            execute("CREATE TEMP TABLE raw_detail(id int primary key,cid int, quantity int)",
+                    "CREATE TEMP VIEW detail AS SELECT id,cid,100::numeric/quantity AS amount FROM raw_detail",
+                    f"INSERT INTO raw_detail VALUES(1,2,2),(2,{bad},0)")
+        else:
+            error = psycopg.errors.NumericValueOutOfRange
+            execute("CREATE TEMP TABLE detail(id int primary key,cid int,amount numeric)",
+                    f"INSERT INTO detail VALUES(1,2,50),(2,{bad},9e131071),(3,{bad},9e131071)")
+        options = {}
+        condition = limit = ""
+        if scope == "range":
+            options = {"where": "$id>=:start", "start": 2}
+            condition = "WHERE c.id>=2"
+        if scope == "page":
+            options = {"limit": 2}
+            limit = "LIMIT 2"
+        oracle = f"""SELECT c.id,
+            (SELECT COUNT(*) FROM detail d WHERE d.cid=c.id) AS n,
+            (SELECT SUM(d.amount) FROM detail d WHERE d.cid=c.id) AS s
+            FROM client c {condition} ORDER BY c.id {limit}"""
+        query = t.query("$id,$n,$s", order_by="$id", **options)
+        connection = t.db._connection_state["connection"]
+
+        def read(sql, params):
+            with connection.execute(sql, params) as cur:
+                return cur.fetchall(), [(d.name, d.type_code) for d in cur.description]
+
+        if scope == "selected":
+            for sql, params in [(oracle, {}), (query.sqltext, dict(query.sqlparams))]:
+                with pytest.raises(error), connection.transaction():
+                    read(sql, params)
+        else:
+            expected = read(oracle, {})
+            assert (2, 1, 50) in expected[0]
+            assert all(row == (2, 1, 50) or row[1:] == (0, None) for row in expected[0])
+            assert read(query.sqltext, dict(query.sqlparams)) == expected
+        if scope in ("null", "orphan"):
+            assert ("GROUP BY" in query.sqltext) == (read_compiler == "rust")
