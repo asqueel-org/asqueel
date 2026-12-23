@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
+          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -76,7 +76,7 @@ jobs:
       - name: Check focused
         run: |
           cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/native_compiler/test_live_columns.py tests/native_compiler/test_rust_raw_dates.py tests/object_tree/test_phase3_formulas.py::test_method_mapping_and_model_are_not_mutated_or_cached_between_compiles tests/many_aggregations/test_xml.py::test_compiled_xml_matches_frozen_bag_types_values_and_escaping tests/test_postgres_reuse_safety.py::test_grouping_equality tests/test_citext_keys.py > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
+          python -m pytest -o addopts= -vv --tb=short tests/native_compiler/test_live_columns.py tests/object_tree/test_minimal_select.py::test_quoted_physical_names_and_live_object_identity tests/object_tree/test_phase4_star_bag.py::test_bag_model_untouched_and_effective_declaration_reloaded tests/object_tree/test_phase4_star_bag.py::test_unsupported_static_is_not_silently_dropped tests/native_compiler/test_rust_raw_dates.py tests/object_tree/test_phase3_formulas.py::test_method_mapping_and_model_are_not_mutated_or_cached_between_compiles tests/many_aggregations/test_xml.py::test_compiled_xml_matches_frozen_bag_types_values_and_escaping tests/test_postgres_reuse_safety.py::test_grouping_equality tests/test_citext_keys.py > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
           tail -10 ../focused.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
+          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -187,7 +187,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
+          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -255,3 +255,72 @@ jobs:
           retention-days: 5
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
+  databases:
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql@sha256:fc2e8fbc84d4faa389a761fa6033df1b4a40b21b4dc50b69eb5c2a8b0ac8adc3
+        env:
+          MYSQL_ROOT_PASSWORD: ciTemporary123!
+          MYSQL_ROOT_HOST: '%'
+        ports: ['3306:3306']
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: ciTemporary123!
+        ports: ['1433:1433']
+    env:
+      GNR_TEST_MYSQL_PASSWORD: ciTemporary123!
+      GNR_TEST_MSSQL_PASSWORD: ciTemporary123!
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: f79a4632291d1a8bf5b2c9c7e2cde53d43be33cc
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash .github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51285960192
+          name: compiler
+      - run: |
+          docker image inspect mcr.microsoft.com/mssql/server:2025-latest --format '{{json .RepoDigests}}'
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          python -m pip install -e './mig[validation,mysql,mssql]' -e '.[dev,mysql,mssql]' 'pymysql[rsa]'
+          python -m pip check
+          python -m pip list
+          python - <<'PY'
+          import os, pymysql, pymssql
+          for conn in [pymysql.connect(host='127.0.0.1',user='root',password=os.environ['GNR_TEST_MYSQL_PASSWORD']), pymssql.connect(host='127.0.0.1',user='sa',password=os.environ['GNR_TEST_MSSQL_PASSWORD'])]:
+              cur=conn.cursor()
+              cur.execute("SELECT @@VERSION")
+              print(cur.fetchone())
+              conn.close()
+          PY
+      - run: |
+          status=0
+          python -m pytest -q -rs --tb=short --no-cov tests/mysql tests/adapter_mssql > adapters.log 2>&1 || status=1
+          python -m pytest -q -rs --tb=short --no-cov tests/test_composed_reads_backends.py -m 'mysql or mssql' >> adapters.log 2>&1 || status=1
+          if [ $status -ne 0 ]; then tail -12 adapters.log; exit 1; fi
+          tail -10 adapters.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: database-logs
+          path: adapters.log
+          retention-days: 7
+      - if: always()
+        run: bash .github/workflows/space.sh finish
