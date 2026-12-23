@@ -75,6 +75,7 @@ def resolve_source_types(builder):
     from .elements import DTYPE
     from typing import get_args
     catalog = SqlModelCatalog(builder)
+    from .key_types import FORBIDDEN, is_citext, key_fields
     known = set(get_args(DTYPE))
     for (namespace, table_name), entry in catalog.tables.items():
         pkg = catalog.packages.get(namespace)
@@ -82,6 +83,8 @@ def resolve_source_types(builder):
         for name, column in entry['family'].items():
             dtype = column.get_attr('dtype')
             if dtype is not None and dtype not in known:
+                if is_citext(dtype) and name in key_fields(catalog).get((namespace, table_name), ()):
+                    raise ValueError(f'{namespace}.{table_name}.{name}: {FORBIDDEN}')
                 alias = aliases.get('type_' + dtype)
                 if alias is None:
                     raise ValueError(f'{namespace}.{table_name}.{name}: unknown dtype {dtype!r}')

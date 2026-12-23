@@ -66,6 +66,12 @@ class SqlModelValidator:
         for path, node in self._relations:
             self._check_relation(path, node)
         self._check_relation_names()
+        from .key_types import FORBIDDEN, is_citext, key_fields
+        for key, names in key_fields(self._catalog).items():
+            for name in sorted(names):
+                field = self._tables[key]['family'].get(name)
+                if field is not None and is_citext(field.get_attr('dtype')):
+                    self._error(self._catalog.path(field), FORBIDDEN)
         if self.errors:
             raise SqlModelValidationError(self.errors)
         return builder

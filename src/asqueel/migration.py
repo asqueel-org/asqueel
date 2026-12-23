@@ -116,7 +116,7 @@ class SqlMigrationRenderer(RendererBase):
         attributes = runtime_attrs
         name = attributes.get("name", node.label)
         if tag == "db":
-            return {"tag": tag, "name": name, "children": item,
+            return {"tag": tag, "name": name, "children": item, "builder": node.builder,
                     "implementation": node.attr.get("implementation")}
         if tag == "extension":
             return {"tag": tag, "name": name}
@@ -274,6 +274,16 @@ class SqlMigrationRenderer(RendererBase):
                 root["schemas"].setdefault(table["schema"], new_schema_item(table["schema"]))
                 root["schemas"][table["schema"]]["tables"][table["name"]] = table["item"]
                 tables[table["key"]] = table
+        if database["implementation"] in ("postgres", "postgres3"):
+            from .key_types import key_fields
+            from .catalog import SqlModelCatalog
+            catalog = SqlModelCatalog(database["builder"])
+            for key, names in key_fields(catalog, primary=False, foreign_keys=foreignKeys).items():
+                table = tables[key]
+                physical = {table["names"][name] for name in names if name in table["names"]}
+                extra = physical.difference(table["pkey"])
+                if extra:
+                    table["item"]["attributes"]["relation_keys"] = sorted(extra)
         target_indexes = []
         on_update_default = adapter_class(database["implementation"]).on_update_sql_default
         for table in tables.values():
