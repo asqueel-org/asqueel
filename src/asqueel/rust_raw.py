@@ -1,6 +1,9 @@
 """Native SELECT compiler. Driver preparation remains with the adapter."""
+from collections.abc import Mapping
+from copy import deepcopy
+from decimal import Decimal
+from datetime import date, datetime as timestamp
 import ctypes
-import datetime
 import json
 import os
 import sys
@@ -11,7 +14,7 @@ from pathlib import Path
 
 from ._dependencies import Clause, FieldUse, ManyUse, Reference, SelectDependencies
 from .compiler import QueryCompiler
-from .contracts import ResultColumn
+from .contracts import ResultColumn, UnsupportedFeatureError
 from .sql_compiled_query import SqlCompiledQuery
 
 
@@ -35,7 +38,11 @@ def _library():
 
 def _json_default(value):
     # ISO dates are also understood by the grammar for date predicates.
-    if type(value) is datetime.date:
+    if isinstance(value, Decimal) and value.is_finite():
+        return str(value)
+    if isinstance(value, bytes):
+        return value.decode('utf-8')
+    if isinstance(value, date) and not isinstance(value, timestamp):
         return value.isoformat()
     raise TypeError(f'Unsupported Rust read parameter: {type(value).__name__}')
 
@@ -53,9 +60,18 @@ def _dependencies(data):
     })
 
 
-class _Plan(SqlCompiledQuery):
-    def get_sqltext(self, adapter):
-        return self._raw_sql
+def _source_for_adapter(source, dialect):
+    """Match the effective connection dialect, without changing the model."""
+    encoded = source.to_tytx()
+    model = json.loads(encoded.removesuffix('::X'))
+    for row in model['rows']:
+        if not row[0] and row[2] == 'db':
+            row[4]['implementation'] = dialect
+        elif row[2] == 'formulaColumn' and len(row) > 4 and 'var_kwargs' in (row[4] or {}):
+            attrs = row[4]
+            for key, value in (attrs.pop('var_kwargs') or {}).items():
+                attrs.setdefault('var_' + key, value)
+    return (json.dumps(model, ensure_ascii=False) + '::X').encode('utf-8')
 
 
 class RustRawCompiler(QueryCompiler):
@@ -75,11 +91,16 @@ class RustRawCompiler(QueryCompiler):
             self._compile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
             self._compile.restype = ctypes.c_void_p
         self.optimize = optimize
-        source = _db.config.builder.source.to_tytx().encode('utf-8')
+        source = _source_for_adapter(_db.config.builder.source, adapter.dialect)
         self._handle = self._lib.asql_v1_open(source)
         self._release = weakref.finalize(self, self._lib.asql_v1_close, self._handle)
         self._lock = threading.Lock()
         self.native_calls = 0
+        self._callbacks = {}
+        for name, table in model.tables.items():
+            keys = dir(table.dbtable)
+            if any(k.startswith(('formulaColumn_', 'sql_formula_', 'subquery_', 'env_')) for k in keys):
+                self._callbacks[name] = any(k.startswith('formulaColumn_') for k in keys)
         if adapter.dialect == 'postgres':
             self.max_name_length = 63
 
@@ -88,25 +109,100 @@ class RustRawCompiler(QueryCompiler):
         return self._request(operation, table=table, columns=columns, where=where, sqlparams=sqlparams,
                              order_by=order_by, limit=limit, offset=offset, **options)
 
-    def _request(self, operation, **options):
-        environment = dict(self._environment_snapshot())
-        if isinstance(environment.get('workdate'), datetime.date):
-            environment['workdate'] = environment['workdate'].isoformat()
-        request = dict(operation=operation, dialect=self.adapter.dialect, environment=environment, **options)
+    def _supply(self, inputs, missing):
+        """Resolve only declarations requested by the native model, on this session."""
+        name, slot = missing['table'], missing['method']
+        attrs = inputs['methods'].setdefault(name, {'@per_call': True})
+        if slot == '@columns':
+            if not attrs.pop('@pending_columns', False):
+                return False
+            columns = self.model.table(name).dynamic_columns
+            inputs['columns'][name] = [dict(col.attributes, name=key) for key, col in columns.items()]
+            return True
+        method = slot.partition('#')[0]
+        if slot in attrs or not method.startswith(('sql_formula_', 'subquery_', 'env_')):
+            return False
+        handler = getattr(self._db.table(name), method, None)
+        if not callable(handler):
+            return False
+        if method.startswith('sql_formula_'):
+            column = self.model.table(name).virtual_columns[method.removeprefix('sql_formula_')]
+            value = deepcopy(column.attributes)
+            if value.get('sql_formula') is not True:
+                return False
+            value['sql_formula'] = handler(value)
+            for key, item in (value.pop('var_kwargs', None) or {}).items():
+                value.setdefault('var_' + key, item)
+        else:
+            value = handler()
+            if method.startswith('subquery_'):
+                if not isinstance(value, Mapping):
+                    raise ValueError(f'{method} must return a subquery mapping')
+                value = dict(value)
+        attrs[slot] = value
+        return True
+
+    def _invoke(self, request):
         payload = json.dumps(request, default=_json_default, allow_nan=False, ensure_ascii=False).encode()
         with self._lock:
             ptr = self._compile(self._handle, payload)
+            if not ptr:
+                raise RuntimeError('Empty native compiler response')
             try:
-                result = json.loads(ctypes.string_at(ptr))
+                return json.loads(ctypes.string_at(ptr))
             finally:
                 self._lib.asql_v1_free(ptr)
+
+    def _request(self, operation, **options):
+        environment = dict(self._environment_snapshot())
+        if 'sqlparams' in options and options['sqlparams']:
+            originals = options['sqlparams']
+            options['sqlparams'] = {k: v.isoformat() if isinstance(v, timestamp) else v
+                                    for k, v in originals.items()}
+        else:
+            originals = {}
+        request = dict(operation=operation, dialect=self.adapter.dialect, environment=environment, **options)
+        methods = {name: {'@per_call': True, **({'@pending_columns': True} if dynamic else {})}
+                   for name, dynamic in self._callbacks.items()}
+        inputs = {'columns': {}, 'methods': methods}
+        with self._as_current():
+            if methods:
+                for step in request.get('steps', (request,)):
+                    name = step.get('table')
+                    if name in methods and methods[name].get('@pending_columns'):
+                        self._supply(inputs, {'table': name, 'method': '@columns'})
+                request['application_inputs'] = inputs
+            result = self._invoke(request)
+            # Ordinary queries use the cached native model. Retry only on an explicit
+            # request for a trusted host value, never with a different compiler.
+            while result.get('missing_input'):
+                missing = result['missing_input']
+                if not self._supply(inputs, missing):
+                    break
+                request['application_inputs'] = inputs
+                result = self._invoke(request)
         if 'error' in result:
+            if result.get('kind') == 'unsupported_feature':
+                raise UnsupportedFeatureError(result['error'])
             raise ValueError(result['error'])
+        # Preserve Python values for the driver instead of rebinding their JSON form.
+        supplied = originals
+        for key in result['params']:
+            if key in supplied and key not in result['local_parameters']:
+                value = supplied[key]
+                if not isinstance(value, bytes):
+                    result['params'][key] = value
+            elif key.startswith('env_') and key[4:] in environment:
+                result['params'][key] = environment[key[4:]]
         if result.get('compiler') != 'asqueel-rust-raw/1' or result['dialect'] != self.adapter.dialect:
             raise RuntimeError('Unexpected Rust compiler response')
         self.native_calls += 1
         lock = result['for_update']
-        plan = _Plan(maintable=result['lock_table'], dialect=result['dialect'], params=result['params'],
+        clauses = result.get('clauses') or {}
+        for key in clauses.get('calendar_dates', ()):
+            if key in result['params']:
+                result['params'][key] = date.fromisoformat(result['params'][key])
+        plan = SqlCompiledQuery(maintable=result['lock_table'], dialect=result['dialect'], params=result['params'],
                      for_update=False if lock is None else lock or True, lock_column=result['lock_column'],
                      input_parameters=tuple(result['input_parameters']),
                      environment_keys=tuple(result['environment_keys']),
@@ -117,7 +213,14 @@ class RustRawCompiler(QueryCompiler):
         plan.optimization = result.get('optimization')
         if self.optimize and not plan.optimization:
             raise RuntimeError('Missing optimization decision')
-        plan._raw_sql = result['sql']
+        plan._native_sql = result['sql']
+        for field in ('columns', 'where', 'group_by', 'having', 'order_by'):
+            setattr(plan, field, clauses.get(field) or '')
+        plan.distinct = 'DISTINCT' if clauses.get('distinct') else ''
+        plan.limit, plan.offset = clauses.get('limit'), clauses.get('offset')
+        plan.joins = clauses.get('joins', [])
+        plan.relationDict = clauses.get('paths', {})
+        plan.aliasDict = {self.adapter.asTranslator(k): v for k, v in clauses.get('aliases', {}).items()}
         plan._scopes = result['scopes']
         return plan
 

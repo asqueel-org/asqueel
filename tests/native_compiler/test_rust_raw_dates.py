@@ -106,3 +106,30 @@ def test_missing_library_does_not_switch_compilers(monkeypatch, tmp_path):
                         db.table('app.invoice').query('$id').compiled
         finally:
             owner.close()
+
+
+@pytest.mark.skipif(not os.environ.get('ASQUEEL_RAW_LIBRARY'), reason='requires Rust read library')
+def test_default_preserves_plan_inputs_and_error_types():
+    from decimal import Decimal
+    from asqueel import UnsupportedFeatureError
+
+    cfg = SqlDatabaseConfig()
+    source = cfg.source.db('sales', implementation='sqlite')
+    source.connection('main', database=':memory:')
+    pkg = source.packages().package('app', sqlprefix=False, sqlschema='main')
+    pkg.table('customer', pkey='id').column('id', dtype='L')
+    table = pkg.table('invoice', pkey='id')
+    table.column('id', dtype='L')
+    table.column('customer_id', dtype='L').relation('app.customer.id', relation_name='invoices')
+    owner = AsqueelDb(cfg)
+    try:
+        with owner.open() as db:
+            plan = db.compiler.plan_select('app.invoice', '$id', where='$id>:bound',
+                                           sqlparams={'bound': Decimal('2.25')})
+            assert isinstance(plan.params['bound'], Decimal)
+            assert plan.columns and ':bound' in plan.where
+            assert db.compiler.native_calls == 1
+            with pytest.raises(UnsupportedFeatureError, match='towards many'):
+                db.table('app.invoice').query('$id', where='@customer_id.exists()').compiled
+    finally:
+        owner.close()

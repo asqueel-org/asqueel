@@ -55,6 +55,12 @@ Use `asqueel` for model building and offline compilation only. Add the
 `migration` extra to use the separate schema migration integration. From a
 checkout, run `python -m pip install -e ".[postgresql]"` in the repository root.
 
+Reads use the shared Rust compiler by default. PostgreSQL also enables
+query optimization. Install a native platform wheel or point
+`ASQUEEL_RAW_LIBRARY` at the matching library. For a Python-only installation,
+pass `read_compiler="python"` to `AsqueelDb`. See the
+[compiler guide](docs/guide/compiler.md#native-reads) for the available modes.
+
 ## Build an application database
 
 Declare the model and connection configuration in one recipe:
@@ -91,7 +97,7 @@ the fully qualified model column, and `name_long` and `name_short` the declared
 labels. Unavailable attributes are `None`. For a computed SQL expression
 such as `$price * 2 AS doubled`, only `name` is guaranteed.
 
-The compiler names `@state.name` as `_state_name`. With `@state.name AS StateName`,
+The compiler names `@state.name` as `_at_state_name`. With `@state.name AS StateName`,
 the key is `StateName` instead. Use distinct aliases for unambiguous row access.
 `query.fetch()` returns a list of mutable Toolbox `NamedList` records with
 name and position access, or `[]`.
