@@ -1553,8 +1553,10 @@ def test_query_inherited_inline(db):
     t = db.table("app.invoice")
     top = "@item_totals.@(order_by=$revenue DESC)"
     q = t.query(f"$id,{top}.product_id AS product,{top}.units AS units", order_by="$id")
-    # SQLite groups the per-owner winners after computing the product totals.
-    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    # SQLite ranks the grouped rows within each owner instead of regrouping.
+    assert q.sqltext.count("GROUP BY") == 1
+    if db.adapter.dialect == "sqlite":
+        assert q.sqltext.count("ROW_NUMBER() OVER (PARTITION BY") == 1
     assert q.sqltext.count("SUM(") == 2
     assert q.fetch(row_factory=tuple) == [(10, 1, 30), (11, 2, 3), (12, 1, 8), (13, None, None), (14, 2, 5)]
 
@@ -1590,8 +1592,10 @@ def test_query_named_collection_choice(db):
     t = db.table("app.customer")
     pick = "@products.@($revenue>:floor,order_by=$units DESC)"
     q = t.query(f"$id,{pick}.product_id AS product,{pick}.units AS units", order_by="$id")
-    # SQLite also groups the winners by owner after ranking the products.
-    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    # SQLite ranks the grouped rows within each owner instead of regrouping.
+    assert q.sqltext.count("GROUP BY") == 1
+    if db.adapter.dialect == "sqlite":
+        assert q.sqltext.count("ROW_NUMBER() OVER (PARTITION BY") == 1
     assert q.sqltext.count("SUM(") == 2
     assert q.fetch(floor=25, row_factory=tuple) == [
         (1, 1, 30), (2, 1, 8), (3, None, None), (4, None, None)]
@@ -1710,7 +1714,10 @@ def test_choice_mixed_order_and_parameters(db):
                 "@app_invoice_who.@($total>:low,order_by=$id DESC).id AS a,"
                 "@app_invoice_who.@($total>:high,order_by=$id DESC).id AS b",
                 where="$id=1")
-    assert choice_count(db, q) == 4
+    # Four distinct choices need four ordered reads. None can share a winner.
+    sql = q.sqltext.upper()
+    assert sql.count("ORDER BY") == 4
+    assert sql.count("TOP (1)" if db.adapter.dialect == "mssql" else "LIMIT 1") == 4
     assert q.fetch(low=40, high=80, row_factory=tuple) == [(1, 10, 11, 11, 10)]
     assert q.fetch(low=80, high=40, row_factory=tuple) == [(1, 10, 11, 10, 11)]
 

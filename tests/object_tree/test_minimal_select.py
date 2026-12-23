@@ -121,7 +121,7 @@ def test_legacy_references_in_literals_comments_and_cast(db):
         columns="CAST($total AS NUMERIC) AS amount, '$id' AS literal",
         where='$id=:id /* $total */', id=3).compiled
     assert "'\"t0\".\"id\"' AS literal" in compiled.sql
-    assert '/* "t0"."total" */' in compiled.sql
+    assert '/* $total */' in compiled.sql
     assert 'CAST("t0"."total" AS NUMERIC)' in compiled.sql
     assert compiled.params == {'id': 3}
     assert compiled.input_parameters == ('id',)
@@ -142,8 +142,20 @@ def test_postgres_cast(db):
     ('$$:unused $missing$$ AS literal', None),
 ])
 def test_legacy_discovers_unknown_fields_in_all_sql_text(db, columns, where):
-    with pytest.raises(ValueError, match='Unknown column.*missing'):
-        db.table('sales.invoice').query(columns=columns, where=where).compiled
+    table = db.table('sales.invoice')
+    if columns.startswith("'"):
+        with pytest.raises(ValueError, match='Unknown column.*missing'):
+            table.query(columns=columns, where=where).compiled
+        return
+    compiled = table.query(columns=columns, where=where).compiled
+    assert ('/* $missing */' if where else '$$:unused $missing$$ AS literal') in compiled.sql
+    # Dollar quoting is PostgreSQL syntax. SQLite still recognizes :unused
+    # as a bind at the driver layer. The logical reference stays untouched.
+    if where or db.adapter.dialect == 'postgres':
+        assert not compiled.params and not compiled.input_parameters
+    else:
+        assert compiled.params == {'unused': None}
+        assert compiled.input_parameters == ('unused',)
 
 
 def test_physical_name_and_quoted_result_alias(db):

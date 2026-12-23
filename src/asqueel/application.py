@@ -11,7 +11,7 @@ import locale
 import logging
 import os
 import re
-from threading import Lock
+from threading import Lock, local
 from types import MappingProxyType
 from typing import Any, cast
 from uuid import uuid4
@@ -166,7 +166,12 @@ class AsqueelDb(WriteMixin):
             raise ValueError('autocommit is incompatible with explicit transactions')
         self._env_defaults = _copy_values(environment if environment is not None else {}, 'initialization')
         # The environment of the shared database's own compiler; a session starts from the defaults.
+        # A shared model can compile without opening a session. Its mutable
+        # environment is private to the calling thread, just as a ContextDb
+        # owns the environment for a call.
+        self._compiler_env = local()
         self._env = _copy_values(self._env_defaults, 'initialization')
+        self._compiler_env.values = self._env
         self.name_long = config('name_long', default=None)
         self.name_short = config('name_short', default=None)
         self.comment = config('comment', default=None)
@@ -393,6 +398,10 @@ class AsqueelDb(WriteMixin):
 
     @property
     def _env_values(self) -> dict[str, Any]:
+        if self.shared is self:
+            if not hasattr(self._compiler_env, 'values'):
+                self._compiler_env.values = _copy_values(self._env_defaults, 'initialization')
+            return cast(dict[str, Any], self._compiler_env.values)
         return cast(dict[str, Any], self._env)
 
     @property
@@ -406,7 +415,10 @@ class AsqueelDb(WriteMixin):
         self._check_open()
         if not isinstance(values, dict):
             raise TypeError('currentEnv must be a dictionary')
-        self._env = values
+        if self.shared is self:
+            self._compiler_env.values = values
+        else:
+            self._env = values
 
     def environment_snapshot(self) -> Mapping[str, Any]:
         """A detached read-only copy of currentEnv, with the workdate/locale defaults resolved."""

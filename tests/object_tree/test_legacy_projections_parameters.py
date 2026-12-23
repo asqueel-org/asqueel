@@ -51,11 +51,18 @@ def test_embed_original_function_oracle(record):
                                    if r['kind'] == 'projection' and r['dialect'] == 'postgres'],
                          ids=lambda r: r['name'])
 def test_projection_from_original_compiled_query(db, record):
+    # Keep the original oracle. The expression grammar requires exactly
+    # one expression per slot and at most one alias per expression.
+    if record['columns'] in ('$id AS code AS other', '$id,, $total,'):
+        with pytest.raises(ValueError, match='Parol columns'):
+            db.compiler.plan_select('sales.invoice', columns=record['columns'])
+        return
     plan = db.compiler.plan_select('sales.invoice', columns=record['columns'])
     actual = plan.columns
     # Approved correction: AS inside CAST no longer prevents an output alias
     # or makes two casts overwrite each other. Keep the legacy oracle intact.
     corrected = {
+        '$id As code': '"t0"."id" AS code',
         'CAST($total AS NUMERIC)': 'CAST("t0"."total" AS NUMERIC) AS "CAST__total_AS_NUMERIC_"',
         'CAST($id AS NUMERIC),CAST($total AS NUMERIC)':
             'CAST("t0"."id" AS NUMERIC) AS "CAST__id_AS_NUMERIC_",\n'

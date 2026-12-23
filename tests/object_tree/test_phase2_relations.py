@@ -194,8 +194,9 @@ def test_on_references_and_parent_qualification(db, name):
 @pytest.mark.parametrize("op", ["@min", "@max"])
 def test_ordered_row_backend(db, op):
     expression = f"@invoices.{op}($id).id AS chosen"
-    if db.adapter.dialect == "postgres":
-        assert "LEFT JOIN LATERAL" in db.table("invc.customer").query(expression).sqltext
-    else:
-        sql = db.table("invc.customer").query(expression).sqltext
-        assert "LEFT JOIN" in sql and "LIMIT 1" in sql and "LATERAL" not in sql
+    sql = db.table("invc.customer").query(expression).sqltext
+    # A single scalar projection needs no shared join. Check which row it reads.
+    direction = "DESC" if op == "@max" else "ASC"
+    assert sql.count("LIMIT 1") == 1
+    assert f'ORDER BY "t0_t0"."id" {direction}' in sql
+    assert '"t0_t0"."customer_id"="t0"."id"' in sql.replace(" ", "")

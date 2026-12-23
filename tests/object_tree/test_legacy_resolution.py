@@ -64,24 +64,29 @@ def test_quoted_logical_reference_is_not_translated(db):
 
 
 def test_projection_metadata_does_not_repair_authored_sql(db):
-    # The legacy leaves these invalid expressions to the database; compile only.
-    mixed = db.table('sales.invoice').query(columns='$id As code').compiled
-    repeated = db.table('sales.invoice').query(columns='$id AS code AS other').compiled
-    assert '"t0"."id" As code AS "_id_As_code"' in mixed.sql
-    assert '"t0"."id" AS code AS other' in repeated.sql
+    table = db.table('sales.invoice')
+    mixed = table.query(columns='$id As code').compiled
+    assert '"t0"."id" AS code' in mixed.sql
+    assert [col.name for col in mixed.columns] == ['code']
+    with pytest.raises(ValueError, match='Parol columns'):
+        table.query(columns='$id AS code AS other').compiled
 
 
 def test_separator_not_a_new_core_validation_rule(db):
-    # Compile only, as in the comparison corpus. Never execute this statement.
-    compiled = db.table('sales.invoice').query(columns='$id', where='$id=1; SELECT 2').compiled
-    assert '"t0"."id"=1; SELECT 2' in compiled.sql
+    table = db.table('sales.invoice')
+    with pytest.raises(ValueError, match='statement separator'):
+        table.query(columns='$id', where='$id=1; SELECT 2').compiled
+    compiled = table.query(columns="$id, 'a;b' AS literal", where='$id=1 /* ; */').compiled
+    assert "'a;b' AS literal" in compiled.sql
+    assert '/* ; */' in compiled.sql
 
 
 def test_template_column_safe_mode_and_clause_strict_mode(db):
-    safe = db.table('sales.invoice').query(columns='$id, 1+$ AS extra').compiled
-    assert '1+$ AS extra' in safe.sql
-    with pytest.raises(ValueError, match='Invalid placeholder'):
-        db.table('sales.invoice').query(columns='$id', where='$id=1 AND $').compiled
+    table = db.table('sales.invoice')
+    with pytest.raises(ValueError, match='Parol columns'):
+        table.query(columns='$id, 1+$ AS extra').compiled
+    with pytest.raises(ValueError, match='Invalid placeholder|Parol where'):
+        table.query(columns='$id', where='$id=1 AND $').compiled
 
 
 def test_empty_template_map_and_dollar_escape_follow_legacy(db):

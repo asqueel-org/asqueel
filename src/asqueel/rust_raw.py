@@ -236,6 +236,10 @@ class RustRawCompiler(QueryCompiler):
         for key in result['params']:
             if key in supplied and key not in result['local_parameters']:
                 value = supplied[key]
+                # Preserve native conversions such as pgvector's text input.
+                # A Python sequence would otherwise become a PostgreSQL array.
+                if isinstance(value, (tuple, list)) and isinstance(result['params'][key], str):
+                    continue
                 if not isinstance(value, bytes):
                     result['params'][key] = value
             elif key.startswith('env_') and key[4:] in environment:
