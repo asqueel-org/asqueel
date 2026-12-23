@@ -155,7 +155,6 @@ class TableElements:
               pkey_columns_joiner: str | None = None, deletable: bool = True,
               lastTS: str | None = None, logicalDeletionField: str | None = None,
               draftField: str | None = None, protectionColumn: str | None = None,
-              invalidFields: str | None = None, noChangeMerge: bool = False, noTestForMerge: bool = False,
               **extra):
         """A table.
 
@@ -178,9 +177,6 @@ class TableElements:
                 queries exclude those rows.
             draftField: the boolean column marking a draft row; queries exclude drafts.
             protectionColumn: the column whose value protects a row.
-            invalidFields: column storing the record cluster's validation details as JSON.
-            noChangeMerge: reject a stale timestamp even for disjoint edits.
-            noTestForMerge: skip old-value comparison on record clusters.
             partition_<field>: ``'<path>'`` partitions the table on ``<field>``:
                 env ``current_<path>`` filters on it, else env
                 ``allowed_<path>`` filters on its values or NULL. The first counts.
