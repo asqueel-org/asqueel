@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: bacf05a384dbeaad2396ada2c214a45aef6a0c4e
+          ref: 985a9ffee9ac0fa233f1e1eeea754e1b32d5b925
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -76,31 +76,33 @@ jobs:
         run: |
           cd asqueel
           python -m pytest -o addopts= -vv --tb=short tests/test_citext_keys.py tests/test_postgres_reuse_safety.py::test_grouping_equality
-      - name: JavaScript key contracts and database
-        if: always()
-        env:
-          PGHOST: '127.0.0.1'
-          PGUSER: postgres
-          PGPASSWORD: postgres
-          ASQUEEL_TEST_POSTGRES_DATABASE: postgres
-        run: |
-          npm install --ignore-scripts --no-save --no-audit --no-fund @genrojs/bag@latest @genrojs/tytx@latest @genrojs/builders@latest @genrojs/toolbox@latest @noble/hashes@latest pg@latest wa-sqlite@latest
-          node -v && npm ls --depth=0
-          cd asqueel-js
-          node --test test/{citext-keys,model,resolved-model,unified-model,virtual-relations,postgres}.test.js > ../js.log 2>&1 || { tail -25 ../js.log; exit 1; }
-          tail -10 ../js.log
       - name: Model and migration regressions
         if: always()
         run: |
           cd asqueel
           python -m pytest -o addopts= -q --tb=short tests/test_model_cleanup_migration.py tests/test_migration_*.py tests/test_virtual_relation_grammar.py tests/test_grammar_cleanup_packages_relation.py tests/documentation/test_examples.py > ../model.log 2>&1 || { tail -20 ../model.log; exit 1; }
           tail -5 ../model.log
-      - name: PostgreSQL full regression
+      - name: Check SQLite 3.55.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o sqlite.zip
+          python -c "import hashlib;assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest() == 'd1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214'"
+          unzip -q sqlite.zip
+          mkdir -p sqlite
+          gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+      - name: Recheck all frozen migration references
         if: always()
         run: |
           cd asqueel
-          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile -m postgresql --ignore=tests/mysql --ignore=tests/adapter_mssql tests > ../pg.log 2>&1 || { tail -10 ../pg.log; exit 1; }
-          tail -5 ../pg.log
+          python -m pytest -o addopts= -q --tb=short tests/object_tree/test_migration.py tests/cached_fetch/test_option.py::test_a_model_without_cached_fetch_renders_the_same_migration_json
+      - name: SQLite and general regression comparison
+        if: always()
+        run: |
+          cd asqueel
+          python -c "import sqlite3;print(sqlite3.sqlite_version);assert sqlite3.sqlite_version=='3.55.0'"
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile -m "not postgresql" --ignore=tests/mysql --ignore=tests/adapter_mssql tests > ../sqlite.log 2>&1 || { tail -12 ../sqlite.log; exit 1; }
+          tail -5 ../sqlite.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
