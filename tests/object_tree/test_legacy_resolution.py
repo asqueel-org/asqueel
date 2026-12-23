@@ -9,10 +9,12 @@ from asqueel.compiler import _TreeContext
 from tests.object_tree import test_minimal_select as minimal
 
 db = minimal.db
+python_db = minimal.python_db
 no_io = minimal.no_io
 
 
-def test_resolve_distinct_fields_once_across_clauses(db, monkeypatch):
+def test_resolve_distinct_fields_once_across_clauses(python_db, monkeypatch):
+    db = python_db
     calls = Counter()
     original = _TreeContext.field
 

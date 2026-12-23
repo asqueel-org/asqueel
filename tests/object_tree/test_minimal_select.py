@@ -47,8 +47,17 @@ def bind(source):
 
 @pytest.fixture(params=['postgres', 'sqlite'])
 def db(request):
+    yield from _database(request)
+
+
+@pytest.fixture(params=['postgres', 'sqlite'])
+def python_db(request):
+    yield from _database(request, read_compiler='python')
+
+
+def _database(request, **options):
     source, _ = recipe(request.param)
-    database = bind(source)
+    database = AsqueelDb(source, **options)
     try:
         database.currentEnv.update(workdate=date(2026, 10, 14))
         yield database
@@ -159,7 +168,11 @@ def test_unused_keyword_warns_and_the_query_compiles(db):
         db.table('sales.invoice').query(columns='$id', unused=3).compiled
 
 
-def test_no_model_conversion_and_no_sql_state_on_objects(db, monkeypatch):
+def test_no_model_conversion_and_no_sql_state_on_objects(python_db, monkeypatch):
+    db = python_db
+    # Load the adapter's compiler before guarding against a second construction.
+    compiler = db.compiler
+
     def denied(*args, **kwargs):
         pytest.fail('Compilation tried to build/use the old descriptor model')
     monkeypatch.setattr('asqueel.compiler.QueryCompiler', denied)
@@ -170,6 +183,7 @@ def test_no_model_conversion_and_no_sql_state_on_objects(db, monkeypatch):
     db.model.src = None  # compilation must only use the objects
     for _ in range(2):
         assert table.dbtable.query(columns='$id,$label', where='$id=:id', id=2).compiled.sql
+    assert db.compiler is compiler
     assert db.compiler.model is db.model
     assert table.attributes == attrs
     assert {name: col.attributes for name, col in table.columns.items()} == columns

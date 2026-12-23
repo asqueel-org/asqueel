@@ -12,6 +12,17 @@ pytestmark = pytest.mark.postgresql
 
 @pytest.fixture(scope="module")
 def people():
+    yield from _people()
+
+
+@pytest.fixture(scope="module")
+def python_people():
+    # Strategy switches belong to the Python compiler. Keep its temporary
+    # tables and compiler state separate from the default-engine tests.
+    yield from _people(read_compiler="python")
+
+
+def _people(**compiler_options):
     config = SqlDatabaseConfig()
     root = config.source.db("measure", implementation="postgres")
     root.connection("main", dsn=postgres_dsn())
@@ -196,7 +207,7 @@ def people():
             table="app.parent", columns="$id", where=f"$id=#THIS.id AND $id>:{param}",
             sqlparams={} if value is None else {param: value},
         ))
-    owner = AsqueelDb(config)
+    owner = AsqueelDb(config, **compiler_options)
     db = owner.open()
     try:
         for statement in [
@@ -220,10 +231,10 @@ def people():
 
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("extended", [False, True])
-def test_different_correlations_keep_rows_nulls_and_types(people, monkeypatch, shared, extended):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", extended)
-    monkeypatch.setattr(people.db.compiler.context_class, "share_aggregates", shared)
-    q = people.query("$id,$n_id,$s_id,$z_id,$n_alt,$s_alt,$z_alt", order_by="$id")
+def test_different_correlations_keep_rows_nulls_and_types(python_people, monkeypatch, shared, extended):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", extended)
+    monkeypatch.setattr(python_people.db.compiler.context_class, "share_aggregates", shared)
+    q = python_people.query("$id,$n_id,$s_id,$z_id,$n_alt,$s_alt,$z_alt", order_by="$id")
     expected = [
         (1, 2, 9, 9, 1, None, 0),
         (2, 1, None, 0, 0, None, 0),
@@ -231,7 +242,7 @@ def test_different_correlations_keep_rows_nulls_and_types(people, monkeypatch, s
         (4, 0, None, 0, 0, None, 0),
     ]
     assert [tuple(row) for row in q.fetch()] == expected
-    with people.db._connection_state["connection"].execute(
+    with python_people.db._connection_state["connection"].execute(
         q.sqltext, dict(q.compiled.params)
     ) as cur:
         assert [c.type_code for c in cur.description] == [23, 20, 20, 20, 20, 20, 20]
@@ -292,13 +303,13 @@ def test_composed_read_diagnostics(people):
         "$id<=:bound AND COALESCE($s_id,0)>=0",
     ],
 )
-def test_shared_aggregates_keep_the_outer_predicate(people, monkeypatch, condition):
+def test_shared_aggregates_keep_the_outer_predicate(python_people, monkeypatch, condition):
     def view():
-        return people.query("$id,$n_id,$s_id", where=condition, bound=2, order_by="$id")
+        return python_people.query("$id,$n_id,$s_id", where=condition, bound=2, order_by="$id")
 
     expected = view()
     with monkeypatch.context() as patch:
-        patch.setattr(people.db.compiler.context_class, "share_aggregates", False)
+        patch.setattr(python_people.db.compiler.context_class, "share_aggregates", False)
         previous = [tuple(r) for r in view().fetch()]
     assert [tuple(r) for r in expected.fetch()] == previous
     assert "LEFT JOIN LATERAL" in expected.sqltext
@@ -344,9 +355,9 @@ def test_extended_measures(people):
         ("$sold", [5, 8, None, None]),
     ],
 )
-def test_grouped_top_in_join_or_child(people, monkeypatch, shared, dependent, values):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", shared)
-    q = people.query(f"$id,$winner,{dependent}", order_by="$id")
+def test_grouped_top_in_join_or_child(python_people, monkeypatch, shared, dependent, values):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", shared)
+    q = python_people.query(f"$id,$winner,{dependent}", order_by="$id")
     assert q.sqltext.count("LIMIT 1") == (1 if shared else 2)
     assert q.sqltext.count("LEFT JOIN LATERAL") == int(shared)
     if shared:
@@ -354,19 +365,19 @@ def test_grouped_top_in_join_or_child(people, monkeypatch, shared, dependent, va
     assert [tuple(row) for row in q.fetch()] == list(zip(range(1, 5), [1, 2, None, None], values))
 
 
-def test_grouped_top_fallbacks(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query("$id,$winner,$reverse_pick", order_by="$id")
+def test_grouped_top_fallbacks(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query("$id,$winner,$reverse_pick", order_by="$id")
     assert "LATERAL" not in q.sqltext
     assert tuple(q.fetch()[0]) == (1, 1, 2)
-    q = people.query("$id,$winner", where="EXISTS($winner)", order_by="$id")
+    q = python_people.query("$id,$winner", where="EXISTS($winner)", order_by="$id")
     assert "LATERAL" not in q.sqltext
     assert [tuple(row) for row in q.fetch()] == [(1, 1), (2, 2)]
 
 
-def test_two_grouped_tops_keep_separate_choices(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query(
+def test_two_grouped_tops_keep_separate_choices(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query(
         "$id,$winner,@winner.amount AS product_value,$best_sale,@best_sale.amount AS sale_value",
         order_by="$id",
     )
@@ -381,17 +392,17 @@ def test_two_grouped_tops_keep_separate_choices(people, monkeypatch):
 
 @pytest.mark.parametrize("options", [{}, {"where": "$id<=:bound", "bound": 3}, {"limit": 2}])
 @pytest.mark.parametrize("relation", ["recent", "large_recent"])
-def test_filtered_measures(people, monkeypatch, options, relation):
+def test_filtered_measures(python_people, monkeypatch, options, relation):
     first = "large" if relation == "large_recent" else "facts"
     columns = (
         f"$id,@{first}.aggregate(count() AS n,sum($amount) AS s),"
         f"@{relation}.aggregate(count() AS nr,sum($amount) AS sr)"
     )
-    monkeypatch.setattr(people.db.compiler, "extended_measures", False)
-    baseline = people.query(columns, order_by="$id", **options)
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", False)
+    baseline = python_people.query(columns, order_by="$id", **options)
     expected = [tuple(r) for r in baseline.fetch()]
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    q = people.query(columns, order_by="$id", **options)
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    q = python_people.query(columns, order_by="$id", **options)
     assert ("LEFT JOIN LATERAL" in q.sqltext) == bool(options)
     assert q.sqltext.count("FILTER (WHERE") == 2
     assert q.sqltext.count("NULLIF") == int(first == "large")
@@ -400,22 +411,22 @@ def test_filtered_measures(people, monkeypatch, options, relation):
     assert expected[1][-2:] == (int(first == "facts"), None)
 
 
-def test_extended_fallbacks(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+def test_extended_fallbacks(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
     for query in (
-        people.query("$id,$n_id,$s_id", where="EXISTS($n_id)"),
-        people.query("$id,@other.aggregate(count() AS n,sum($amount) AS s)"),
-        people.query("$id,@large.aggregate(count() AS n)", where="$id=1"),
+        python_people.query("$id,$n_id,$s_id", where="EXISTS($n_id)"),
+        python_people.query("$id,@other.aggregate(count() AS n,sum($amount) AS s)"),
+        python_people.query("$id,@large.aggregate(count() AS n)", where="$id=1"),
     ):
         assert "GROUP BY" not in query.sqltext
         assert "\x00" not in query.sqltext
         assert query.fetch()
 
 
-def test_grouped_count_zero_and_combined_parent_filter(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+def test_grouped_count_zero_and_combined_parent_filter(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
     for extra in ("", " AND $id<=4"):
-        q = people.query(
+        q = python_people.query(
             "$id,$n_id,$s_id,$z_id",
             where="$n_id>=:minimum" + extra,
             minimum=0,
@@ -431,41 +442,41 @@ def test_grouped_count_zero_and_combined_parent_filter(people, monkeypatch):
         ]
 
 
-def test_fused_null_key_and_scalar_fallback(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    people.db.execute("INSERT INTO sale VALUES (5,3,NULL,99)").close()
+def test_fused_null_key_and_scalar_fallback(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    python_people.db.execute("INSERT INTO sale VALUES (5,3,NULL,99)").close()
     try:
         for cols in ("$winner,$sold", "$sold"):
-            q = people.query(cols, where="$id=3")
+            q = python_people.query(cols, where="$id=3")
             assert tuple(q.fetch()[0]) == (None,) * len(cols.split(","))
             assert ("LATERAL" in q.sqltext) == ("winner" in cols)
     finally:
-        people.db.rollback()
+        python_people.db.rollback()
 
 
 @pytest.mark.parametrize("options", [{}, {"limit": 1}, {"where": "$id=:key", "key": 2}])
-def test_joined_rankings_choose_plan_per_scope(people, monkeypatch, options):
+def test_joined_rankings_choose_plan_per_scope(python_people, monkeypatch, options):
     columns = "$id,$by_product,@by_product.amount AS price,$by_sale,@by_sale.amount AS value"
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
-    previous = people.query(columns, order_by="$id", **options)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", False)
+    previous = python_people.query(columns, order_by="$id", **options)
     expected = [tuple(r) for r in previous.fetch()]
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    current = people.query(columns, order_by="$id", **options)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    current = python_people.query(columns, order_by="$id", **options)
     assert current.sqltext.count("DISTINCT ON") == (0 if options else 2)
     assert current.sqltext.count("LEFT JOIN LATERAL") == (2 if options else 0)
     assert [tuple(r) for r in current.fetch()] == expected
     assert "DISTINCT ON" not in previous.sqltext
 
 
-def test_isolated_compiler_options_and_composed_query(people, monkeypatch):
-    compiler = people.db.compiler
+def test_isolated_compiler_options_and_composed_query(python_people, monkeypatch):
+    compiler = python_people.db.compiler
     assert compiler.extended_measures is compiler.share_grouped_top is True
     default = type(compiler).extended_measures
     monkeypatch.setattr(compiler, "extended_measures", not default)
     assert type(compiler).extended_measures is default
     assert compiler.extended_measures is not default
     monkeypatch.setattr(compiler, "extended_measures", True)
-    view = people.query("$id,$n_id,$s_id").query(
+    view = python_people.query("$id,$n_id,$s_id").query(
         "$id,$n_id", where="$n_id>=:minimum", minimum=1, order_by="$id"
     )
     assert [tuple(r) for r in view.fetch()] == [(1, 2), (2, 1)]
@@ -486,10 +497,10 @@ def test_local_bindings_share_only_equal_filters(people, options):
         assert tuple(q.fetch(floor=2)[0]) == (2, 1, 1, 1, 2, 2, 2, None)
 
 
-def test_separate_public_inputs_even_with_equal_defaults(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query("$num_left,$num_right,$pick_left,$pick_right", where="$id=1", a=2, b=2)
+def test_separate_public_inputs_even_with_equal_defaults(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query("$num_left,$num_right,$pick_left,$pick_right", where="$id=1", a=2, b=2)
     plan = q.compiled
     assert tuple(q.fetch()[0]) == (3, 3, 1, 1)
     assert tuple(q.fetch(b=5)[0]) == (3, 1, 1, 2)
@@ -497,18 +508,18 @@ def test_separate_public_inputs_even_with_equal_defaults(people, monkeypatch):
     assert q.compiled is plan
 
 
-def test_parameterized_top_in_on_and_dependent_formula(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query("$pick_low,@pick_low.amount,$sold_same,$sold_different", where="$id=1")
+def test_parameterized_top_in_on_and_dependent_formula(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query("$pick_low,@pick_low.amount,$sold_same,$sold_different", where="$id=1")
     assert tuple(q.fetch()[0]) == (1, 9, 5, None)
     assert q.sqltext.count("SELECT") == 3
     assert q.sqltext.count("LIMIT 1") == 1
 
 
-def test_repeated_public_parameter_supplied_only_at_fetch(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query(
+def test_repeated_public_parameter_supplied_only_at_fetch(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query(
         "$id,$num_left,$pick_left,@pick_left.amount",
         where="$id=1 AND $num_left>=1",
     )
@@ -520,19 +531,19 @@ def test_repeated_public_parameter_supplied_only_at_fetch(people, monkeypatch):
     assert q.compiled is plan
 
 
-def test_generated_sources_do_not_expose_bare_k_or_chosen(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query("$id,$n_id,$s_id,$winner,@winner.amount", order_by="k,chosen,$id")
+def test_generated_sources_do_not_expose_bare_k_or_chosen(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query("$id,$n_id,$s_id,$winner,@winner.amount", order_by="k,chosen,$id")
     assert "GROUP BY" in q.sqltext and "LEFT JOIN LATERAL" in q.sqltext
     assert [r["id"] for r in q.fetch()] == [1, 2, 3, 4]
 
 
-def test_page_before_projection_keeps_hidden_keys_and_bindings(people, monkeypatch):
-    compiler = people.db.compiler
+def test_page_before_projection_keeps_hidden_keys_and_bindings(python_people, monkeypatch):
+    compiler = python_people.db.compiler
     monkeypatch.setattr(compiler, "extended_measures", True)
     monkeypatch.setattr(compiler, "share_grouped_top", True)
-    q = people.query(
+    q = python_people.query(
         "$n_id,$s_id,$winner,@winner.amount,$sold",
         where="$id>=:start",
         order_by="$alt DESC NULLS LAST,$id",
@@ -557,11 +568,11 @@ def test_page_before_projection_keeps_hidden_keys_and_bindings(people, monkeypat
         ("except_", [1]),
     ],
 )
-def test_parent_page_inside_chained_set_operands(people, monkeypatch, op, ids):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+def test_parent_page_inside_chained_set_operands(python_people, monkeypatch, op, ids):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
 
     def branch(start):
-        return people.query(
+        return python_people.query(
             "$id,$n_id,$s_id", where="$id>=:start", start=start, order_by="$id", limit=2
         ).query("$id,$n_id")
 
@@ -582,24 +593,24 @@ def test_parent_page_inside_chained_set_operands(people, monkeypatch, op, ids):
         dict(order_by="$winner,$id"),
     ],
 )
-def test_page_never_crosses_unknown_or_dependent_clauses(people, monkeypatch, options):
-    compiler = people.db.compiler
+def test_page_never_crosses_unknown_or_dependent_clauses(python_people, monkeypatch, options):
+    compiler = python_people.db.compiler
     monkeypatch.setattr(compiler, "share_grouped_top", False)
-    baseline = people.query("$id,$winner,$sold", limit=2, **options)
+    baseline = python_people.query("$id,$winner,$sold", limit=2, **options)
     expected = [tuple(row) for row in baseline.fetch()]
     monkeypatch.setattr(compiler, "share_grouped_top", True)
-    q = people.query("$id,$winner,$sold", limit=2, **options)
+    q = python_people.query("$id,$winner,$sold", limit=2, **options)
     assert " FROM (SELECT " not in q.sqltext
     if "$winner" not in options["order_by"]:
         assert "LEFT JOIN LATERAL" not in q.sqltext
     assert [tuple(row) for row in q.fetch()] == expected
 
 
-def test_page_propagates_through_transparent_scopes_only(people, monkeypatch):
-    compiler = people.db.compiler
+def test_page_propagates_through_transparent_scopes_only(python_people, monkeypatch):
+    compiler = python_people.db.compiler
     monkeypatch.setattr(compiler, "extended_measures", True)
     monkeypatch.setattr(compiler, "share_grouped_top", True)
-    leaf = people.query("$id,$alt,$n_id,$s_id,$winner,$sold")
+    leaf = python_people.query("$id,$alt,$n_id,$s_id,$winner,$sold")
     chain = leaf.query().query("$id,$alt,$n_id,$winner,$sold")
     page = chain.query("$id,$sold", order_by="$alt DESC NULLS LAST,$id", limit=2, offset=1)
     assert page.sqltext.count("LIMIT 3") == 1
@@ -613,19 +624,19 @@ def test_page_propagates_through_transparent_scopes_only(people, monkeypatch):
     assert "LIMIT 3" not in leaf.sqltext
 
 
-def test_outer_page_does_not_truncate_set_branches(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    first = people.query("$id,$n_id,$s_id", where="$id<=3")
-    second = people.query("$id,$n_id,$s_id", where="$id>=3")
+def test_outer_page_does_not_truncate_set_branches(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    first = python_people.query("$id,$n_id,$s_id", where="$id<=3")
+    second = python_people.query("$id,$n_id,$s_id", where="$id>=3")
     page = (first & second).query("$id", order_by="$id", limit=1)
     assert page.sqltext.count("LIMIT 1") == 1
     assert [row["id"] for row in page.fetch()] == [3]
 
 
 @pytest.mark.parametrize("use_set", [False, True])
-def test_outer_filter_avoids_global_aggregation(people, monkeypatch, use_set):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    source = people.query("$id,$n_id,$s_id")
+def test_outer_filter_avoids_global_aggregation(python_people, monkeypatch, use_set):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    source = python_people.query("$id,$n_id,$s_id")
     assert "GROUP BY" in source.sqltext
     inner = (source | source) if use_set else source.query()
 
@@ -636,21 +647,21 @@ def test_outer_filter_avoids_global_aggregation(people, monkeypatch, use_set):
     assert not view.fetch(bound=0)
 
 
-def test_public_override_preserves_formula_locals_and_environment(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    branch = people.query(
+def test_public_override_preserves_formula_locals_and_environment(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    branch = python_people.query(
         "$id,$num_low,$num_same,$pick_low,$pick_same", where="$id<=:floor", floor=1
     )
     q = (branch | branch).query(where="$id<=:floor AND $id=:env_selected", floor=1)
     assert q.compiled.parameter_targets == {"floor": ("read1_floor", "read2_floor", "read3_floor")}
-    with people.db.tempEnv(selected=1):
+    with python_people.db.tempEnv(selected=1):
         assert [tuple(r) for r in q.fetch()] == [(1, 3, 3, 1, 1)] * 2
         assert [tuple(r) for r in q.fetch(floor=5)] == [(1, 3, 3, 1, 1)] * 2
         assert q.count(floor=0) == 0
         with pytest.raises(ValueError, match="scalar parameter"):
             q.fetch(env_selected=2)
-    with people.db.tempEnv(selected=3):
+    with python_people.db.tempEnv(selected=3):
         assert [tuple(r) for chunk in q.iterfetch(1, floor=3) for r in chunk] == [
             (3, 0, 0, None, None)
         ] * 2
@@ -669,15 +680,15 @@ def test_local_floor_and_late_public_s1_floor(people, composed):
         q.fetch()
 
 
-def test_nested_scalar_registry(people, monkeypatch):
-    compiler = people.db.compiler
+def test_nested_scalar_registry(python_people, monkeypatch):
+    compiler = python_people.db.compiler
     monkeypatch.setattr(compiler, "extended_measures", False)
     monkeypatch.setattr(compiler, "share_grouped_top", False)
-    baseline = people.query("$id,$branch8", order_by="$id")
+    baseline = python_people.query("$id,$branch8", order_by="$id")
     expected = [tuple(r) for r in baseline.fetch()]
     assert baseline.sqltext.upper().count("COUNT(*)") == 128
     monkeypatch.setattr(compiler, "extended_measures", True)
-    q = people.query("$id,$branch8", order_by="$id")
+    q = python_people.query("$id,$branch8", order_by="$id")
     assert q.sqltext.upper().count("COUNT(*)") == 1
     assert q.sqltext.count("OFFSET 0") == 7
     assert [tuple(r) for r in q.fetch()] == expected
@@ -685,51 +696,51 @@ def test_nested_scalar_registry(people, monkeypatch):
     assert q.count() == 4
 
 
-def test_scalar_registry_retains_top_and_separate_correlations(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query("$rank_total + $rank_total AS twice,$direct,$other_id", order_by="$id")
+def test_scalar_registry_retains_top_and_separate_correlations(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query("$rank_total + $rank_total AS twice,$direct,$other_id", order_by="$id")
     assert q.sqltext.count("LIMIT 1") == q.sqltext.count("OFFSET 0") == 1
     assert [tuple(r) for r in q.fetch()] == [(12, 1, 2), (20, 2, 3), (None, 3, 1), (None, 4, None)]
 
 
-def test_scalar_registry_preserves_parameter_identity(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    q = people.query("$id,$local1,$local2,$local3,$u,$v", u=1, v=1, order_by="$id")
+def test_scalar_registry_preserves_parameter_identity(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    q = python_people.query("$id,$local1,$local2,$local3,$u,$v", u=1, v=1, order_by="$id")
     assert q.sqltext.count("OFFSET 0") == 1
     assert tuple(q.fetch()[1]) == (2, 2, 2, None, 2, 2)
     assert tuple(q.fetch(v=3)[1]) == (2, 2, 2, None, 2, None)
     assert tuple(q.fetch(u=3)[1]) == (2, 2, 2, None, None, 2)
 
 
-def test_scalar_registry_preserves_scalar_cardinality(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    q = people.query("$one + $one AS twice", where="$id=:pick", pick=3)
+def test_scalar_registry_preserves_scalar_cardinality(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    q = python_people.query("$one + $one AS twice", where="$id=:pick", pick=3)
     assert "OFFSET 0" in q.sqltext
     assert tuple(q.fetch()[0]) == (None,)
     with pytest.raises(psycopg.errors.CardinalityViolation):
         q.fetch(pick=1)
-    people.db.rollback()
+    python_people.db.rollback()
 
 
-def test_scalar_registry_fallbacks(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+def test_scalar_registry_fallbacks(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
     repeated = "$direct + $direct AS twice"
     for q in (
-        people.query("$volatile_value + $volatile_value AS twice"),
-        people.query("CASE WHEN $id=1 THEN $one + $one ELSE 0 END AS result", where="$id>1"),
-        people.query(repeated, where="EXISTS($direct)"),
-        people.query(repeated, order_by="$id", limit=1),
-        people.query(repeated).query(order_by="$twice", limit=1),
-        people.query(repeated).query(where="$twice=2"),
+        python_people.query("$volatile_value + $volatile_value AS twice"),
+        python_people.query("CASE WHEN $id=1 THEN $one + $one ELSE 0 END AS result", where="$id>1"),
+        python_people.query(repeated, where="EXISTS($direct)"),
+        python_people.query(repeated, order_by="$id", limit=1),
+        python_people.query(repeated).query(order_by="$twice", limit=1),
+        python_people.query(repeated).query(where="$twice=2"),
     ):
         assert "OFFSET 0" not in q.sqltext and "\x00" not in q.sqltext
         assert q.fetch()
 
 
-def test_scalar_registry_is_local_to_each_set_operand(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+def test_scalar_registry_is_local_to_each_set_operand(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
     def branch():
-        return people.query("$id,$u + $u AS twice", where="$id<=:end", end=2)
+        return python_people.query("$id,$u + $u AS twice", where="$id<=:end", end=2)
     q = (branch() | branch()).query(order_by="$id")
     assert q.sqltext.count("OFFSET 0") == 2
     with pytest.raises(ValueError, match="Missing query parameters: u"):
@@ -746,16 +757,16 @@ def test_scalar_registry_is_local_to_each_set_operand(people, monkeypatch):
     ("@recent.exists()", "@recent.exists()", [(1, True), (2, True)]),
     ("@other.exists()", "NOT @other.exists()", [(3, False), (4, False)]),
 ])
-def test_exists_filter_fixes_projection(people, monkeypatch, predicate, condition, expected):
+def test_exists_filter_fixes_projection(python_people, monkeypatch, predicate, condition, expected):
     def make():
-        return people.query(f"$id,{predicate} AS present", where=condition, order_by=f"{predicate},$id")
+        return python_people.query(f"$id,{predicate} AS present", where=condition, order_by=f"{predicate},$id")
 
-    monkeypatch.setattr(people.db.compiler, "extended_measures", False)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", False)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", False)
     baseline = make()
     assert baseline.sqltext.count("EXISTS") == 3
     assert [tuple(r) for r in baseline.fetch()] == expected
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
     q = make()
     assert q.sqltext.count("EXISTS") == 1
     assert "LATERAL" not in q.sqltext
@@ -763,10 +774,10 @@ def test_exists_filter_fixes_projection(people, monkeypatch, predicate, conditio
     assert q.count() == len(expected)
 
 
-def test_exists_filter_binds_independent_thresholds(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
+def test_exists_filter_binds_independent_thresholds(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
     expr = "@sales.exists($amount > :minimum)"
-    q = people.query(f"$id,{expr} AS matching,@sales.exists($amount > :other) AS larger",
+    q = python_people.query(f"$id,{expr} AS matching,@sales.exists($amount > :other) AS larger",
                      where=expr, order_by="$id", minimum=3, other=3)
     assert q.sqltext.count("EXISTS") == 2
     assert [tuple(r) for r in q.fetch(other=6)] == [(1, True, False), (2, True, True)]
@@ -774,25 +785,25 @@ def test_exists_filter_binds_independent_thresholds(people, monkeypatch):
     assert q.fetch(minimum=None) == []
 
 
-def test_exists_repeated_projection(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    q = people.query("$id,@facts.exists() AS present,NOT @facts.exists() AS absent", order_by="$id")
+def test_exists_repeated_projection(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    q = python_people.query("$id,@facts.exists() AS present,NOT @facts.exists() AS absent", order_by="$id")
     assert q.sqltext.count("EXISTS") == q.sqltext.count("LEFT JOIN LATERAL") == 1
     assert [tuple(r) for r in q.fetch()] == [
         (1, True, False), (2, True, False), (3, False, True), (4, False, True)
     ]
 
 
-def test_exists_conditional_and_volatile_fallbacks(people, monkeypatch):
-    monkeypatch.setattr(people.db.compiler, "extended_measures", True)
-    q = people.query("$id,@facts.exists() AS present", where="@facts.exists() OR $id=4", order_by="$id")
+def test_exists_conditional_and_volatile_fallbacks(python_people, monkeypatch):
+    monkeypatch.setattr(python_people.db.compiler, "extended_measures", True)
+    q = python_people.query("$id,@facts.exists() AS present", where="@facts.exists() OR $id=4", order_by="$id")
     assert [tuple(r) for r in q.fetch()] == [(1, True), (2, True), (4, False)]
-    q = people.query("$id,@facts.exists() AS present", where="NOT (@facts.exists() AND $id=1)",
+    q = python_people.query("$id,@facts.exists() AS present", where="NOT (@facts.exists() AND $id=1)",
                      order_by="$id")
     assert [tuple(r) for r in q.fetch()] == [(2, True), (3, False), (4, False)]
     expr = "@facts.exists(random() > 0.5)"
-    assert people.query(f"$id,{expr} AS present", where=expr).sqltext.count("EXISTS") == 2
-    limited = people.query("$id,@facts.exists() AS a,@facts.exists() AS b", order_by="$id", limit=1)
+    assert python_people.query(f"$id,{expr} AS present", where=expr).sqltext.count("EXISTS") == 2
+    limited = python_people.query("$id,@facts.exists() AS a,@facts.exists() AS b", order_by="$id", limit=1)
     assert "LATERAL" not in limited.sqltext
     assert tuple(limited.fetch()[0]) == (1, True, True)
 
@@ -886,17 +897,17 @@ def test_shared_mean_threshold_keeps_null_semantics(people, options):
     assert tuple(filtered.fetch()[0]) == (1, 0, None)
 
 
-def test_winner_aggregates_share_joined_source_and_keep_types(people, monkeypatch):
+def test_winner_aggregates_share_joined_source_and_keep_types(python_people, monkeypatch):
     # Products 1 and 2 tie on revenue. Product 1 wins by key, not by units.
     columns = ("$id,$by_product,$units,$avg_units,$min_units,$max_units,"
                "$n_units,$n_rows,$price_sum,@by_product.amount AS fact_value")
-    people.db.execute("INSERT INTO sale VALUES (5,3,NULL,99,88,9), (6,3,1,1,7,1)").close()
+    python_people.db.execute("INSERT INTO sale VALUES (5,3,NULL,99,88,9), (6,3,1,1,7,1)").close()
     try:
         results = []
         for enabled in (False, True):
-            monkeypatch.setattr(people.db.compiler, "share_grouped_top", enabled)
-            q = people.query(columns, order_by="$id")
-            with people.db._connection_state["connection"].execute(
+            monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", enabled)
+            q = python_people.query(columns, order_by="$id")
+            with python_people.db._connection_state["connection"].execute(
                 q.sqltext, dict(q.compiled.params)
             ) as cur:
                 results.append((cur.fetchall(), [(d.name, d.type_code) for d in cur.description]))
@@ -910,17 +921,17 @@ def test_winner_aggregates_share_joined_source_and_keep_types(people, monkeypatc
         assert q.sqltext.count("LEFT JOIN LATERAL") == 1
         assert q.sqltext.count("SELECT") == 2, q.sqltext
     finally:
-        people.db.rollback()
+        python_people.db.rollback()
 
 
 @pytest.mark.parametrize("options", [{}, {"where": "$id=:key", "key": 1},
                                      {"limit": 1}, {"limit": 1, "offset": 1}])
-def test_winner_projection_keeps_selective_lookups(people, monkeypatch, options):
+def test_winner_projection_keeps_selective_lookups(python_people, monkeypatch, options):
     args = dict(columns="$id,$by_product,$units", order_by="$id", **options)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
-    expected = people.query(**args).fetch()
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query(**args)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", False)
+    expected = python_people.query(**args).fetch()
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query(**args)
     assert q.fetch() == expected
     assert q.sqltext.count("LEFT JOIN LATERAL") == q.sqltext.count('"pg_temp"."sale"') == 1
     assert "DISTINCT ON" not in q.sqltext
@@ -945,12 +956,12 @@ def test_winner_expression_kept_scalar(people):
     assert q.sqltext.count("SELECT") >= 3
 
 
-def test_winner_aggregate_belongs_to_its_own_ranking(people, monkeypatch):
+def test_winner_aggregate_belongs_to_its_own_ranking(python_people, monkeypatch):
     columns = "$id,$by_product,$units,$by_sale,@by_sale.amount AS value,$n_rows"
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", False)
-    expected = people.query(columns, order_by="$id").fetch(row_factory=tuple)
-    monkeypatch.setattr(people.db.compiler, "share_grouped_top", True)
-    q = people.query(columns, order_by="$id")
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", False)
+    expected = python_people.query(columns, order_by="$id").fetch(row_factory=tuple)
+    monkeypatch.setattr(python_people.db.compiler, "share_grouped_top", True)
+    q = python_people.query(columns, order_by="$id")
     assert q.sqltext.count("DISTINCT ON") == 2
     assert q.sqltext.count("SELECT") == 3
     assert q.fetch(row_factory=tuple) == expected

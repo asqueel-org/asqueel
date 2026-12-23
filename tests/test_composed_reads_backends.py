@@ -224,7 +224,15 @@ def model(dialect, server=None):
     "duckdb",
 ])
 def db(request):
-    dialect = request.param
+    yield from _database(request, request.param)
+
+
+@pytest.fixture(scope="module")
+def python_postgres(request):
+    yield from _database(request, "postgres", read_compiler="python")
+
+
+def _database(request, dialect, **options):
     server = None
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
@@ -236,7 +244,7 @@ def db(request):
         with driver.connect(autocommit=True, **params) as admin:
             admin.cursor().execute(f"CREATE DATABASE {dbname}")
         server = dict(params, dbname=dbname)
-    owner = AsqueelDb(model(dialect, server))
+    owner = AsqueelDb(model(dialect, server), **options)
     session = owner.open()
     create = "CREATE TEMP TABLE" if dialect == "postgres" else "CREATE TABLE"
     try:
@@ -573,9 +581,10 @@ def test_pkey_terminals_read_pkey_then_the_key_column(db):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy):
+def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy, request):
     postgres = db.adapter.dialect == "postgres"
     if legacy and postgres:
+        db = request.getfixturevalue("python_postgres")
         monkeypatch.setattr(db.compiler, "extended_measures", False)
         monkeypatch.setattr(db.compiler, "share_grouped_top", False)
     query = db.table("app.customer").query(

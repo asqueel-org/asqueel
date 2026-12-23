@@ -19,6 +19,15 @@ ORACLE = json.loads((Path(__file__).parents[1]/'oracles/legacy_tree_relations.js
 
 @pytest.fixture(scope='module', params=['postgres', 'sqlite'])
 def db(request):
+    yield from _database(request)
+
+
+@pytest.fixture(scope='module', params=['postgres', 'sqlite'])
+def python_db(request):
+    yield from _database(request, read_compiler='python')
+
+
+def _database(request, **options):
     def forbidden(*args, **kwargs):
         pytest.fail('Compilation attempted database I/O')
     with pytest.MonkeyPatch.context() as patch:
@@ -28,7 +37,7 @@ def db(request):
         patch.setattr(AsqueelDb, 'execute', forbidden)
         config = source()
         config.source.get_node('db').attr['implementation'] = request.param
-        database = AsqueelDb(config)
+        database = AsqueelDb(config, **options)
         try:
             yield database
         finally:
@@ -63,7 +72,8 @@ def test_all_declared_relations_against_frozen_legacy(db, name):
      ('COALESCE($total,0)', " 'a)b,c'", ' :amount')),
     ('@invoices.unknown()', 'unknown', ()),
 ])
-def test_recognition_and_getattr_without_handlers(db, monkeypatch, expression, operation, arguments):
+def test_recognition_and_getattr_without_handlers(python_db, monkeypatch, expression, operation, arguments):
+    db = python_db
     seen = []
     original = _TreeContext._dispatch_many_operation
 

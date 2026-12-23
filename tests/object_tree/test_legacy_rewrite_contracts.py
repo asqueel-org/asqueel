@@ -61,6 +61,18 @@ def local_bindings(sql, params, dialect):
 
 @pytest.fixture(params=['sqlite', 'postgres'])
 def database(request, monkeypatch):
+    yield from _database(request, monkeypatch)
+
+
+@pytest.fixture(params=['sqlite', 'postgres'])
+def contract_db(request, monkeypatch, name):
+    options = {}
+    if request.param == 'postgres' and name in ('correlated_subqueries', 'formula_chain'):
+        options['read_compiler'] = 'python'
+    yield from _database(request, monkeypatch, **options)
+
+
+def _database(request, monkeypatch, **options):
     def forbidden(*args, **kwargs):
         pytest.fail('Contract compilation attempted I/O')
     for driver in (PostgresAdapter, SqliteAdapter):
@@ -69,7 +81,7 @@ def database(request, monkeypatch):
     monkeypatch.setattr(AsqueelDb, 'execute', forbidden)
     config = source()
     config.source.get_node('db').attr['implementation'] = request.param
-    db = AsqueelDb(config)
+    db = AsqueelDb(config, **options)
     try:
         db.currentEnv['workdate'] = date(2026, 2, 1)
         yield db
@@ -95,7 +107,8 @@ def contract_parameters():
 
 
 @pytest.mark.parametrize('name', list(contract_parameters()))
-def test_legacy_sql_and_kwargs_contract(database, name, monkeypatch):
+def test_legacy_sql_and_kwargs_contract(contract_db, name, monkeypatch):
+    database = contract_db
     # PostgreSQL can combine these two reads physically. Compare the original
     # renderer against the frozen SQL; differential tests cover its alternatives.
     if database.adapter.dialect == 'postgres' and name in ('correlated_subqueries', 'formula_chain'):
