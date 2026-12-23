@@ -1955,3 +1955,27 @@ def test_live_relation_inverse_refuses_custom_aggregate(db, key):
     finally:
         del node.attr[key]
     assert query().fetch(row_factory=tuple) == expected
+
+
+def test_shared_collection_separates_limits_and_filters(db):
+    """Reuse inside each slice without borrowing a row or a parameter from another."""
+    t = db.table("app.customer")
+    q = t.query("$id,@recent.count() AS nr,@recent.sum($quantity) AS amount,"
+                "@newest.count() AS nf,@newest.sum($total) AS paid", order_by="$id")
+    plan = q.compiled
+    assert q.fetch(floor=60, row_factory=tuple) == [
+        (1, 2, 4, 1, 100), (2, 2, 10, 1, 70), (3, 1, 5, 0, None), (4, 0, None, 0, None)]
+    assert q.fetch(floor=10, row_factory=tuple)[:2] == [(1, 2, 4, 2, 150), (2, 2, 10, 1, 70)]
+    assert q.compiled is plan
+    assert "\x00" not in q.sqltext
+
+
+def test_shared_collection_distinct_winner_criteria(db):
+    """Identical values on the first fetch do not prove binding identity."""
+    t = db.table("app.customer")
+    q = t.query("$id,@top_low.product_id AS a,@top_high.product_id AS b,"
+                "@top_low.units AS na,@top_high.units AS nb", where="$id=1")
+    assert q.fetch(low=0, high=0, floor=10, row_factory=tuple) == [(1, 2, 2, 4, 4)]
+    assert q.fetch(low=0, high=1, floor=10, row_factory=tuple) == [(1, 2, 1, 4, 30)]
+    assert q.fetch(low=1, high=0, floor=110, row_factory=tuple) == [(1, None, 2, None, 4)]
+    assert "\x00" not in q.sqltext
