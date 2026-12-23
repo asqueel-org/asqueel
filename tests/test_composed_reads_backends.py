@@ -758,6 +758,14 @@ def test_direct_exists_reuse_preserves_independent_projection_and_or(db):
     mixed = customer.query(f"$id,{flag} AS present", where=f"{flag} AND $id>1 OR $id=4", order_by="$id")
     assert mixed.fetch(row_factory=tuple, minimum=60) == [(2, True), (4, False)]
 
+    if db.adapter.dialect == "postgres":
+        # Qualified function calls look like field references until the opening
+        # parenthesis. Keep each evaluation even for this always-true threshold.
+        volatile = '@app_invoice_who.exists("pg_catalog"."random"()>=0)'
+        separate = customer.query(f"$id,{volatile} AS present", where=volatile, order_by="$id")
+        assert separate.sqltext.count("EXISTS") == 2
+        assert separate.fetch(row_factory=tuple) == [(1, True), (2, True), (3, True)]
+
 
 def test_order_by_projected_expression(db):
     t = db.table("app.customer")
