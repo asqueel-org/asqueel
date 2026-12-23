@@ -9,12 +9,16 @@ from asqueel import AsqueelDb, SqlDatabaseConfig
 from asqueel_migration import SqlMigrator, StructureValidator
 from examples.test_invoice_pg import source
 from tests.object_tree.test_invoice import TABLES
-from tests.model_cleanup_support import application_structure
+from tests.model_cleanup_support import application_structure, invoice_key_contract
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = json.loads((ROOT / 'tests/oracles/test_invoice_pg/physical.json').read_text())
 del LEGACY['root']['schemas']['sys']['tables']['sys_locked_record']
 SAVED = json.loads((ROOT / 'artifacts/test_invoice_pg/native/migration.json').read_text())
+
+
+LEGACY = invoice_key_contract(LEGACY)
+SAVED = invoice_key_contract(SAVED)
 
 
 def physical(model):

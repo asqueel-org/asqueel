@@ -79,3 +79,39 @@ def normalized(data):
     """data as it reads back from a golden file."""
     return json.loads(json.dumps(data, sort_keys=True))
 
+
+
+def invoice_key_contract(reference):
+    """Add the independently enumerated logical keys to a frozen physical export.
+
+    Preserve every original field and compare the entire enriched document.
+    """
+    extra = {
+        'adm': {
+            'api_token': ['created_by'], 'api_token_tag': ['api_token_id'],
+            'connection': ['userid'], 'htag': ['parent_id'], 'menu': ['parent_id'],
+            'tblinfo': ['pkgid'], 'user': ['language', 'username'], 'user_config': ['username'],
+            'user_group': ['user_id'], 'user_notification': ['notification_id'],
+            'userobject': ['pkg', 'tbl'],
+        },
+        'invc': {
+            'customer': ['customer_type_code'], 'discount_tier': ['customer_type_code'],
+            'invoice': ['customer_id'], 'invoice_note': ['invoice_id'],
+            'invoice_row': ['invoice_id', 'product_id'], 'price_year': ['product_id', 'year'],
+            'price_year_note': ['product_id', 'year'], 'product_group': ['parent_id'],
+            'product_type': ['parent_id'],
+        },
+        'sys': {
+            'batch_log': ['page_id'], 'external_token': ['assigned_user_id', 'connection_id', 'exec_user'],
+            'task_execution': ['task_id'], 'task_result': ['task_id'], 'widget': ['parent_id'],
+        },
+    }
+    result = normalized(reference)
+    for schema, keys in extra.items():
+        tables = result['root']['schemas'][schema]['tables']
+        for name, columns in keys.items():
+            table = tables[f'{schema}_{name}']
+            assert 'relation_keys' not in table['attributes']
+            assert set(columns) <= table['columns'].keys()
+            table['attributes']['relation_keys'] = columns
+    return result
