@@ -71,31 +71,85 @@ using a limit or offset.
 Use `query.fetch(destinationName="page42:customers", minimum=5)`
 to change a scalar or collection binding for this materialization alone.
 
-## Read pages
+## Query a snapshot as a read-only table
 
-`table.cached('owner:name')` returns the cached fetch of that table; it raises
-when the name does not exist or was created from another table.
-`query(...)` builds a page and `fetch()` returns its rows:
+After upgrading, run `migrate()` once to add the nullable `projection`
+column to the shared catalog. A new fetch saves a versioned description
+of its columns in the same transaction as the result. Existing snapshots
+remain readable. Recreate them to enable relation navigation.
+
+The following example assumes that `sales.invoice.customer_id` references
+`sales.customer.id`. Project the key and any values that should be frozen.
+
+```python
+invoices = db.table("sales.invoice")
+invoices.query(
+    columns="$id, $customer_id AS client, @customer_id.state AS state, $amount, $label"
+).fetch(destinationName="page42:invoices")
+
+cached = invoices.cached("page42:invoices")
+cached.search("paid")
+groups = cached.query(
+    columns="$state, COUNT(*) AS n, SUM($amount) AS total",
+    where="$amount >= :minimum",
+    group_by="$state",
+    having="SUM($amount) >= :threshold",
+    order_by="total DESC, $state",
+    limit=50, offset=0,
+    sqlparams=dict(minimum=10, threshold=100),
+)
+number_of_groups = groups.count()
+page = groups.fetch(row_factory=dict)
+```
+
+Search restricts the source rows. `where` filters that selection before
+grouping. `having` filters the groups. The outer `count()` ignores the
+page size and offset. A persisted sort orders detail pages only. Give
+the groups a stable order of their own.
+
+To read the detail behind a group, reuse the search and row predicate.
+A group whose key is null requires `IS NULL`.
+
+```python
+def detail(state):
+    predicate = "$state IS NULL" if state is None else "$state = :state"
+    params = {} if state is None else dict(state=state)
+    return cached.query(
+        "$id, $amount, $state, @client.state AS current_state",
+        where=f"$amount >= :minimum AND {predicate}",
+        minimum=10, sqlparams=params, order_by="$id",
+    ).fetch(row_factory=dict)
+```
+
+`$state` reads the saved value. `@client.state` joins the current customer
+through the saved key. Use saved values for consistent totals and details.
+The usual projected-relation rules apply. Keep all components of a composite
+key and the columns needed by the join predicate. A computed value named
+like a key does not establish a relation.
+
+`cached.metadata` returns ordered dictionaries with `name`, `dtype`, `source`,
+`origin`, `ui`, `kind` and `relation`. The kind distinguishes columns,
+expressions, common aggregates and technical fields. A navigable forward
+relation records the target table, target key, exposed local fields and
+an internal signature. Types or origins can be unknown. The catalog holds
+no executable join text. Asqueel resolves joins against the current model.
+
+## Read pages
 
 ```python
 cached = customers.cached("page42:customers")
-first = cached.query(columns="id, name", start=0, count=30).fetch()
-lyon = cached.query(where="city = :city", city="Lyon", order_by="name", count=30).fetch()
+first = cached.query("$id, $name", start=0, count=30).fetch()
+lyon = cached.query(where="$city = :city", city="Lyon", order_by="$name", limit=30).fetch()
 ```
 
-- `columns`, `where` and `order_by` are plain SQL over the result columns:
-  names without `$`, no relations.
-- `columns='*'` is the result columns, `_rowidx` included.
-- `start` is zero-based; `count`, a positive integer, is the maximum number of
-  rows, fewer at the end. Without `count` the page runs to the end.
-- A page of a cached fetch removed or replaced after `cached()` raises: call
-  `cached()` again.
-- Without `where` and `order_by` a page is a range of the current numbering.
-  With them it is `ORDER BY ... LIMIT ... OFFSET`.
-- `limit=` and `offset=` raise: use `start=` and `count=`.
-
-Any process reads the cached fetch by its name: the catalog and the tables are
-in the database.
+- `start` and `count` remain aliases for `offset` and `limit`. Use one
+  spelling for each. Offsets start at zero and page sizes must be positive.
+- Bare SQL column names remain available. Prefer `$name` for model metadata.
+  A star includes `_rowidx` and hides the auxiliary `_sortidx`.
+- Simple pages use the numbering index. Call `.query()` on a cached query
+  to compose a further SELECT over its result.
+- Reopen the selection after replacement or a change to the active search
+  or sort in another session. Writes and row locking are unsupported.
 
 ## Sort
 

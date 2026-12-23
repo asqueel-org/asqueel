@@ -116,8 +116,10 @@ fn execute<D: WriteDriver>(
 
 fn prepare_write<D: WriteDriver>(sql: String, params: Record) -> CompiledQuery {
     let plan = crate::SelectPlan {
+        clauses: None,
         dependencies: Default::default(),
         scoped: None,
+        warnings: Vec::new(),
         for_update: None,
         lock_table: None,
         lock_column: None,

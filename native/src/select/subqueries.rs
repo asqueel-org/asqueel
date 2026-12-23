@@ -42,6 +42,7 @@ pub(super) struct OwnerScope {
 
 #[derive(Default)]
 pub(super) struct SubqueryDefinition {
+    pub pivot: bool,
     pub selected_order: Option<super::many::SelectedOrder>,
     pub projection: Option<super::many::RetainedProjection>,
     pub source_sql: Option<String>,
@@ -216,7 +217,7 @@ impl SubqueryDefinition {
                 if given != expected {
                     return Err(Error::UnsupportedFeature(format!(
                         "subquery option {key}={} is not available in this release",
-                        crate::deferred::python_repr(&given)
+                        crate::representation::python_repr(&given)
                     )));
                 }
             }
@@ -247,7 +248,7 @@ impl SubqueryDefinition {
         {
             return Err(Error::UnsupportedFeature(format!(
                 "subquery option {} is not available in this release",
-                crate::deferred::python_repr(&key.clone().into())
+                crate::representation::python_repr(&key.clone().into())
             )));
         }
         if exists && map.contains_key("cast") {
@@ -327,6 +328,7 @@ impl SubqueryDefinition {
         let exclude_deleted = boolean("exclude_logical_deleted", false)?;
         let partition = !boolean("ignore_partition", true)?;
         Ok(Self {
+            pivot: false,
             source_sql: None,
             selected_order: None,
             projection: None,
@@ -374,6 +376,19 @@ impl<'a> SelectContext<'a> {
                 // Method dispatch belongs to the SELECT root, whereas #THIS
                 // resolves on the row owning the formula.
                 let root = &self.root.fullname;
+                // Snapshot hosts can supply distinct mappings for repeated occurrences.
+                // Keep the original reusable mapping contract for ordinary Rust clients.
+                let method = if self
+                    .table
+                    .methods
+                    .as_ref()
+                    .and_then(|all| all.get(root))
+                    .is_some_and(|m| m.contains_key("@per_call"))
+                {
+                    format!("{method}#{}", bindings.next_host_call(root, &method))
+                } else {
+                    method
+                };
                 let mapping = self.table.application_value(
                     root,
                     &method,

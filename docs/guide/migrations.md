@@ -354,3 +354,29 @@ asqueel-migration introspects generated columns: on SQLite through
 as skipped work, so the plan is not empty and `migrate()` refuses before DDL.
 Apply an explicit migration for these changes. PostgreSQL compares the actual
 catalog expression with the model through planner normalization.
+
+### PostgreSQL key types
+
+**`citext` is forbidden in primary keys and at either end of a relation,
+including virtual relations.** This applies to every component of a composite
+key, including nullable columns. Use `text` for the key. A descriptive column
+may still use PostgreSQL `citext`.
+
+Migration checks the live PostgreSQL type before planning any DDL, even
+when the application describes the column as `T`. The table attribute
+`relation_keys` lists physical column names used as logical or virtual keys
+without a foreign key constraint. This validation hint creates no constraint
+or index. A mismatch stops the migration, even with `force`. Review the
+application's equality rules and existing data before changing a physical type.
+
+For example, the following virtual relation identifies a customer's invoices.
+
+```python
+customer.virtualRelation("invoices", table="app.invoice",
+                         condition="$customer_id=:var_owner", var_owner="$id")
+```
+
+If `app.invoice.customer_id` is physically `citext`, both
+`migration_plan()` and `migrate()` reject the schema before changing it.
+This also applies with `foreignKeys=False`. A predicate on a descriptive
+field such as `$note='paid'` does not make that field a key.

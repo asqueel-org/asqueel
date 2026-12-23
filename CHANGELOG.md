@@ -6,6 +6,28 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-23
+
+### Cached selections
+
+- Query PostgreSQL and SQLite snapshots with projected relations, grouped
+  totals, HAVING, distinct reads and counts before pagination. Run migrate()
+  to add projection metadata and refresh existing snapshots for navigation.
+
+### Model validation
+
+- Reject explicit PostgreSQL `citext` primary keys and relation keys, including virtual relations.
+
+### Changed
+
+- Use the shared Rust compiler by default for reads, with PostgreSQL
+  optimization. Choose `read_compiler="rust_raw"` for unoptimized reads or
+  `read_compiler="python"` for the Python implementation. A missing native
+  library raises an error on first use. Writes and migration are unchanged.
+- Refresh native reads after edits to declared column attributes and preserve
+  Python `datetime.time` values when binding query parameters.
+- Synchronize the expression inspector and verify native sources and locks.
+
 ## [0.11.1] — 2026-12-22
 
 ### Added

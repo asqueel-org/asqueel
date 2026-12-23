@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from asqueel import AsqueelDb, SqlDatabaseConfig, UnsupportedFeatureError
-from tests.native_support import postgres_dsn
+from tests.native_support import assert_single_detail_aggregate, postgres_dsn
 
 SET_OPERATIONS = ((add, "UNION"), (or_, "UNION ALL"), (and_, "INTERSECT"), (sub, "EXCEPT"))
 # The named method of each set operation and its operator short form.
@@ -85,7 +85,7 @@ def server_params(dialect):
     return driver, params
 
 
-def model(dialect, server=None):
+def model(dialect, server=None, *, indexed=False):
     config = SqlDatabaseConfig()
     extra = {"connect_kwargs": server} if dialect == "mysql" else {}
     root = config.source.db("composed", implementation=dialect, **extra)
@@ -164,6 +164,12 @@ def model(dialect, server=None):
         customer.formulaColumn(
             name, dtype="L", select=dict(table="app.invoice", columns=expr, where="$who=#THIS.id")
         )
+    for label, slot, threshold in (("lower", "floor", 40), ("equivalent", "other", 40), ("higher", "floor", 80)):
+        customer.formulaColumn(
+            f"count_{label}", dtype="L",
+            select=dict(table="app.invoice", columns="COUNT(*)",
+                        where=f"$who=#THIS.id AND $total>=:{slot}", sqlparams={slot: threshold}),
+        )
     supplier = pkg.table("supplier", pkey="id")
     supplier.column("id", dtype="I")
     supplier.column("name", dtype="T")
@@ -213,18 +219,32 @@ def model(dialect, server=None):
         sale.column(field, dtype="I")
     sale.compositeColumn("office_ref", columns="org_id,office_no").relation(
         "app.office.identity", relation_name="sales")
+    if indexed:
+        invoice.index("who,total")
+        sale.index(["org_id", "office_no", "amount"])
     return config
 
 
-@pytest.fixture(scope="module", params=[
+BACKENDS = [
     "sqlite",
     pytest.param("postgres", marks=pytest.mark.postgresql),
     pytest.param("mysql", marks=pytest.mark.mysql),
     pytest.param("mssql", marks=pytest.mark.mssql),
     "duckdb",
-])
+]
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
 def db(request):
-    dialect = request.param
+    yield from _database(request, request.param)
+
+
+@pytest.fixture(scope="module")
+def python_postgres(request):
+    yield from _database(request, "postgres", read_compiler="python")
+
+
+def _database(request, dialect, *, indexed=False, **options):
     server = None
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
@@ -236,7 +256,7 @@ def db(request):
         with driver.connect(autocommit=True, **params) as admin:
             admin.cursor().execute(f"CREATE DATABASE {dbname}")
         server = dict(params, dbname=dbname)
-    owner = AsqueelDb(model(dialect, server))
+    owner = AsqueelDb(model(dialect, server, indexed=indexed), **options)
     session = owner.open()
     create = "CREATE TEMP TABLE" if dialect == "postgres" else "CREATE TABLE"
     try:
@@ -245,6 +265,9 @@ def db(request):
                 columns = columns.replace("text", "nvarchar(100)")
             session.execute(f"{create} {name}({columns})").close()
             session.execute(f"INSERT INTO {name} VALUES {ROWS[name]}").close()
+        if indexed:
+            session.execute("CREATE INDEX ix_flag_invoice ON invoice(who,total)").close()
+            session.execute("CREATE INDEX ix_flag_sale ON sale(org_id,office_no,amount)").close()
         session.commit()
         yield session
     finally:
@@ -573,9 +596,10 @@ def test_pkey_terminals_read_pkey_then_the_key_column(db):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy):
+def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy, request):
     postgres = db.adapter.dialect == "postgres"
     if legacy and postgres:
+        db = request.getfixturevalue("python_postgres")
         monkeypatch.setattr(db.compiler, "extended_measures", False)
         monkeypatch.setattr(db.compiler, "share_grouped_top", False)
     query = db.table("app.customer").query(
@@ -593,7 +617,7 @@ def test_shared_aggregates_match_scalar_subqueries(db, monkeypatch, legacy):
     assert ("LEFT JOIN LATERAL" in query.sqltext) == (postgres and legacy)
     if postgres and not legacy:
         assert query.sqltext.count("GROUP BY") == 1
-        assert query.sqltext.count("SELECT") == 2
+        assert_single_detail_aggregate(db, query, "invoice")
 
 
 def test_one_override_reaches_all_branches_and_outer_levels(db, monkeypatch):
@@ -727,10 +751,35 @@ def test_exists_value_predicate_and_sort(db, composed):
     assert negated.fetch(row_factory=tuple, minimum=70) == [(i, False, True) for i in (2, 3, 4)]
     sort = t.query(f"$id,NOT {test} AS absent", order_by=f"NOT {test} DESC,$id", limit=3)
     assert sort.sqltext.count("EXISTS") == 1
-    assert "ORDER BY 2 DESC" in sort.sqltext
+    assert "ORDER BY 2 DESC," in " ".join(sort.sqltext.split())
     assert sort.fetch(row_factory=tuple, minimum=50) == [(3, True), (4, True), (1, False)]
     only_sort = t.query("$id", order_by=f"{test},$id")
     assert only_sort.fetch(row_factory=tuple, minimum=50) == [(3,), (4,), (1,), (2,)]
+
+
+def test_direct_exists_reuse_preserves_independent_projection_and_or(db):
+    customer = db.table("app.customer")
+    flag = "@app_invoice_who.exists($total>:minimum)"
+    other = "@app_invoice_who.exists($total>:other)"
+    q = customer.query(
+        f"$id,{flag} AS present,NOT {flag} AS absent,{other} AS independent",
+        where=f"{flag} AND $id>0", order_by="$id", minimum=50, other=50,
+    )
+    assert q.fetch(row_factory=tuple, other=70) == [(1, True, False, True), (2, True, False, False)]
+    assert q.fetch(row_factory=tuple, minimum=None) == []
+    assert q.sqltext.count("EXISTS") == 2
+
+    # OR can admit a row without an invoice, even with a leading conjunction.
+    mixed = customer.query(f"$id,{flag} AS present", where=f"{flag} AND $id>1 OR $id=4", order_by="$id")
+    assert mixed.fetch(row_factory=tuple, minimum=60) == [(2, True), (4, False)]
+
+    if db.adapter.dialect == "postgres":
+        # Qualified function calls look like field references until the opening
+        # parenthesis. Keep each evaluation even for this always-true threshold.
+        volatile = '@app_invoice_who.exists("pg_catalog"."random"()>=0)'
+        separate = customer.query(f"$id,{volatile} AS present", where=volatile, order_by="$id")
+        assert separate.sqltext.count("EXISTS") == 2
+        assert separate.fetch(row_factory=tuple) == [(1, True), (2, True), (3, True)]
 
 
 def test_order_by_projected_expression(db):
@@ -849,10 +898,9 @@ def test_exists_disjunction_and_conditional_projection(db):
     assert q.fetch(row_factory=tuple, minimum=None, special=1) == [(1, False)]
     assert q.count(minimum=60, special=4) == 3
     assert q.sqltext.count("EXISTS") == 1
-    if db.adapter.dialect == "mssql":
-        assert q.sqltext.count("CROSS APPLY") == 1
-    else:
-        assert " FROM (SELECT " in q.sqltext
+    # A derived flag is shared by the projection, disjunction and sort.
+    # SQL Server also uses this shape to avoid a correlated APPLY spool.
+    assert " FROM (SELECT " in q.sqltext
     q = t.query(f"$id,{test} AS present,CASE WHEN {test} THEN 10 ELSE 20 END AS score",
                 where=f"NOT ({test} AND $id=1)", order_by="$id")
     assert q.fetch(row_factory=tuple, minimum=60) == [(2, True, 10), (3, False, 20), (4, False, 20)]
@@ -899,13 +947,97 @@ def test_exists_or_page_keeps_limit_after_filter(db, ranked):
         assert outer.sqltext.count("EXISTS") == 2
 
 
+def test_exists_or_grouped_composite(db):
+    hit = "@sales.exists($amount>:floor)"
+    q = db.table("app.office").query(
+        f"$org_id,$office_no,{hit} AS present,NOT {hit} AS absent",
+        where=f"{hit} OR $office_no=2", order_by="$org_id,$office_no")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple, floor=20) == [
+        (1, 1, True, False), (1, 2, True, False), (2, 1, True, False), (2, 2, False, True)]
+    assert q.fetch(row_factory=tuple, floor=60) == [
+        (1, 1, True, False), (1, 2, False, True), (2, 1, True, False), (2, 2, False, True)]
+    assert q.fetch(row_factory=tuple, floor=None) == [
+        (1, 2, False, True), (2, 2, False, True)]
+    assert q.compiled is plan
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert "GROUP BY" in q.sqltext and q.sqltext.count("LEFT JOIN") == 1
+        assert "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 1
+
+
+def test_exists_or_grouped_negative_and_empty(db):
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = db.table("app.customer").query(
+        f"$id,{hit} AS present,NOT {hit} AS absent",
+        where=f"NOT {hit} OR $id=1", order_by="$id")
+    assert q.fetch(row_factory=tuple, threshold=60) == [
+        (1, True, False), (3, False, True), (4, False, True)]
+    assert q.fetch(row_factory=tuple, threshold=None) == [
+        (i, False, True) for i in range(1, 5)]
+    assert q.count(threshold=60) == 3
+
+
+def test_exists_or_point_lookup(db):
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = db.table("app.customer").query(
+        f"$id,{hit} AS present", where=f"$id=:pk AND ({hit} OR $id=4)", order_by="$id")
+    assert q.fetch(row_factory=tuple, threshold=60, pk=1) == [(1, True)]
+    assert q.fetch(row_factory=tuple, threshold=60, pk=3) == []
+    assert q.fetch(row_factory=tuple, threshold=60, pk=4) == [(4, False)]
+    assert "GROUP BY" not in q.sqltext
+    assert q.sqltext.count("EXISTS") == 1
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
+def indexed_db(request):
+    yield from _database(request, request.param, indexed=True)
+
+
+def test_exists_or_declared_covering_keys(indexed_db):
+    dialect = indexed_db.adapter.dialect
+    hit = "@app_invoice_who.exists($total>:floor)"
+    q = indexed_db.table("app.customer").query(
+        f"$id,{hit} AS present", where=f"{hit} OR $id=4", order_by="$id")
+    assert q.fetch(row_factory=tuple, floor=60) == [(1, True), (2, True), (4, False)]
+    assert ("GROUP BY" in q.sqltext) == (dialect in ("mysql", "mssql"))
+    hit = "@sales.exists($amount>:floor)"
+    q = indexed_db.table("app.office").query(
+        f"$org_id,$office_no,{hit} AS present", where=f"{hit} OR $office_no=2",
+        order_by="$org_id,$office_no")
+    assert q.fetch(row_factory=tuple, floor=60) == [
+        (1, 1, True), (1, 2, False), (2, 1, True), (2, 2, False)]
+    assert ("GROUP BY" in q.sqltext) == (dialect == "mssql")
+
+
+def test_exists_or_covering_indexes(db):
+    indexes = (("invoice", "who,total"), ("sale", "org_id,office_no,amount"))
+    created = []
+    try:
+        for table, columns in indexes:
+            db.execute(f"CREATE INDEX ix_flag_{table} ON {table} ({columns})").close()
+            created.append(table)
+        test_exists_or_grouped_composite(db)
+        test_exists_or_point_lookup(db)
+        test_exists_or_keeps_boolean_precedence_and_independent_flags(db)
+    finally:
+        for table in reversed(created):
+            suffix = f" ON {table}" if db.adapter.dialect in ("mysql", "mssql") else ""
+            db.execute(f"DROP INDEX ix_flag_{table}{suffix}").close()
+
+
 def test_exists_or_keeps_boolean_precedence_and_independent_flags(db):
     t = db.table("app.customer")
     a = "@app_invoice_who.exists($total>:low)"
     b = "@app_invoice_who.exists($total>:high)"
     q = t.query(f"$id,{a} AS a,{b} AS b", where=f"$id=4 OR {a} AND NOT ({b} OR $id=3)",
                 order_by="$id", low=50, high=50)
-    assert q.sqltext.count("EXISTS") == 2
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert q.sqltext.count("LEFT JOIN") == 1 and q.sqltext.count("GROUP BY") == 1
+        assert q.sqltext.count("MAX(CASE") == 2 and "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 2
     assert fetched(q) == [(4, False, False)]
     assert q.fetch(row_factory=tuple, low=10, high=80) == [(2, True, False), (4, False, False)]
     negated = t.query(f"$id,{a} AS a", where=f"NOT ($id=1 AND ({a} OR $id=2))", order_by="$id")
@@ -942,7 +1074,11 @@ def test_exists_or_keywords_inside_values_and_opaque_fallback(db):
     test = "@app_invoice_who.exists($total>60)"
     q = t.query(f"$id,{test} AS present",
                 where=f"$name<>'AND OR' AND ({test} OR $name='Dan')", order_by="$id")
-    assert q.sqltext.count("EXISTS") == 1
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert q.sqltext.count("LEFT JOIN") == 1 and "GROUP BY" in q.sqltext
+        assert "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 1
     assert fetched(q) == [(1, True), (2, True), (4, False)]
     # The AND in BETWEEN is not a conjunction.
     q = t.query(f"$id,{test} AS present",
@@ -950,6 +1086,36 @@ def test_exists_or_keywords_inside_values_and_opaque_fallback(db):
     if db.adapter.dialect != "mssql":
         assert q.sqltext.count("EXISTS") == 2
     assert fetched(q) == [(2, True), (4, False)]
+
+
+def test_exists_or_shared_flag_preserves_scope_and_binding(db):
+    t = db.table("app.customer")
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = t.query(f"$id,{hit} AS present,NOT {hit} AS absent",
+                where=f"($id>=:start AND ({hit} OR $id=4)) AND $id<=:end_id",
+                order_by="$id")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple, start=1, end_id=4, threshold=60) == [
+        (1, True, False), (2, True, False), (4, False, True)]
+    assert q.fetch(row_factory=tuple, start=2, end_id=4, threshold=None) == [(4, False, True)]
+    assert q.compiled is plan
+    assert q.sqltext.count("EXISTS") == 1
+
+    # A different parameter with the same initial value is a different flag.
+    independent = t.query(f"$id,{hit} AS present",
+                          where="@app_invoice_who.exists($total>:other) OR $id=4",
+                          order_by="$id", threshold=50, other=50)
+    assert independent.fetch(row_factory=tuple, threshold=90) == [
+        (1, True), (2, False), (4, False)]
+    assert independent.sqltext.count("EXISTS") == 2
+
+
+def test_exists_or_does_not_share_volatile_calls(db):
+    t = db.table("app.customer")
+    volatile = {"mysql": "RAND()", "mssql": "RAND()", "postgres": '"pg_catalog"."random"()'}
+    expr = f"@app_invoice_who.exists({volatile.get(db.adapter.dialect, 'random()')}>0)"
+    q = t.query(f"$id,{expr} AS present", where=f"{expr} OR $id=4", order_by="$id")
+    assert q.sqltext.count("EXISTS") == 2
 
 
 def test_exists_rebinding_distinguishes_equal_defaults(db):
@@ -1387,8 +1553,10 @@ def test_query_inherited_inline(db):
     t = db.table("app.invoice")
     top = "@item_totals.@(order_by=$revenue DESC)"
     q = t.query(f"$id,{top}.product_id AS product,{top}.units AS units", order_by="$id")
-    # SQLite groups the per-owner winners after computing the product totals.
-    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    # SQLite ranks the grouped rows within each owner instead of regrouping.
+    assert q.sqltext.count("GROUP BY") == 1
+    if db.adapter.dialect == "sqlite":
+        assert q.sqltext.count("ROW_NUMBER() OVER (PARTITION BY") == 1
     assert q.sqltext.count("SUM(") == 2
     assert q.fetch(row_factory=tuple) == [(10, 1, 30), (11, 2, 3), (12, 1, 8), (13, None, None), (14, 2, 5)]
 
@@ -1424,8 +1592,10 @@ def test_query_named_collection_choice(db):
     t = db.table("app.customer")
     pick = "@products.@($revenue>:floor,order_by=$units DESC)"
     q = t.query(f"$id,{pick}.product_id AS product,{pick}.units AS units", order_by="$id")
-    # SQLite also groups the winners by owner after ranking the products.
-    assert q.sqltext.count("GROUP BY") == (2 if db.adapter.dialect == "sqlite" else 1)
+    # SQLite ranks the grouped rows within each owner instead of regrouping.
+    assert q.sqltext.count("GROUP BY") == 1
+    if db.adapter.dialect == "sqlite":
+        assert q.sqltext.count("ROW_NUMBER() OVER (PARTITION BY") == 1
     assert q.sqltext.count("SUM(") == 2
     assert q.fetch(floor=25, row_factory=tuple) == [
         (1, 1, 30), (2, 1, 8), (3, None, None), (4, None, None)]
@@ -1544,7 +1714,10 @@ def test_choice_mixed_order_and_parameters(db):
                 "@app_invoice_who.@($total>:low,order_by=$id DESC).id AS a,"
                 "@app_invoice_who.@($total>:high,order_by=$id DESC).id AS b",
                 where="$id=1")
-    assert choice_count(db, q) == 4
+    # Four distinct choices need four ordered reads. None can share a winner.
+    sql = q.sqltext.upper()
+    assert sql.count("ORDER BY") == 4
+    assert sql.count("TOP (1)" if db.adapter.dialect == "mssql" else "LIMIT 1") == 4
     assert q.fetch(low=40, high=80, row_factory=tuple) == [(1, 10, 11, 11, 10)]
     assert q.fetch(low=80, high=40, row_factory=tuple) == [(1, 10, 11, 10, 11)]
 
@@ -1739,3 +1912,133 @@ def test_dependency_composition_keeps_set_operands_separate(db):
     assert [s.clause("where").parameters for s in union.inputs] == [("a",), ("b",)]
     assert all(s.limit is None for s in union.inputs)
     assert q.fetch(a=1, b=2, row_factory=tuple) == [(1,), (3,)]
+
+
+def test_live_relation_predicate_rebind_and_restore(db):
+    invoice = db.table("app.invoice")
+    customer = db.table("app.customer")
+    node = db.model.relations.get_node("app.invoice.@who")
+    source = db.config.builder.source.to_tytx()
+
+    def names(**params):
+        query = invoice.query("$id,@who.name AS person", order_by="$id", **params)
+        return query.fetch(row_factory=tuple)
+
+    original = [(10, "Ada"), (11, "Ada"), (12, "Bea"), (13, None), (14, "Cal")]
+    assert names() == original  # populate the native table cache first
+    try:
+        node.attr["cnd"] = "$who=@who.id AND $total>:minimum"
+        assert names(minimum=60) == [(10, "Ada"), (11, None), (12, "Bea"), (13, None), (14, None)]
+        assert names(minimum=90) == [(10, "Ada"), (11, None), (12, None), (13, None), (14, None)]
+        # The invoice predicate belongs to the forward traversal only.
+        assert customer.query("$id,@app_invoice_who.sum($total) AS amount", order_by="$id").fetch(
+            row_factory=tuple) == [(1, 150), (2, 70), (3, 20), (4, None)]
+        node.set_attr(join_on="$who=@who.id AND $total<:minimum")
+        assert names(minimum=60) == [(10, None), (11, "Ada"), (12, None), (13, None), (14, "Cal")]
+        # Replacing the mapping with identical content emits no Bag event.
+        node.set_attr(join_on="$who=@who.id AND $total<:minimum")
+        del node.attr["join_on"]
+        assert names(minimum=0) == original
+        del node.attr["cnd"]
+        node.attr["between"] = "$total;@who.id;@who.id"
+        assert names() == [(i, None) for i in range(10, 15)]
+    finally:
+        for key in ("join_on", "cnd", "between"):
+            node.attr.pop(key, None)
+    assert names() == original
+    assert db.config.builder.source.to_tytx() == source
+
+
+@pytest.mark.parametrize("key", ["join_on", "cnd", "between"])
+def test_live_relation_inverse_refuses_custom_aggregate(db, key):
+    node = db.model.relations.get_node("app.customer.@app_invoice_who")
+    table = db.table("app.customer")
+
+    def query():
+        return table.query("$id,@app_invoice_who.aggregate(sum($total) AS amount)", order_by="$id")
+
+    expected = [(1, 150), (2, 70), (3, 20), (4, None)]
+    assert query().fetch(row_factory=tuple) == expected
+    try:
+        node.attr.update({key: "$total>0"})
+        with pytest.raises(UnsupportedFeatureError, match=f"@app_invoice_who: aggregate on a relation with {key}="):
+            query().compiled
+        assert db.table("app.invoice").query("@who.name AS person", where="$id=10").fetch(
+            row_factory=tuple) == [("Ada",)]
+    finally:
+        del node.attr[key]
+    assert query().fetch(row_factory=tuple) == expected
+
+
+def test_shared_collection_separates_limits_and_filters(db):
+    """Reuse inside each slice without borrowing a row or a parameter from another."""
+    t = db.table("app.customer")
+    q = t.query("$id,@recent.count() AS nr,@recent.sum($quantity) AS amount,"
+                "@newest.count() AS nf,@newest.sum($total) AS paid", order_by="$id")
+    plan = q.compiled
+    assert q.fetch(floor=60, row_factory=tuple) == [
+        (1, 2, 4, 1, 100), (2, 2, 10, 1, 70), (3, 1, 5, 0, None), (4, 0, None, 0, None)]
+    assert q.fetch(floor=10, row_factory=tuple)[:2] == [(1, 2, 4, 2, 150), (2, 2, 10, 1, 70)]
+    assert q.compiled is plan
+    assert "\x00" not in q.sqltext
+
+
+def test_shared_collection_distinct_winner_criteria(db):
+    """Identical values on the first fetch do not prove binding identity."""
+    t = db.table("app.customer")
+    q = t.query("$id,@top_low.product_id AS a,@top_high.product_id AS b,"
+                "@top_low.units AS na,@top_high.units AS nb", where="$id=1")
+    assert q.fetch(low=0, high=0, floor=10, row_factory=tuple) == [(1, 2, 2, 4, 4)]
+    assert q.fetch(low=0, high=1, floor=10, row_factory=tuple) == [(1, 2, 1, 4, 30)]
+    assert q.fetch(low=1, high=0, floor=110, row_factory=tuple) == [(1, None, 2, None, 4)]
+    assert "\x00" not in q.sqltext
+
+
+def test_shared_collection_integer_extremum_type(db):
+    """The integer maximum of a limited collection keeps the Python driver contract."""
+    q = db.table("app.customer").query(
+        "$id,@recent.count() AS n,@recent.max($quantity) AS qty", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 3), (2, 2, 8), (3, 1, 5), (4, 0, None)]
+    if db.adapter.dialect == "mysql":
+        from pymysql.constants import FIELD_TYPE
+
+        with db._connection_state["connection"].cursor() as cur:
+            cur.execute(q.sqltext, dict(q.sqlparams))
+            assert cur.description[2][:2] == ("qty", FIELD_TYPE.LONGLONG)
+
+
+def test_row_reuse_keeps_distinct_choices_and_rebinds(db):
+    customer = db.table("app.customer")
+    q = customer.query("$id,@best.id AS largest_id,@best.total AS largest_total,"
+                       "@paid.id AS latest_id,@paid.total AS latest_total", order_by="$id")
+    assert q.fetch(floor=30, row_factory=tuple) == [
+        (1, 10, 100, 11, 50), (2, 12, 70, 12, 70),
+        (3, 14, 20, None, None), (4, None, None, None, None)]
+    assert q.fetch(floor=80, row_factory=tuple) == [
+        (1, 10, 100, 10, 100), (2, 12, 70, None, None),
+        (3, 14, 20, None, None), (4, None, None, None, None)]
+
+
+def test_pivot_ignores_overflow_outside_owner_set(request):
+    for db in _database(request, "sqlite"):
+        db.execute("INSERT INTO payment (id,who,paid_on,amount) VALUES "
+                   "(901,999,'2022-01-01',9223372036854775807),(902,999,'2022-02-01',1)").close()
+        customers = db.table("app.customer")
+        columns = ("$id,@payments.aggregate(count() AS n,sum($amount) AS total,"
+                   "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2023]))")
+        q = customers.query(columns, order_by="$id")
+        assert q.fetch(row_factory=tuple) == [(1, 2, 30), (2, 0, None), (3, 0, None), (4, 0, None)]
+        db.execute("UPDATE payment SET who=4 WHERE who=999").close()
+        assert customers.query(columns, where="$id=1").fetch(row_factory=tuple) == [(1, 2, 30)]
+
+
+def test_local_constants_are_independent_of_public_floor(db):
+    q = db.table("app.customer").query(
+        "$id,$count_lower,$count_equivalent,$count_higher", where="$id=:floor", floor=1, order_by="$id")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple) == [(1, 2, 2, 1)]
+    assert q.fetch(floor=2, row_factory=tuple) == [(2, 1, 1, 0)]
+    assert q.fetch(floor=4, row_factory=tuple) == [(4, 0, 0, 0)]
+    assert q.compiled is plan
+    if db.adapter.dialect == "postgres":
+        assert q.sqltext.upper().count("COUNT(*)") == 2

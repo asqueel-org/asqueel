@@ -71,7 +71,7 @@ pub(super) struct AggregateColumn<'a> {
 type Projections<'a> = (Cow<'a, str>, BTreeMap<String, AggregateColumn<'a>>);
 
 fn label(name: &str) -> Result<String, Error> {
-    if symbol(name) {
+    if crate::word(name) {
         return Ok(name.to_owned());
     }
     if name.len() > 2 && super::QUOTED_NAME.is_match(name) {
@@ -130,6 +130,7 @@ impl SelectContext<'_> {
         }
         let target = self.table.relation_target(&source.table)?;
         let definition = SubqueryDefinition {
+            pivot: bucket.is_some(),
             columns: aggregate.columns.clone(),
             projection: Some(aggregate.projection.clone()),
             mode: aggregate.mode,

@@ -9,13 +9,16 @@ committed.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 
 from .common import split_names
-from .contracts import UnsupportedFeatureError
+from .contracts import ResultColumn, UnsupportedFeatureError
+from .projected_relations import ColumnOrigin, common_relation, forward_edge
+from ._legacy_sql import split_sql
 from .environment import environment_arguments
 from .errors import TransactionStateError
 
@@ -140,6 +143,8 @@ def _numbered_select(query, compiled):
     if order is None and not (grouped or distinct or query._source is not None):
         order = model.attributes.get('order_by')
     names = {field.name for field in compiled.columns}
+    if '_sortidx' in names:
+        raise ValueError('Cached fetch reserves the output name _sortidx')
     if '_rowidx' in names:
         raise ValueError('Cached fetch reserves the output name _rowidx')
 
@@ -209,7 +214,12 @@ def create(query, compiled, owner, name):
         cursor = session.execute(f'SELECT count(*) FROM {_qualified(session, sqltable)}')
         rowcount = cursor.fetchall()[0][0]
         cursor.close()
+        cursor = session.execute(f'SELECT * FROM {_qualified(session, sqltable)} WHERE 1=0')
+        physical = [(column[0], False) for column in cursor.description]
+        cursor.close()
+        projection = _projection(query, compiled, physical)
         catalog.sql_insert({
+            'projection': json.dumps(projection, ensure_ascii=False),
             'id': key, 'owner': owner, 'name': name, 'tablename': tablename, 'sqlschema': SCHEMA,
             'sqltable': sqltable, 'rowcount': rowcount, 'created': datetime.now(timezone.utc),
             'user': None if user is None else str(user),
@@ -261,6 +271,15 @@ class CachedFetch:
         if row['tablename'] != table.fullname:
             raise ValueError(f'cached fetch {self.key!r} was created from {row["tablename"]}, not {table.fullname}')
         self.row = row
+        if row['sqltable'] != physical_name('p', owner, name) or row['sort_sqltable'] not in (
+                None, physical_name('s', owner, name)):
+            raise ValueError('Invalid cached table name')
+        self._projection = _restore(table, row.get('projection'), self.columns)
+
+    @property
+    def metadata(self):
+        from copy import deepcopy
+        return tuple(deepcopy(self._projection))
 
     def sort(self, order_by):
         """Order the pages by ``order_by`` (plain SQL over the result columns), ties by ``_rowidx``.
@@ -337,66 +356,182 @@ class CachedFetch:
         self.row = row
         return total
 
-    def query(self, columns='*', where=None, order_by=None, start=0, count=None, sqlparams=None, **bindings):
-        """A page of the cached rows: ``count`` rows at most from ``start``, zero-based.
-
-        ``columns``, ``where`` and ``order_by`` are plain SQL over the result
-        columns; ``*`` is the result columns only. Without ``where`` and
-        ``order_by`` the page is a range of the current numbering
-        (``_rowidx``, or ``_sortidx`` when sorted); otherwise it is
-        ``ORDER BY ... LIMIT ... OFFSET``.
-        """
-        for refused in ('limit', 'offset'):
-            if refused in bindings:
-                raise UnsupportedFeatureError(f'{refused}= is not available on a cached query; use start= and count=')
+    def query(self, columns='*', where=None, order_by=None, start=None, count=None, sqlparams=None,
+              *, group_by=None, having=None, limit=None, offset=None, distinct=False, **bindings):
+        """Read the current selection. Paging applies to the final result."""
+        if (start is not None and offset is not None) or (count is not None and limit is not None):
+            raise ValueError('Specify start or offset and count or limit, not both')
+        start = offset if offset is not None else (0 if start is None else start)
+        count = limit if limit is not None else count
         if type(start) is not int or start < 0:
             raise ValueError('start must be a nonnegative integer')
         if count is not None and (type(count) is not int or count < 1):
             raise ValueError('count must be a positive integer')
-        adapter = self.db.adapter
-        params = {**(sqlparams or {}), **bindings}
-        view = _qualified(self.db, self.row['sqltable'])
-        index = '_rowidx'
-        if self.row['sort_sqltable']:
-            sort = _qualified(self.db, self.row['sort_sqltable'])
-            view = f'(SELECT r.*, s._sortidx FROM {view} AS r JOIN {sort} AS s ON s._rowidx = r._rowidx)'
-            index = '_sortidx'
-            if columns.strip() == '*':
-                columns = ', '.join(adapter.adaptSqlName(name) for name, _ in self.columns)
-        if where is None and order_by is None:
-            where = f'{index} >= :__cached_start'
-            params['__cached_start'] = start
-            if count is not None:
-                where += f' AND {index} < :__cached_end'
-                params['__cached_end'] = start + count
-            sql = adapter.compileSql(view, columns, where=where, order_by=index, maintable_as='v')
-        else:
-            sql = adapter.compileSql(view, columns, where=where, order_by=order_by or index,
-                                     limit=count, offset=start, maintable_as='v')
-        return CachedQuery(self, sql, params)
+        if bindings.get('for_update'):
+            raise UnsupportedFeatureError('Cached selections are read-only')
+        return CachedQuery(self, dict(columns=columns, where=where, order_by=order_by, group_by=group_by,
+                                      having=having, distinct=distinct, sqlparams=sqlparams, **bindings),
+                           start, count)
+
+
+_AGGREGATE = re.compile(r'\b(?:count|sum|min|max|avg|string_agg|array_agg|json_agg|group_concat)\s*\(', re.I)
+
+
+def _origins(columns):
+    return tuple(ColumnOrigin(o['source'], tuple(o['scope'])) if (o := c.get('origin')) else None
+                 for c in columns)
+
+
+def _relations(table, columns):
+    model = table.model._model
+    origins = _origins(columns)
+    for slot, column in enumerate(columns):
+        relation = common_relation(model, (origins,), slot)
+        if relation is None:
+            yield None
+            continue
+        edge = forward_edge(model, origins[slot].source).attr
+        fields = [columns[i]['name'] for i in sorted(relation.local_slots)]
+        signature = relation.sql([ResultColumn(c['name']) for c in columns], 'src', 'dst',
+                                 table.db.adapter.adaptSqlName)
+        yield dict(target=edge['one_relation'].rsplit('.', 1)[0], key=edge['one_relation'], fields=fields,
+                   signature=hashlib.sha256(signature.encode()).hexdigest())
+
+
+def _projection(query, compiled, physical):
+    fields = {f.name: f for f in compiled.columns}
+    expressions = split_sql(query._options.get('columns') or '*')
+    terms = dict(zip(fields, expressions)) if len(fields) == len(expressions) else {}
+    columns = []
+    for name, text in physical:
+        field = fields.get(name, ResultColumn(name, 'T' if text else None))
+        kind = 'column' if field.source else 'expression'
+        if name == '_rowidx':
+            field, kind = ResultColumn(name, 'L'), 'technical'
+        elif not field.source and _AGGREGATE.search(terms.get(name, '')):
+            kind = 'aggregate'
+        columns.append(dict(name=name, dtype=field.dtype, source=field.source, ui=dict(field.ui),
+                            origin=asdict(field.origin) if field.origin else None, kind=kind))
+    for column, relation in zip(columns, _relations(query.table, columns)):
+        column['relation'] = relation
+    return dict(version=1, columns=columns)
+
+
+def _restore(table, value, physical):
+    if not value:
+        # Legacy snapshots carry no proof of origin. Never infer a join from a name.
+        return [dict(name=n, dtype='L' if n == '_rowidx' else 'T' if text else None, ui={},
+                     source=None, origin=None, relation=None, kind='technical' if n == '_rowidx' else 'expression')
+                for n, text in physical]
+    data = json.loads(value)
+    columns = data['columns']
+    if data['version'] != 1 or [c['name'] for c in columns] != [n for n, _ in physical]:
+        raise ValueError('Cached projection changed. Recreate the cached fetch')
+    for column, relation in zip(columns, _relations(table, columns)):
+        if 'relation' in column and column['relation'] != relation:
+            raise ValueError('Cached relation changed. Recreate the cached fetch')
+        column['relation'] = relation
+    return columns
+
+
+def projected_rows(source, adapter):
+    """Expose the same projected relation proof to the Python reference compiler."""
+    from ._dependencies import SelectDependencies
+    from .read_composition import _Rows
+    quote = adapter.adaptSqlName
+    columns = source['columns']
+    fields = tuple(ResultColumn(c['name'], c['dtype'], c['source'], c['ui']) for c in columns)
+    origins = _origins(columns)
+    names = ', '.join('r.' + quote(f.name) for f in fields)
+    view = f'{quote(SCHEMA)}.{quote(source["physical"])} AS r'
+    if source['sort']:
+        view += f' JOIN {quote(SCHEMA)}.{quote(source["sort"])} AS s ON s._rowidx=r._rowidx'
+        names += ', s._sortidx'
+        fields += (ResultColumn('_sortidx', 'L'),)
+        origins += (None,)
+    return _Rows(f'SELECT {names} FROM {view}', fields, (), (origins,), dependencies=SelectDependencies('cache'))
 
 
 class CachedQuery:
-    """One page query over a cached fetch; ``fetch()`` executes it again at every call."""
+    """A read-only query on a snapshot. All executions use the separate cache session."""
 
-    def __init__(self, cached, sqltext, sqlparams):
-        self.cached = cached
-        self.sqltext = sqltext
-        self.sqlparams = sqlparams
+    def __init__(self, cached, options, start, count):
+        self.cached, self.options = cached, options
+        self.start, self.size = start, count
+        self.row = dict(cached.row)
 
-    def fetch(self):
-        """The rows of the page; a cached fetch removed or replaced meanwhile raises a clear error."""
-        db = self.cached.db
-        try:
-            with _separate_session(db) as session:
-                cursor = session.execute(self.sqltext, self.sqlparams)
-                rows = cursor.fetchall()
-                cursor.close()
-        except Exception as error:
-            with _separate_session(db) as session:
-                row = _catalog_row(session, self.cached.key)
-            if row is None or row['created'] != self.cached.row['created']:
-                raise ValueError(f'cached fetch {self.cached.key!r} was removed or replaced; '
-                                 'call cached() again') from error
-            raise
-        return rows
+    def _query(self, db, *, counted=False):
+        table = db.table(self.cached.table.fullname)
+        source = table.query()
+        sort = self.row['sort_sqltable']
+        source._cache_source = dict(physical=self.row['sqltable'], sort=sort, columns=self.cached._projection)
+        opts = self.options.copy()
+        columns = opts['columns']
+        if columns.strip() == '*':
+            opts['columns'] = ', '.join('$' + n for n, _ in self.cached.columns)
+        if not counted:
+            grouped = opts['group_by'] or opts['having'] or opts['distinct'] or _AGGREGATE.search(columns)
+            index = '_sortidx' if sort else '_rowidx'
+            if not grouped and not opts['order_by']:
+                opts['order_by'] = index
+                if not opts['where']:
+                    # Use the unique numbering index even for very deep pages.
+                    opts['where'] = f'{index} >= {self.start}'
+                    if self.size is not None:
+                        opts['where'] += f' AND {index} < {self.start + self.size}'
+                    return source.query(**opts)
+            opts.update(limit=self.size, offset=self.start or None)
+        else:
+            opts['order_by'] = None
+        return source.query(**opts)
+
+    def query(self, columns='*', where=None, sqlparams=None, **options):
+        """Compose another read over this page, retaining the cache session."""
+        if options.get('for_update'):
+            raise UnsupportedFeatureError('Cached selections are read-only')
+        return _DerivedCachedQuery(self, dict(columns=columns, where=where, sqlparams=sqlparams, **options))
+
+    @property
+    def columns(self):
+        return self._query(self.cached.db).columns
+
+    @property
+    def compiled(self):
+        return self._query(self.cached.db).compiled
+
+    @property
+    def sqltext(self):
+        return self.compiled.sql
+
+    @property
+    def sqlparams(self):
+        return self.compiled.params
+
+    def _run(self, counted, kwargs):
+        with _separate_session(self.cached.db) as session:
+            row = _catalog_row(session, self.cached.key)
+            if not row or any(row[k] != self.row[k] for k in ('created', 'sort_order_by', 'search_seed')):
+                raise ValueError(f'cached fetch {self.cached.key!r} was removed or replaced; call cached() again')
+            q = self._query(session, counted=counted)
+            return q.count(**kwargs) if counted else q.fetch(**kwargs)
+
+    def fetch(self, **kwargs):
+        if {'destination', 'destinationName', 'format'} & kwargs.keys():
+            raise UnsupportedFeatureError('Cached selections are read-only')
+        return self._run(False, kwargs)
+
+    def count(self, **kwargs):
+        return self._run(True, kwargs)
+
+
+class _DerivedCachedQuery(CachedQuery):
+    def __init__(self, parent, options):
+        self.parent = parent
+        self.cached, self.row, self.options = parent.cached, parent.row, options
+
+    def _query(self, db, *, counted=False):
+        opts = self.options.copy()
+        if counted:
+            for name in ('limit', 'offset', 'order_by'):
+                opts.pop(name, None)
+        return self.parent._query(db).query(**opts)

@@ -117,12 +117,13 @@ impl crate::SelectPlan {
         self.adapt_lists(dialect);
         self.sql = match dialect {
             Dialect::Sqlite => sqlite_sql(&self.sql),
-            Dialect::Postgres => self.sql.replace("REGEXP", "~*"),
+            Dialect::Postgres => postgres_sql(&self.sql),
             Dialect::DuckDb | Dialect::Mssql | Dialect::Mysql => self.sql,
         }
         .replace('\x01', ":");
         Ok(crate::CompiledQuery {
             dependencies: self.dependencies,
+            warnings: self.warnings,
             for_update: self.for_update,
             lock_table: self.lock_table,
             lock_column: self.lock_column,
@@ -211,38 +212,111 @@ impl crate::SelectPlan {
     }
 }
 
+fn infix(prefix: &str) -> bool {
+    let left = prefix.trim_end();
+    !left.is_empty()
+        && !left.ends_with(['.', ':', '$', '@', ',', '(', '='])
+        && !matches!(
+            left.rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+                .as_str(),
+            "SELECT"
+                | "AS"
+                | "FROM"
+                | "WHERE"
+                | "AND"
+                | "OR"
+                | "BY"
+                | "WHEN"
+                | "THEN"
+                | "ELSE"
+                | "JOIN"
+                | "ON"
+                | "DISTINCT"
+        )
+}
+
+fn postgres_sql(sql: &str) -> String {
+    static OP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bREGEXP\b").unwrap());
+    if !OP.is_match(sql) {
+        return sql.to_owned();
+    }
+    let mut out = String::new();
+    let mut cursor = 0;
+    for code in crate::asql_grammar::code_ranges(sql, false) {
+        for m in OP.find_iter(&sql[code.clone()]) {
+            let start = code.start + m.start();
+            let end = code.start + m.end();
+            if infix(&sql[..start]) && !sql[end..].starts_with('$') {
+                out.push_str(&sql[cursor..start]);
+                out.push_str("~*");
+                cursor = end;
+            }
+        }
+    }
+    out.push_str(&sql[cursor..]);
+    out
+}
+
+// Do not distribute IS TRUE over the last term of a larger SQL operand.
+// SQLite evaluates those predicates directly with its native precedence.
+fn standalone_operand(prefix: &str) -> bool {
+    let left = prefix.trim_end();
+    left.is_empty()
+        || left.ends_with(['(', ','])
+        || matches!(
+            left.rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+                .as_str(),
+            "SELECT"
+                | "DISTINCT"
+                | "WHERE"
+                | "AND"
+                | "OR"
+                | "NOT"
+                | "ON"
+                | "WHEN"
+                | "THEN"
+                | "ELSE"
+                | "HAVING"
+                | "BY"
+        )
+}
+
 fn sqlite_sql(sql: &str) -> String {
-    static ILIKE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r#"(?i)'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*|/\*[\s\S]*?\*/|(?P<operator>ILIKE)"#).unwrap()
+    // Match whole quoted references before inspecting their IS [NOT] TRUE
+    // suffix. Never feed an already rewritten expression into a second pass.
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        let name = r#""(?:""|[^"])*"|\x60(?:\x60\x60|[^\x60])*\x60|\[[^\]]*\]|\w+"#;
+        Regex::new(&format!(
+            r#"(?is)'(?:''|[^'])*'|--[^\r\n]*|/\*.*?\*/|[:@$]\w+|(?P<expr>(?:{name})(?:\.(?:{name}))*) +IS +(?P<neg>NOT +)?(?P<bit>TRUE|FALSE)\b|(?P<op>\bILIKE\b|~\*)|{name}"#
+        )).unwrap()
     });
-    static BOOLEAN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(\(*)(["\w]["\w.]*) +IS +(NOT +)?(TRUE|FALSE)"#).unwrap()
-    });
-    let text = ILIKE
+    TOKEN
         .replace_all(sql, |c: &regex::Captures<'_>| {
             let m = c.get(0).unwrap();
-            if c.name("operator").is_some()
-                && !sql[..m.start()]
-                    .ends_with(|ch: char| ch.is_alphanumeric() || "_:$@".contains(ch))
-                && !sql[m.end()..].starts_with(|ch: char| ch.is_alphanumeric() || "_$".contains(ch))
-            {
-                &m.as_str()[1..]
-            } else {
-                m.as_str()
+            if let Some(expr) = c.name("expr") {
+                let expr = expr.as_str();
+                if !expr.eq_ignore_ascii_case("END") && standalone_operand(&sql[..m.start()]) {
+                    let bit = i32::from(c["bit"].eq_ignore_ascii_case("TRUE"));
+                    return if c.name("neg").is_some() {
+                        format!("({expr} IS NULL OR {expr} !={bit})")
+                    } else {
+                        format!("({expr} IS NOT NULL AND {expr} ={bit})")
+                    };
+                }
+            } else if c.name("op").is_some() && infix(&sql[..m.start()]) {
+                return if m.as_str() == "~*" {
+                    " REGEXP ".into()
+                } else {
+                    m.as_str()[1..].into()
+                };
             }
-            .to_owned()
-        })
-        .replace("~*", " REGEXP ");
-    BOOLEAN
-        .replace_all(&text, |c: &regex::Captures<'_>| {
-            let (prefix, expr) = (&c[1], &c[2]);
-            let bit = i32::from(c[4].eq_ignore_ascii_case("TRUE"));
-            if c.get(3).is_some() {
-                format!("{prefix}({expr} IS NULL OR {expr} !={bit})")
-            } else {
-                format!("{prefix}({expr} IS NOT NULL AND {expr} ={bit})")
-            }
+            m.as_str().to_owned()
         })
         .into_owned()
 }
@@ -250,10 +324,12 @@ fn sqlite_sql(sql: &str) -> String {
 // Python _sql_parameters: dialect-specific quoted identifiers and comments.
 const COMMON: &str = r#"'(?:''|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|--[^\r\n]*|(?P<block>/\*)|\\:"#;
 const PARAMETER: &str = r"|:(?P<parameter>\w+)";
-pub(crate) use crate::sql_lexer::*;
+pub(crate) use crate::sql_lexer::{dollar_end, escape_end, sql_tokens};
+use crate::sql_lexer::{DOLLAR_TAG, ESCAPE_BODY};
+
 static POSTGRES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?P<escape>[eE]'(?:\\[\s\S]|''|[^'\\])*(?:'|$))|(?P<dollar>{DOLLAR_TAG})|{COMMON}{PARAMETER}"#
+        r#"(?P<escape>{ESCAPE_BODY}(?:'|$))|(?P<dollar>{DOLLAR_TAG})|{COMMON}{PARAMETER}"#
     ))
     .unwrap()
 });
@@ -274,6 +350,36 @@ static MSSQL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static COMMENT_EDGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*|\*/").unwrap());
 
+/// The expression grammar accepts a single block-comment token. Neutralize
+/// only the inner delimiters of actual nested comments before clause splitting.
+/// Keep byte offsets and line breaks intact for retained expressions.
+pub(crate) fn flatten_comments(
+    sql: &str,
+    dialect: Dialect,
+) -> Result<std::borrow::Cow<'_, str>, crate::Error> {
+    let mut result = std::borrow::Cow::Borrowed(sql);
+    if matches!(dialect, Dialect::Sqlite | Dialect::Mysql)
+        || sql.match_indices("/*").nth(1).is_none()
+    {
+        return Ok(result);
+    }
+    let mut inner = NestedComments::default();
+    parameter_regions(sql, dialect, None, false, Some(&mut inner)).for_each(drop);
+    if inner.unclosed {
+        return Err(crate::Error::Expression("unterminated SQL comment".into()));
+    }
+    for edge in inner.edges {
+        result.to_mut().replace_range(edge, "  ");
+    }
+    Ok(result)
+}
+
+#[derive(Default)]
+struct NestedComments {
+    edges: Vec<Range<usize>>,
+    unclosed: bool,
+}
+
 /// Python parameter_matches: yield only real `:name` matches, preserving
 /// offsets in the original SQL. Each item is the span of `:name`.
 pub(crate) fn parameter_matches<'s>(
@@ -281,7 +387,7 @@ pub(crate) fn parameter_matches<'s>(
     dialect: Dialect,
     comments: Option<&'s RefCell<Vec<(usize, usize)>>>,
 ) -> impl Iterator<Item = Range<usize>> + 's {
-    parameter_regions(sql, dialect, comments, false)
+    parameter_regions(sql, dialect, comments, false, None)
 }
 
 /// Model-aware WHERE substitution also visits legacy string templates.
@@ -291,7 +397,7 @@ pub(crate) fn field_parameter_regions(
     sql: &str,
     dialect: Dialect,
 ) -> impl Iterator<Item = Range<usize>> + '_ {
-    parameter_regions(sql, dialect, None, true)
+    parameter_regions(sql, dialect, None, true, None)
 }
 
 fn parameter_regions<'s>(
@@ -299,9 +405,10 @@ fn parameter_regions<'s>(
     dialect: Dialect,
     comments: Option<&'s RefCell<Vec<(usize, usize)>>>,
     include_strings: bool,
+    mut inner: Option<&'s mut NestedComments>,
 ) -> impl Iterator<Item = Range<usize>> + 's {
     // Comment collection still needs the lexer even on parameter-free text.
-    let skip = comments.is_none() && !sql.contains(':');
+    let skip = inner.is_none() && comments.is_none() && !sql.contains(':');
     let pattern = match dialect {
         Dialect::Sqlite => &*SQLITE,
         Dialect::Postgres | Dialect::DuckDb => &*POSTGRES,
@@ -343,6 +450,9 @@ fn parameter_regions<'s>(
             let mut depth = 1;
             while depth > 0 {
                 let Some(edge) = COMMENT_EDGE.find_at(sql, position) else {
+                    if let Some(inner) = inner.as_deref_mut() {
+                        inner.unclosed = true;
+                    }
                     position = sql.len();
                     break;
                 };
@@ -351,6 +461,11 @@ fn parameter_regions<'s>(
                     depth -= 1;
                 } else if nested {
                     depth += 1;
+                }
+                if depth > 0 {
+                    if let Some(inner) = inner.as_deref_mut() {
+                        inner.edges.push(edge.range());
+                    }
                 }
             }
         }

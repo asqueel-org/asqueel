@@ -4,7 +4,10 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use asqueel_optimizer::{inspect_with_keys, Keys};
+#[cfg(target_arch = "wasm32")]
+type Keys = ();
+#[cfg(not(target_arch = "wasm32"))]
+use asqueel_optimizer::{inspect_bound, Keys};
 
 pub struct Handle(Result<RawCompiler, String>, Option<Keys>);
 
@@ -49,7 +52,22 @@ unsafe fn compile(handle: *mut Handle, request: *const c_char, optimize: bool) -
         let compiler = model.as_mut().map_err(|e| e.clone())?;
         let input = serde_json::from_slice(CStr::from_ptr(request).to_bytes())
             .map_err(|e| e.to_string())?;
-        let mut output = compiler.compile(input).map_err(|e| e.to_string())?;
+        let mut output = match compiler.compile(input) {
+            Ok(value) if value.get("error").is_some() => return Ok(value),
+            Ok(value) => value,
+            Err(asqueel::Error::UnsupportedFeature(message)) => {
+                return Ok(json!({"error":message, "kind":"unsupported_feature"}));
+            }
+            Err(error @ asqueel::Error::ManyRelation(_)) => {
+                return Ok(json!({"error":error.to_string(), "kind":"unsupported_feature"}));
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        #[cfg(target_arch = "wasm32")]
+        if optimize {
+            return Err("WebAssembly uses the raw compiler".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if optimize {
             if output["dialect"] != "postgres" {
                 return Err("Optimized reads require PostgreSQL".into());
@@ -58,10 +76,20 @@ unsafe fn compile(handle: *mut Handle, request: *const c_char, optimize: bool) -
                 *keys = Some(Keys::from_model(compiler).map_err(|e| e.to_string())?);
             }
             let sql = output["sql"].as_str().ok_or("Missing SQL")?;
-            let plan =
-                inspect_with_keys(sql, keys.as_ref().unwrap()).ok_or("Optimizer rejected SQL")?;
-            output["sql"] = plan["after"]["sql"].clone();
-            output["optimization"] = plan["rule"].clone();
+            if let Some(plan) = inspect_bound(
+                sql,
+                keys.as_ref().unwrap(),
+                output["clauses"]["constant_slots"].as_object(),
+            ) {
+                output["sql"] = plan["after"]["sql"].clone();
+                output["optimization"] = plan["rule"].clone();
+            } else if sql.contains(';') {
+                return Err("Optimizer rejected SQL".into());
+            } else {
+                // SQL dialect extensions can exceed the optimizer parser's grammar.
+                // Keep the original Rust SELECT, including every bound parameter.
+                output["optimization"] = json!("unparsed");
+            }
         }
         Ok(output)
     }))
@@ -84,4 +112,19 @@ pub unsafe extern "C" fn asql_v1_free(data: *mut c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn asql_v1_close(handle: *mut Handle) {
     drop(Box::from_raw(handle));
+}
+
+// JS copies UTF-8 bytes here before invoking the same ABI as native clients.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn asql_alloc(len: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// Caller must pass an unreleased buffer and its exact original length.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub unsafe extern "C" fn asql_dealloc(ptr: *mut u8, len: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
 }

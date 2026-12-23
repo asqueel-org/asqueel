@@ -2,7 +2,7 @@
 use crate::{CompiledQuery, Error, Kwargs, Table};
 use indexmap::IndexMap;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(crate) const INVALID_POLICY_FLAG: &str = "exclude_draft and ignore_partition must be boolean";
 
@@ -45,6 +45,16 @@ macro_rules! integer_query_arg {
 }
 integer_query_arg!(bool, i32, i64, u32, u64, usize);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeRole {
+    /// Table::plan_query and plan_count expose compiler options.
+    Compiler,
+    /// SqlQuery and the raw bridge accept application keyword bindings.
+    Application,
+    Result,
+    Operand,
+}
+
 #[derive(Default)]
 pub(crate) struct SelectOptions {
     pub numbered: bool,
@@ -60,6 +70,8 @@ pub(crate) struct SelectOptions {
     pub having: Option<String>,
     /// True in a scope of a composition: Python sets `projection_paths`.
     pub composition: bool,
+    /// An authored order omitted from an unpaged operand or a base count.
+    pub inactive_order: Option<String>,
 }
 
 impl Table {
@@ -67,6 +79,7 @@ impl Table {
         &self,
         filters: serde_json::Map<String, Value>,
         params: &mut IndexMap<String, Value>,
+        duplicates: &mut BTreeSet<String>,
     ) -> Result<String, Error> {
         if filters.is_empty() {
             return Err(Error::Query(
@@ -121,7 +134,7 @@ impl Table {
             let binding = format!("__filter_{i}");
             clauses.push(format!("{field} {op} :{binding}"));
             if params.insert(binding.clone(), value).is_some() {
-                return Err(Error::Query(format!("duplicate parameter {binding}")));
+                duplicates.insert(binding);
             }
         }
         Ok(clauses.join(" AND "))
@@ -139,7 +152,7 @@ impl Table {
     }
 
     pub fn plan_count(&self, options: Kwargs<QueryArg>) -> Result<crate::SelectPlan, Error> {
-        self.compile_scope(options, &[], false, None, false, true)
+        self.compile_scope(options, &[], false, None, ScopeRole::Compiler, true)
     }
 
     pub(crate) fn compile_query(
@@ -147,7 +160,7 @@ impl Table {
         options: Kwargs<QueryArg>,
         numbered: bool,
     ) -> Result<crate::SelectPlan, Error> {
-        self.compile_scope(options, &[], numbered, None, false, false)
+        self.compile_scope(options, &[], numbered, None, ScopeRole::Compiler, false)
     }
 
     /// Compile one scope: a model query, or a query on the rows of `derived`.
@@ -157,7 +170,7 @@ impl Table {
         dynamic: &[(String, Value)],
         numbered: bool,
         derived: Option<&crate::composition::Derived>,
-        composition: bool,
+        role: ScopeRole,
         count: bool,
     ) -> Result<crate::SelectPlan, Error> {
         if derived.is_some()
@@ -187,25 +200,32 @@ impl Table {
         let mut args = SelectOptions {
             numbered,
             count,
-            composition,
+            composition: matches!(role, ScopeRole::Operand | ScopeRole::Result),
             ..Default::default()
         };
         let mut params = IndexMap::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
+        let mut duplicates = BTreeSet::new();
         let mut keywords = Vec::new();
         // The native API has static keyword names. The JSON bridge owns
         // dynamic names for this scope, including through later rebinds.
         let bindings = dynamic
             .iter()
             .map(|(key, value)| (key.as_str(), QueryArg::Json(value.clone())));
-        for (key, value) in options.into_iter().chain(bindings) {
-            let key = match key {
+        for (original, value) in options.into_iter().chain(bindings) {
+            let key = match original {
                 "excludeDraft" => "exclude_draft",
                 "excludeLogicalDeleted" => "exclude_logical_deleted",
                 "ignorePartition" => "ignore_partition",
                 other => other,
             };
-            if !seen.insert(key) {
+            if let Some(previous) = seen.insert(key, original) {
+                if previous != original {
+                    let alias = if original == key { previous } else { original };
+                    return Err(Error::Query(format!(
+                        "Conflicting query options: {alias} and {key}"
+                    )));
+                }
                 return Err(Error::Query(format!("duplicate option {key}")));
             }
             match (key, value) {
@@ -225,7 +245,9 @@ impl Table {
                 ("exclude_logical_deleted", _) => {
                     return Err(Error::InvalidModel(INVALID_DELETION_POLICY.into()))
                 }
-                ("rowidx", _) => {
+                // Python table.query treats rowidx as an ordinary value. It
+                // cannot activate the internal numbering of cached queries.
+                ("rowidx", _) if role == ScopeRole::Compiler || !self.raw_sql => {
                     return Err(Error::UnsupportedFeature(
                         "query option 'rowidx' is not available in this release".into(),
                     ))
@@ -253,7 +275,8 @@ impl Table {
                             "Structured filters require a base table, not a projected query".into(),
                         ));
                     }
-                    predicate = Some(self.structured_where(filters, &mut params)?);
+                    predicate =
+                        Some(self.structured_where(filters, &mut params, &mut duplicates)?);
                 }
                 ("order_by", QueryArg::Json(Value::String(text))) => order = Some(text),
                 ("group_by", QueryArg::Json(Value::String(text))) => group_by = Some(text),
@@ -297,50 +320,42 @@ impl Table {
                 ("sqlparams", QueryArg::Bindings(bindings)) => {
                     for (name, value) in bindings {
                         if params.insert(name.to_owned(), value).is_some() {
-                            return Err(Error::Query(format!("duplicate parameter {name}")));
+                            duplicates.insert(name.to_owned());
                         }
                     }
                 }
                 ("sqlparams", QueryArg::Json(Value::Object(map))) => {
                     for (name, value) in map {
                         if params.insert(name.clone(), value).is_some() {
-                            return Err(Error::Query(format!("duplicate parameter {name}")));
+                            duplicates.insert(name);
                         }
                     }
                 }
+                (name, _) if name.starts_with("jc_") => {
+                    return Err(Error::UnsupportedFeature(format!(
+                        "join condition keyword {name} is not available in this release"
+                    )));
+                }
+                (
+                    "aggregateRows" | "_aggregateRows" | "relationDict" | "joinConditions"
+                    | "sqlContextName" | "ignoreTableOrderBy" | "subtable" | "_storename"
+                    | "storename" | "locale" | "mode" | "checkPermissions" | "aliasPrefix" | "lazy"
+                    | "eager" | "virtual_columns" | "ignoreMissing" | "ignoreDuplicate",
+                    _,
+                ) => {
+                    return Err(Error::UnsupportedFeature(format!(
+                        "query option '{key}' is not available in this release"
+                    )));
+                }
                 (name, QueryArg::Json(value))
                     if crate::symbol(name)
-                        && !name.starts_with("jc_")
                         && !matches!(
                             name,
-                            "where"
-                                | "sqlparams"
-                                | "order_by"
-                                | "group_by"
-                                | "having"
-                                | "columns"
-                                | "aggregateRows"
-                                | "_aggregateRows"
-                                | "relationDict"
-                                | "joinConditions"
-                                | "sqlContextName"
-                                | "ignoreTableOrderBy"
-                                | "subtable"
-                                | "_storename"
-                                | "storename"
-                                | "locale"
-                                | "mode"
-                                | "checkPermissions"
-                                | "aliasPrefix"
-                                | "lazy"
-                                | "eager"
-                                | "virtual_columns"
-                                | "ignoreMissing"
-                                | "ignoreDuplicate"
+                            "where" | "sqlparams" | "order_by" | "group_by" | "having" | "columns"
                         ) =>
                 {
                     if params.insert(name.into(), value).is_some() {
-                        return Err(Error::Query(format!("duplicate parameter {name}")));
+                        duplicates.insert(name.to_owned());
                     }
                     keywords.push(name);
                 }
@@ -351,11 +366,32 @@ impl Table {
                 }
             }
         }
+        if !duplicates.is_empty() {
+            let names = duplicates
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Error::Query(format!(
+                "Duplicate parameter declarations: [{names}]"
+            )));
+        }
         let columns = columns.unwrap_or_else(|| "*".into());
         args.policies = policies;
         args.group_by = group_by;
         args.having = having;
-        let plan = self.compile_select(
+        // A base count and an unpaged operand need no SQL sort. Resolve the
+        // explicit order independently, without activating the table default.
+        let unpaged_operand = role == ScopeRole::Operand
+            && args.limit.unwrap_or(0) == 0
+            && args.offset.unwrap_or(0) == 0;
+        if unpaged_operand || (count && self.raw_sql) {
+            if self.raw_sql {
+                args.inactive_order = order.take().filter(|s| !s.is_empty());
+            }
+            order = Some(String::new());
+        }
+        let mut plan = self.compile_select(
             &columns,
             predicate.as_deref(),
             params,
@@ -363,14 +399,34 @@ impl Table {
             args,
             derived,
         )?;
-        for key in keywords {
-            if !plan.input_parameters.iter().any(|name| name == key)
-                && !crate::sql_parameters::parameter_matches(&plan.sql, self.dialect, None)
-                    .any(|m| &plan.sql[m.start + 1..m.end] == key)
-            {
-                return Err(Error::Query(format!(
-                    "unknown option or unused binding {key}"
-                )));
+        if !keywords.is_empty() {
+            // The named plan tracks model substitutions. Public placeholders
+            // that survive those substitutions are also inputs to the read.
+            let mut used: BTreeSet<_> = plan.input_parameters.iter().cloned().collect();
+            for region in crate::sql_parameters::parameter_matches(&plan.sql, self.dialect, None) {
+                let name = &plan.sql[region.start + 1..region.end];
+                if !plan.local_parameters.iter().any(|local| local == name)
+                    && !name
+                        .strip_prefix("env_")
+                        .is_some_and(|k| plan.environment_keys.contains(k))
+                {
+                    used.insert(name.to_owned());
+                }
+            }
+            keywords.sort_unstable();
+            for key in keywords {
+                if used.contains(key) {
+                    continue;
+                }
+                if !self.raw_sql {
+                    return Err(Error::Query(format!(
+                        "unknown option or unused binding {key}"
+                    )));
+                }
+                plan.warnings.push(crate::UnusedQueryParameterWarning {
+                    name: key.to_owned(),
+                    input_parameters: used.iter().cloned().collect(),
+                });
             }
         }
         Ok(plan)

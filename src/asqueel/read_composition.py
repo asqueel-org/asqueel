@@ -393,6 +393,9 @@ class _Scopes:
     def render(self, query, overrides=None, *, part=False, counted=False, outer_scopes=(), filtered=False):
         """Render one scope. A part is a set operand or the inner query of a query on a query."""
         query.table.db  # validate handles invalidated by a reload
+        if hasattr(query, '_cache_source'):
+            from .cached_fetch import projected_rows
+            return projected_rows(query._cache_source, self.adapter)
         if query._cte is not None:
             return self._cte(query)
         source = query._source
@@ -542,7 +545,9 @@ def compile_composition(compiler, query, options, *, count):
         parameter_targets=targets,
         collection_parameters=tuple(sorted(collections)),
         value_parameters=tuple(sorted(targets)),
-        columns=rows.fields,
+        columns=tuple(replace(f, origin=rows.origins[0][i])
+                      if rows.origins and all(b[i] == rows.origins[0][i] for b in rows.origins)
+                      else replace(f, origin=None) for i, f in enumerate(rows.fields)),
         dependencies=rows.dependencies,
         evaluateBagColumns=rows.bags,
         environment_keys=tuple(sorted(scopes.environment)),

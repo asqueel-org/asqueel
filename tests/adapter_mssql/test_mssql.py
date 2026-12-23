@@ -161,9 +161,13 @@ def test_shared_compiler_constructs_without_tsql_form_raise(db):
         db.write_compiler.delete_selection(pair, db.compiler.plan_select('s.pair', columns='$code,$year'), {})
 
 
-def test_composite_column_formula_raises(db):
-    with pytest.raises(UnsupportedFeatureError, match='concatenation'):
-        db.compiler.select('s.pair', columns='$pair_key')
+def test_composite_column_formula_casts_each_component(db):
+    # SQL Server gives integer addition precedence over text concatenation.
+    sql = db.compiler.select('s.pair', columns='$pair_key').sql
+    assert 'CAST("t0"."code" AS nvarchar(max))' in sql
+    assert 'CAST("t0"."year" AS nvarchar(max))' in sql
+    assert '::I"' in sql and ' AS "pair_key"' in sql
+    assert ' + ' in sql and '||' not in sql
 
 
 def test_formula_functions():

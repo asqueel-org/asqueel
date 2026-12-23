@@ -2,6 +2,7 @@
 use genro_bag::{Bag, BagNode};
 use serde::Serialize;
 use serde_json::{Map, Value};
+use sql_lexer::word;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -49,10 +50,35 @@ pub(crate) struct ScopeBindings {
     fixed: std::collections::BTreeSet<String>,
 }
 
+/// A query keyword that was not consumed in its own SELECT scope.
+/// Values are deliberately omitted, including for environment bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnusedQueryParameterWarning {
+    pub name: String,
+    pub input_parameters: Vec<String>,
+}
+
+impl std::fmt::Display for UnusedQueryParameterWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "query keyword '{}' is not used by the query; its parameters are: {}",
+            self.name,
+            self.input_parameters.join(", ")
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SelectPlan {
+    /// Resolved source clauses before optional PostgreSQL rewrites.
+    #[serde(skip)]
+    pub(crate) clauses: Option<Box<Value>>,
     #[serde(skip)]
     pub dependencies: SelectDependencies,
+    /// Unused direct keywords in scope order, sorted by name within a scope.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<UnusedQueryParameterWarning>,
     #[serde(skip)]
     scoped: Option<ScopeBindings>,
     /// Python plan.for_update, lock_table and lock_column: the SQLite
@@ -95,6 +121,9 @@ impl SelectPlan {
 pub struct CompiledQuery {
     #[serde(skip)]
     pub dependencies: SelectDependencies,
+    /// The warnings emitted by the named plan, retained across rebindings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<UnusedQueryParameterWarning>,
     /// Public input to each independently scoped SQL binding, in branch order.
     #[serde(skip)]
     pub parameter_targets: BTreeMap<String, Vec<String>>,
@@ -196,7 +225,9 @@ enum Formula {
     Method,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod bag_columns;
+#[cfg(not(target_arch = "wasm32"))]
 pub use bag_columns::{BagRow, IntoBagRow};
 mod environment;
 pub use environment::QueryEnvironment;
@@ -207,6 +238,7 @@ struct TableModel {
     virtual_relations: BTreeMap<String, relations::VirtualRelation>,
     pkey: Option<String>,
     physical_keys: Vec<String>,
+    probe_indexes: Vec<Vec<String>>,
     policies: policies::Policies,
     dtypes: BTreeMap<String, String>,
     vector_sizes: BTreeMap<String, usize>,
@@ -233,6 +265,7 @@ fn ident(text: &str) -> Result<String, Error> {
     Ok(format!("\"{}\"", text.replace('"', "\"\"")))
 }
 
+/// Expression grammar WORD. Model identifiers use the narrower symbol rule.
 fn symbol(name: &str) -> bool {
     let mut chars = name.bytes();
     chars
@@ -266,6 +299,7 @@ impl TableModel {
             fullname,
             pkey: None,
             physical_keys: Vec::new(),
+            probe_indexes: Vec::new(),
             remote_store: false,
             virtual_relations: Default::default(),
             policies: Default::default(),
@@ -301,6 +335,30 @@ impl TableModel {
             &name,
             columns,
         )?;
+        // A declared regular index may make a correlated lookup cheaper.
+        // Ignore partial and expression indexes. Preserve logical key order.
+        for index in declaration::members(table, "indexes") {
+            if index.attrs.contains_key("where")
+                || declaration::attr(index, "method")
+                    .is_some_and(|s| !s.eq_ignore_ascii_case("btree"))
+            {
+                continue;
+            }
+            let Some(cols) = index.attrs.get("columns").and_then(declaration::json_data) else {
+                continue;
+            };
+            let names: Vec<String> = match cols {
+                Value::String(s) => s.split(',').map(|n| n.trim().to_owned()).collect(),
+                Value::Array(values) => values
+                    .iter()
+                    .map_while(|v| v.as_str().map(str::to_owned))
+                    .collect(),
+                _ => continue,
+            };
+            if !names.is_empty() && names.iter().all(|n| model.columns.contains_key(n)) {
+                model.probe_indexes.push(names);
+            }
+        }
         model.remote_store =
             !matches!(declaration::attr(pkg, "storename"), None | Some("_main_db"));
         model.implicit_schema = [table, pkg]
@@ -630,6 +688,7 @@ impl Table {
 }
 
 mod application_inputs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cached_fetch;
 pub use application_inputs::ApplicationInputs;
 mod casefold;
@@ -639,27 +698,42 @@ pub use compiler::{BaseQueryCompiler, PostgresQueryCompiler, QueryCompiler};
 pub use composition::SqlQuery;
 pub use select::dependencies::{Clause, FieldUse, ManyUse, Reference, SelectDependencies};
 pub mod declaration;
+#[cfg(not(target_arch = "wasm32"))]
 mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod hooks;
+#[cfg(not(target_arch = "wasm32"))]
 mod postgres_fetch;
 mod query;
 pub mod raw;
+mod record_plan;
 mod relations;
+mod representation;
 mod sql_lexer;
 mod sql_parameters;
 pub use query::QueryArg;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod deferred;
+#[cfg(not(target_arch = "wasm32"))]
 mod postgres_session;
 mod select;
 pub use select::ResultColumn;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session;
+#[cfg(not(target_arch = "wasm32"))]
 mod sqlite;
+#[cfg(not(target_arch = "wasm32"))]
 mod sqlite_session;
+#[cfg(not(target_arch = "wasm32"))]
 pub use postgres_session::{PostgresDriver, PostgresSession};
+#[cfg(not(target_arch = "wasm32"))]
 pub use session::{Session, SessionError};
+#[cfg(not(target_arch = "wasm32"))]
 pub use sqlite_session::{SqliteDriver, SqliteSession};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use fetch::{FetchConnection, FetchError};
+#[cfg(not(target_arch = "wasm32"))]
 pub use sqlite::FetchRow;
 
 pub use genro_toolbox::{kw, Kwargs};

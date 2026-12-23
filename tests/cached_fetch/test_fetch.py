@@ -156,13 +156,15 @@ def test_a_physical_name_collision_raises(db):
         db.table('app.item').query(columns='$id').fetch(destinationName='u:a.b')
 
 
-def test_limit_and_offset_on_a_cached_query_raise(db):
+def test_cached_query_supports_limit_and_offset(db):
     fill(db, 2)
     db.table('app.item').query(columns='$id').fetch(destinationName='u:l')
     cached = db.table('app.item').cached('u:l')
-    for option in ('limit', 'offset'):
-        with pytest.raises(UnsupportedFeatureError, match=f'{option}='):
-            cached.query(**{option: 1})
+    assert len(cached.query(limit=1, offset=1).fetch()) == 1
+    with pytest.raises(ValueError):
+        cached.query(count=1, limit=1)
+    with pytest.raises(ValueError):
+        cached.query(start=1, offset=1)
 
 
 def test_destination_with_destinationName_raises(db, tmp_path):

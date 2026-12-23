@@ -1244,7 +1244,8 @@ class _TreeContext:
             return ResultColumn(name)
         path = self.references.paths[field]
         column = self.table.column(path)
-        return model_result_column(column, name)
+        from .read_composition import _origin
+        return replace(model_result_column(column, name), origin=_origin(self.table, path, ('0',)))
 
     def projection(self, columns):
         result, metadata = [], []

@@ -38,8 +38,12 @@ class SqlCompiledQuery:
 
     dependencies: SelectDependencies | None = field(default=None, repr=False, compare=False)
 
+    _native_sql: str | None = field(default=None, repr=False)
+
     def get_sqltext(self, adapter):
         """SqlCompiledQuery.get_sqltext: delegate only the resolved clauses."""
+        if self._native_sql is not None:
+            return self._native_sql
         return adapter.compileSql(**{name: getattr(self, name) for name in (
             'maintable', 'maintable_as', 'columns', 'distinct', 'joins', 'where',
             'group_by', 'having', 'order_by', 'limit', 'offset', 'for_update')})

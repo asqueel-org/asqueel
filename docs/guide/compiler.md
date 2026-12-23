@@ -1,9 +1,20 @@
 # Compile queries without executing them
 
-By default, Asqueel uses one live model and the Python SELECT compiler, `QueryCompiler`. On
-PostgreSQL the database uses its subclass `PostgresQueryCompiler`, which
-changes only the SQL forms where PostgreSQL differs; see
-[queries](queries.md#compose-reads). `AsqueelDb(source)` renders
+Asqueel compiles reads with Rust by default and optimizes PostgreSQL queries.
+Select `read_compiler="rust_raw"` to inspect unoptimized SQL or
+`read_compiler="python"` to use the Python compiler described below.
+
+When you edit a declared column's attributes, including a nested formula
+parameter, each native compiler refreshes its model on the next compilation.
+Create a new query to see the change. Previously compiled queries keep their
+original parameters. Rebuild the model for structural changes.
+
+You can bind a Python `datetime.time` directly. PostgreSQL receives a typed
+time value, including microseconds and any fixed UTC offset.
+
+The Python compiler uses `QueryCompiler` and its PostgreSQL subclass
+`PostgresQueryCompiler` for [composed reads](queries.md#compose-reads).
+`AsqueelDb(source)` renders
 the composed recipe into itself and constructs the hierarchical `DbModel`. Its tables own the operational `SqlTable` objects; relations are
 resolved from the model's `relations` branch.
 
@@ -207,19 +218,21 @@ database target raises `TypeError`.
 The SELECT and write compilers and physical migration projection consume that
 same hierarchy. There is no descriptor graph or alternative projection path.
 
-## Experimental native reads
+## Native reads
 
-Python remains the default. On PostgreSQL, a platform wheel built with the
-native library supports `AsqueelDb(config, read_compiler="rust")`. This asks
-Rust to compile the read, inspect its SQL syntax tree and apply eligible
-rewrites. Choose `read_compiler="rust_raw"` for translation alone. Neither
-mode falls back to the Python compiler. A missing library, an incompatible
-ABI or an unsupported optimized dialect raises an error.
+`AsqueelDb(config)` uses `read_compiler="rust"`. PostgreSQL also applies
+eligible SQL tree rewrites. SQLite, DuckDB, MySQL and SQL Server use Rust
+translation without PostgreSQL rewrites. Choose `read_compiler="rust_raw"`
+to disable rewrites on PostgreSQL. Both native modes require a platform
+wheel or an explicit library path and report errors without retrying in
+Python. For a source-only installation choose
+`AsqueelDb(config, read_compiler="python")` explicitly. This setting does
+not change writes or select a migration engine.
 
 Use the optimizer only for validated models and queries. Rewrites assume
 ordinary equality on compatible key types, deterministic collations and
 deterministic expressions. Evaluate result parity and execution plans on
-your own dataset before enabling it. An unchanged decision executes the
+your own dataset before deployment. An unchanged decision executes the
 original Rust SQL. Driver parameter binding stays with the adapter.
 
 To build a native wheel from the source distribution,

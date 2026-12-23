@@ -580,8 +580,18 @@ rows = large.fetch(floor=500)
 with `@customer_id.name AS _customer_id_name`.
 
 The logical reference syntax is `$name` / `@relation.name`. Quoted logical
-references are not supported. Reference expansion follows the legacy algorithm;
-SQL quoted strings and comments are not a separate protected scanner domain.
+references are not supported. The Rust compiler expands
+logical references in ordinary single-quoted strings for compatibility.
+It leaves SQL comments, quoted identifiers and PostgreSQL dollar-quoted bodies intact.
+Use dollar quoting only on backends that support it. SQLite can still read
+`:name` inside such text as a parameter.
+For example, `$id=3 /* $missing */` resolves only `$id`.
+
+A projection accepts one optional alias. The keyword is case-insensitive,
+so `$id As code` produces a field named `code`. Duplicate aliases on one
+expression, empty projection slots and incomplete placeholders fail during
+compilation. Each clause must be part of a single statement. A semicolon
+inside a string such as `'a;b'` remains part of the value.
 
 `*` expands physical columns first, then virtual columns marked `static=True`,
 as in legacy `starColumns`. Physical XML/Bag columns (`dtype="X"`) are omitted

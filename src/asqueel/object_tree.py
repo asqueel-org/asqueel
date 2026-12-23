@@ -10,7 +10,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from genro_bag import Bag
 from genro_toolbox import extract_kwargs
 
 from .application_table import SqlTable
@@ -432,7 +431,8 @@ class DbModel:
 
     def __init__(self, db):
         self.db = db
-        self.relations = Bag()
+        from ._live_columns import RelationRegistry
+        self.relations = RelationRegistry()
 
     def build(self, fragment):
         """Build the objects of the rendered ``db`` fragment, parent before children, as legacy."""
@@ -446,6 +446,17 @@ class DbModel:
         self.name = fragment.attributes.get('name', fragment.name)
         from .object_tree_relations import build_relations
         build_relations(self)
+        from ._live_columns import observe, observe_relation
+        self._read_revision = 0
+        self._read_edits = {}
+        self._read_conditions = {}
+        for package in self.relations:
+            for owner in package.value:
+                for node in owner.value:
+                    observe_relation(self, f'{package.label}.{owner.label}', node)
+        for table in self.tables.values():
+            for column in (*table.columns.values(), *table.get('virtual_columns', {}).values()):
+                observe(self, table, column)
 
     @property
     def packages(self):

@@ -1,6 +1,7 @@
 """Legacy star and Bag extraction on the hierarchical SELECT recursion."""
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -67,9 +68,13 @@ def test_bag_model_untouched_and_effective_declaration_reloaded(bagdb):
 
 
 def test_bag_compilation_scopes_are_thread_local(bagdb):
+    rendezvous = Barrier(2, timeout=10)
+
     def compile_for(id):
         with bagdb.tempEnv(id=id):
+            rendezvous.wait()
             result = bagdb.table('app.item').query('$total', where='$id=:env_id').compiled
+            rendezvous.wait()
             return result.params['env_id'], result.sql
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.map(compile_for, [1, 2])

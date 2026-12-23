@@ -32,8 +32,10 @@ pub(super) struct State {
     // Rendered in the owner scope, opaque until the child's binding pass.
     owner_expressions: BTreeMap<String, String>,
     pub counter: usize,
+    host_calls: BTreeMap<(String, String), usize>,
     pub names: BTreeSet<String>,
     pub generated: BTreeSet<String>,
+    pub calendar_dates: BTreeSet<String>,
     pub context_keys: BTreeSet<crate::environment::ContextKey>,
 }
 
@@ -168,6 +170,16 @@ impl SqlBindings {
         );
     }
 
+    pub fn next_host_call(&self, table: &str, method: &str) -> usize {
+        let mut state = self.state.borrow_mut();
+        let n = state
+            .host_calls
+            .entry((table.into(), method.into()))
+            .or_default();
+        *n += 1;
+        *n
+    }
+
     pub fn state(&self) -> Ref<'_, State> {
         self.state.borrow()
     }
@@ -186,6 +198,20 @@ impl SqlBindings {
 
     pub fn child(&self, values: &IndexMap<String, Value>, prefix: &str) -> Result<Self, Error> {
         Self::new(values, Some(self), prefix, self.dialect)
+    }
+
+    /// Only immutable model locals are eligible. Never infer identity from
+    /// request values, which may change independently on the next fetch.
+    pub fn constant_slots(&self) -> BTreeMap<String, String> {
+        let mut first = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        for name in &self.state.borrow().generated {
+            if let Identity::Constant(value) = self.identity(name) {
+                let representative = first.entry(value).or_insert_with(|| name.clone());
+                slots.insert(name.clone(), representative.clone());
+            }
+        }
+        slots
     }
 
     /// Stable key for a bound placeholder. Caller inputs can change at fetch.
@@ -211,6 +237,12 @@ impl SqlBindings {
     }
 
     /// Existing allocator for policy/period values, outside caller inputs.
+    pub fn add_calendar_date(&self, name: &str, value: Value) -> String {
+        let slot = self.add(name, value);
+        self.state.borrow_mut().calendar_dates.insert(slot.clone());
+        slot
+    }
+
     pub fn add(&self, name: &str, value: Value) -> String {
         let mut scope = self.scope_mut();
         let mut name = format!("{}{name}", scope.namespace);

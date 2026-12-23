@@ -6,7 +6,7 @@ import pytest
 
 import asqueel
 from asqueel import AsqueelDb, SqlBuilder, SqlMigrationRenderer
-from tests.model_cleanup_support import application_structure, example_sources, golden, normalized
+from tests.model_cleanup_support import application_structure, example_sources, golden, invoice_key_contract, normalized
 
 
 def physical_names(structure):
@@ -39,9 +39,11 @@ def test_the_examples_keep_their_migration_structure(label):
     db = AsqueelDb(example_sources()[label])
     try:
         actual = normalized(db.config.builder.render(mode='migration'))
+        expected = golden(label, 'migration')
         if label == 'test_invoice_pg':
             actual = application_structure(actual)
-        assert actual == golden(label, 'migration')
+            expected = invoice_key_contract(expected)
+        assert actual == expected
     finally:
         db.closeConnection()
 

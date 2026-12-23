@@ -78,6 +78,22 @@ impl SqliteDriver {
     }
     fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let db = Connection::open(path)?;
+        use rusqlite::functions::FunctionFlags;
+        // Python's sqlite adapter uses re.match, anchored at the start of
+        // the input. Leave caller-provided connections and functions alone.
+        db.create_scalar_function(
+            "regexp",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                type PatternError = Box<dyn std::error::Error + Send + Sync>;
+                let pattern = ctx.get_or_create_aux(0, |value| -> Result<_, PatternError> {
+                    Ok(regex::Regex::new(value.as_str()?)?)
+                })?;
+                let item = ctx.get::<String>(1)?;
+                Ok(pattern.find(&item).is_some_and(|m| m.start() == 0))
+            },
+        )?;
         db.busy_timeout(Duration::from_secs(20))?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(db)

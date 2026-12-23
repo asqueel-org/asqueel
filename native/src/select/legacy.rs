@@ -47,7 +47,7 @@ impl FieldReferences {
     /// Keep template syntax in single-quoted strings. Skip identifiers and
     /// comments in both passes so a result name cannot create references.
     pub(super) fn discover(&mut self, sql: &str) -> String {
-        if self.raw && has_opaque_sql(sql) {
+        if sql.contains('"') || (self.raw && has_opaque_sql(sql)) {
             return map_code(sql, |code| Ok(self.discover_code(code)))
                 .expect("infallible discovery");
         }
@@ -102,7 +102,7 @@ impl FieldReferences {
     }
 
     pub(super) fn substitute(&self, sql: &str, safe: bool) -> Result<String, Error> {
-        if self.raw && has_opaque_sql(sql) {
+        if sql.contains('"') || (self.raw && has_opaque_sql(sql)) {
             return map_code(sql, |code| template_replace(code, &self.resolved, safe));
         }
         template_replace(sql, &self.resolved, safe)
@@ -209,6 +209,7 @@ pub(super) fn projection_columns(
     columns: &str,
     quote_alias: impl Fn(&str) -> Result<String, Error>,
     names: &IndexMap<String, MeasureName>,
+    raw_sql: bool,
 ) -> Result<Vec<String>, Error> {
     let public_name = |key: &str| -> Result<Option<String>, Error> {
         match names.get(key) {
@@ -241,7 +242,12 @@ pub(super) fn projection_columns(
                 None => written.clone(),
             };
             reserved.insert(casefold(&name));
-            let column = if SIMPLE_ALIAS.is_match(&written) && written != written.to_lowercase() {
+            // WORD includes digit-leading and Unicode names. Quote them
+            // before result metadata and Bag conversions read the alias.
+            let simple = SIMPLE_ALIAS.is_match(&written);
+            let column = if (simple && written != written.to_lowercase())
+                || (raw_sql && !simple && crate::word(&written))
+            {
                 format!("{} AS {alias}", parts[0].trim())
             } else {
                 column.to_owned()
@@ -332,7 +338,9 @@ pub(super) fn split_sql<'a>(sql: &'a str, separator: &str) -> Result<Vec<&'a str
     let mut pos = 0;
     while pos < sql.len() {
         let rest = &sql[pos..];
-        if let Some(end) = crate::sql_parameters::dollar_end(sql, pos) {
+        if let Some(end) = crate::sql_parameters::dollar_end(sql, pos)
+            .or_else(|| crate::sql_parameters::escape_end(sql, pos))
+        {
             pos = end;
             continue;
         }

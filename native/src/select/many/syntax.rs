@@ -696,16 +696,10 @@ impl SelectContext<'_> {
         bags: bool,
     ) -> Result<Projections<'s>, Error> {
         use super::RetainedProjection::{Implicit, Measure, Rows, Scalar, Wildcard};
-        let Some(input) = self.bound_projection.take().filter(|_| self.table.raw_sql) else {
-            let clause = asql_grammar::parse(s, "columns")?;
-            if let Some(group) = &mut self.projected_group {
-                group.bind(s, &clause)?;
-            }
-            let result = self.lower_columns(s, &clause, calls, conversions, bags)?;
-            trace("columns", &clause.children, calls.len(), result.1.len());
-            return Ok(result);
-        };
-        if let Scalar(projection) | Implicit(projection) = &input {
+        let retained = self.bound_projection.take();
+        // A step after a selector is relative to the chosen row. Validate
+        // that edge before either re-parsing or reusing the projection.
+        if let Some(Scalar(projection) | Implicit(projection)) = &retained {
             if let Some(step) = projection
                 .nodes
                 .first()
@@ -714,6 +708,15 @@ impl SelectContext<'_> {
                 choice::validate_step(self.table, self.root, s, step.call_path())?;
             }
         }
+        let Some(input) = retained.filter(|_| self.table.raw_sql) else {
+            let clause = asql_grammar::parse(s, "columns")?;
+            if let Some(group) = &mut self.projected_group {
+                group.bind(s, &clause)?;
+            }
+            let result = self.lower_columns(s, &clause, calls, conversions, bags)?;
+            trace("columns", &clause.children, calls.len(), result.1.len());
+            return Ok(result);
+        };
         let kind = match &input {
             Scalar(_) => "projection",
             Implicit(_) => "implicit",

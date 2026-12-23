@@ -47,8 +47,17 @@ def bind(source):
 
 @pytest.fixture(params=['postgres', 'sqlite'])
 def db(request):
+    yield from _database(request)
+
+
+@pytest.fixture(params=['postgres', 'sqlite'])
+def python_db(request):
+    yield from _database(request, read_compiler='python')
+
+
+def _database(request, **options):
     source, _ = recipe(request.param)
-    database = bind(source)
+    database = AsqueelDb(source, **options)
     try:
         database.currentEnv.update(workdate=date(2026, 10, 14))
         yield database
@@ -112,7 +121,7 @@ def test_legacy_references_in_literals_comments_and_cast(db):
         columns="CAST($total AS NUMERIC) AS amount, '$id' AS literal",
         where='$id=:id /* $total */', id=3).compiled
     assert "'\"t0\".\"id\"' AS literal" in compiled.sql
-    assert '/* "t0"."total" */' in compiled.sql
+    assert '/* $total */' in compiled.sql
     assert 'CAST("t0"."total" AS NUMERIC)' in compiled.sql
     assert compiled.params == {'id': 3}
     assert compiled.input_parameters == ('id',)
@@ -133,8 +142,20 @@ def test_postgres_cast(db):
     ('$$:unused $missing$$ AS literal', None),
 ])
 def test_legacy_discovers_unknown_fields_in_all_sql_text(db, columns, where):
-    with pytest.raises(ValueError, match='Unknown column.*missing'):
-        db.table('sales.invoice').query(columns=columns, where=where).compiled
+    table = db.table('sales.invoice')
+    if columns.startswith("'"):
+        with pytest.raises(ValueError, match='Unknown column.*missing'):
+            table.query(columns=columns, where=where).compiled
+        return
+    compiled = table.query(columns=columns, where=where).compiled
+    assert ('/* $missing */' if where else '$$:unused $missing$$ AS literal') in compiled.sql
+    # Dollar quoting is PostgreSQL syntax. SQLite still recognizes :unused
+    # as a bind at the driver layer. The logical reference stays untouched.
+    if where or db.adapter.dialect == 'postgres':
+        assert not compiled.params and not compiled.input_parameters
+    else:
+        assert compiled.params == {'unused': None}
+        assert compiled.input_parameters == ('unused',)
 
 
 def test_physical_name_and_quoted_result_alias(db):
@@ -159,7 +180,11 @@ def test_unused_keyword_warns_and_the_query_compiles(db):
         db.table('sales.invoice').query(columns='$id', unused=3).compiled
 
 
-def test_no_model_conversion_and_no_sql_state_on_objects(db, monkeypatch):
+def test_no_model_conversion_and_no_sql_state_on_objects(python_db, monkeypatch):
+    db = python_db
+    # Load the adapter's compiler before guarding against a second construction.
+    compiler = db.compiler
+
     def denied(*args, **kwargs):
         pytest.fail('Compilation tried to build/use the old descriptor model')
     monkeypatch.setattr('asqueel.compiler.QueryCompiler', denied)
@@ -170,6 +195,7 @@ def test_no_model_conversion_and_no_sql_state_on_objects(db, monkeypatch):
     db.model.src = None  # compilation must only use the objects
     for _ in range(2):
         assert table.dbtable.query(columns='$id,$label', where='$id=:id', id=2).compiled.sql
+    assert db.compiler is compiler
     assert db.compiler.model is db.model
     assert table.attributes == attrs
     assert {name: col.attributes for name, col in table.columns.items()} == columns

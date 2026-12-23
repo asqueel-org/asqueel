@@ -6,7 +6,7 @@
 mod search;
 use crate::casefold::casefold;
 use crate::compiler::QueryCompiler;
-use crate::query::QueryArg;
+use crate::query::{QueryArg, ScopeRole};
 use crate::select::{ResultColumn, DERIVED_FROM};
 use crate::{ident, CompiledQuery, Error, Formula, Kwargs, SelectPlan, Table, TableModel};
 use indexmap::{IndexMap, IndexSet};
@@ -51,6 +51,7 @@ impl Snapshot {
             .clone();
         let source = match &query.source {
             Source::Table => Source::Table,
+            Source::Cached(rows) => Source::Cached(rows.clone()),
             Source::Derived(q) => Source::Derived(Box::new(self.own(q))),
             Source::Set(op, a, b) => Source::Set(op, Box::new(self.own(a)), Box::new(self.own(b))),
             Source::Cte(name, hint, body) => {
@@ -85,6 +86,7 @@ pub struct SqlQuery<'t> {
 
 #[derive(Clone)]
 enum Source<'t> {
+    Cached(Arc<Rows>),
     Table,
     Derived(Box<SqlQuery<'t>>),
     Cte(String, Option<bool>, std::sync::Arc<SqlQuery<'t>>),
@@ -147,7 +149,7 @@ impl<'t> SqlQuery<'t> {
     /// Python `_combine`. The Rust type of `other` replaces the TypeError for a
     /// value that is not a query. The session of a Rust table is its
     /// `QueryEnvironment` and its dialect: Python compares `self.db is other.db`.
-    fn combine(self, other: Self, operation: &'static str) -> Result<Self, Error> {
+    pub(crate) fn combine(self, other: Self, operation: &'static str) -> Result<Self, Error> {
         if !self.table.environment.same(&other.table.environment)
             || self.table.dialect != other.table.dialect
         {
@@ -198,7 +200,7 @@ impl<'t> SqlQuery<'t> {
                 &self.bindings,
                 false,
                 None,
-                false,
+                ScopeRole::Application,
                 false,
             ),
             _ => self.table.compiler().compose_select(self, false),
@@ -223,7 +225,7 @@ impl<'t> SqlQuery<'t> {
                 &self.bindings,
                 false,
                 None,
-                false,
+                ScopeRole::Application,
                 true,
             ),
             (_, true) => self.table.compiler().compose_select(self, true),
@@ -324,7 +326,7 @@ impl<'t> std::ops::Sub for SqlQuery<'t> {
 
 /// Python ColumnOrigin. The scope distinguishes two instances of the same table
 /// reached by different joins.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ColumnOrigin {
     source: String,
     scope: Vec<String>,
@@ -905,6 +907,7 @@ struct Scopes<'c, C: QueryCompiler + ?Sized> {
     context: crate::environment::ContextValues,
     inputs: BTreeSet<String>,
     scoped: crate::ScopeBindings,
+    warnings: Vec<crate::UnusedQueryParameterWarning>,
     serial: usize,
     ctes: IndexMap<String, (usize, Rows, String)>,
 }
@@ -912,22 +915,6 @@ struct Scopes<'c, C: QueryCompiler + ?Sized> {
 impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
     /// Render one scope. A part is a set operand or the inner query of a query on a query.
     fn render(&mut self, query: &SqlQuery<'_>, part: bool) -> Result<Rows, Error> {
-        let mut options = query.options.clone();
-        let limited = |key: &str| {
-            options.iter().any(|(name, value)| {
-                *name == key
-                    && match value {
-                        QueryArg::Json(value) => crate::policies::truthy(value),
-                        QueryArg::Bindings(bindings) => !bindings.is_empty(),
-                    }
-            })
-        };
-        if part && !limited("limit") && !limited("offset") {
-            // The order of a part does not reach the result: render it without
-            // ORDER BY, also without the table order. Limit and offset keep it.
-            options.retain(|(name, _)| *name != "order_by");
-            options.push(("order_by", QueryArg::from("")));
-        }
         let inner = match &query.source {
             Source::Set(operation, first, second) => {
                 let (left, right) = (self.render(first, true)?, self.render(second, true)?);
@@ -1000,6 +987,7 @@ impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
                 self.ctes.insert(key, (id, rows.clone(), sql));
                 return Ok(rows);
             }
+            Source::Cached(rows) => return Ok((**rows).clone()),
             Source::Table => None,
             Source::Derived(source) => Some(self.render(source, true)?),
         };
@@ -1012,11 +1000,15 @@ impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
         let inner_sql = inner.as_ref().map(|rows| rows.sql.clone());
         let derived = inner.map(Derived::new);
         let plan = query.table.compile_scope(
-            options,
+            query.options.clone(),
             &query.bindings,
             false,
             derived.as_ref(),
-            true,
+            if part {
+                ScopeRole::Operand
+            } else {
+                ScopeRole::Result
+            },
             false,
         )?;
         self.serial += 1;
@@ -1077,6 +1069,7 @@ impl<C: QueryCompiler + ?Sized> Scopes<'_, C> {
         );
         sql.push_str(&plan.sql[pos..]);
         let fields = self.fields(&plan)?;
+        self.warnings.extend(plan.warnings);
         for (key, value) in plan.context {
             if self.context.get(&key).is_some_and(|old| old != &value) {
                 return Err(Error::Composition(format!(
@@ -1138,10 +1131,20 @@ pub(crate) fn compile_composition<C: QueryCompiler + ?Sized>(
         context: Default::default(),
         inputs: BTreeSet::new(),
         scoped: Default::default(),
+        warnings: Vec::new(),
         serial: 0,
         ctes: IndexMap::new(),
     };
     let mut rows = scopes.render(query, false)?;
+    // Only carry an origin across a set when the branches agree.
+    for (i, field) in rows.fields.iter_mut().enumerate() {
+        field.path = None;
+        field.selected = rows
+            .origins
+            .first()
+            .and_then(|b| b[i].clone())
+            .filter(|o| rows.origins.iter().all(|b| b[i].as_ref() == Some(o)));
+    }
     if count {
         rows.dependencies = crate::SelectDependencies::composed("count", vec![rows.dependencies]);
         rows.sql = format!(
@@ -1164,8 +1167,10 @@ pub(crate) fn compile_composition<C: QueryCompiler + ?Sized>(
         rows.sql = format!("WITH {definitions} {}", rows.sql);
     }
     Ok(SelectPlan {
+        clauses: None,
         dependencies: rows.dependencies,
         scoped: Some(scopes.scoped),
+        warnings: scopes.warnings,
         for_update: None,
         lock_table: None,
         lock_column: None,
@@ -1180,4 +1185,86 @@ pub(crate) fn compile_composition<C: QueryCompiler + ?Sized>(
         projected_terms: rows.fields.len(),
         columns: rows.fields,
     })
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CacheField {
+    name: String,
+    dtype: Option<String>,
+    source: Option<String>,
+    #[serde(default)]
+    ui: BTreeMap<String, String>,
+    origin: Option<ColumnOrigin>,
+}
+
+impl Table {
+    pub(crate) fn cache_origin(&self, field: &ResultColumn) -> Option<ColumnOrigin> {
+        field.selected.clone().or_else(|| {
+            field
+                .path
+                .as_deref()
+                .and_then(|p| origin(self, &self.model, p, vec!["0".into()]))
+        })
+    }
+
+    /// The catalog supplies identifiers and logical origins, never a SQL fragment.
+    pub(crate) fn cache_source(
+        &self,
+        physical: &str,
+        sort: Option<&str>,
+        columns: Vec<CacheField>,
+    ) -> Result<SqlQuery<'_>, Error> {
+        let mut fields = Vec::new();
+        let mut branch = Vec::new();
+        let mut names = HashSet::new();
+        let mut projection = Vec::new();
+        for field in columns {
+            if !names.insert(field.name.clone()) {
+                return Err(Error::Composition("Duplicate cache column".into()));
+            }
+            projection.push(format!("r.{}", ident(&field.name)?));
+            branch.push(field.origin);
+            fields.push(ResultColumn {
+                name: field.name,
+                dtype: field.dtype,
+                source: field.source,
+                ui: field.ui,
+                ..Default::default()
+            });
+        }
+        if !names.contains("_rowidx") || !physical.starts_with('p') {
+            return Err(Error::Composition("Invalid cached projection".into()));
+        }
+        let mut sql = format!(
+            "SELECT {} FROM \"_asql_\".{} AS r",
+            projection.join(", "),
+            ident(physical)?
+        );
+        if let Some(s) = sort {
+            if !s.starts_with('s') {
+                return Err(Error::Identifier);
+            }
+            sql=format!("SELECT {}, s._sortidx FROM \"_asql_\".{} AS r JOIN \"_asql_\".{} AS s ON s._rowidx=r._rowidx",projection.join(", "),ident(physical)?,ident(s)?);
+            fields.push(ResultColumn {
+                name: "_sortidx".into(),
+                dtype: Some("L".into()),
+                ..Default::default()
+            });
+            branch.push(None);
+        }
+        let mut q = self.sql_query(vec![]);
+        q.source = Source::Cached(Arc::new(Rows {
+            sql,
+            fields,
+            bags: vec![],
+            origins: vec![branch],
+            dependencies: crate::SelectDependencies::composed("cache", vec![]),
+        }));
+        Ok(q)
+    }
+}
+impl SqlQuery<'_> {
+    pub(crate) fn cache_origins(&self, fields: &[ResultColumn]) -> Vec<Option<ColumnOrigin>> {
+        fields.iter().map(|f| self.table.cache_origin(f)).collect()
+    }
 }
