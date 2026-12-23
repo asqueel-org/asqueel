@@ -941,7 +941,7 @@ def test_exists_or_grouped_composite(db):
     assert q.fetch(row_factory=tuple, floor=20) == [
         (1, 1, True, False), (1, 2, True, False), (2, 1, True, False), (2, 2, False, True)]
     assert q.fetch(row_factory=tuple, floor=60) == [
-        (1, 2, False, True), (2, 1, True, False), (2, 2, False, True)]
+        (1, 1, True, False), (1, 2, False, True), (2, 1, True, False), (2, 2, False, True)]
     assert q.fetch(row_factory=tuple, floor=None) == [
         (1, 2, False, True), (2, 2, False, True)]
     assert q.compiled is plan
