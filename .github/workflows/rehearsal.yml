@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  migration-rust:
+  joint:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -14,8 +14,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['127.0.0.1:5432:5432']
+        ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
@@ -24,29 +23,89 @@ jobs:
       GNR_TEST_PG_PORT: '5432'
       GNR_TEST_PG_USER: postgres
       GNR_TEST_PG_PASSWORD: postgres
-      ASQUEEL_PG_USER: postgres
-      ASQUEEL_PG_HOST: 127.0.0.1
-      ASQUEEL_PG_PORT: "5432"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "3"
-      CXXFLAGS: "-g0"
-    defaults:
-      run:
-        working-directory: mrs
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel-migration-rs
-          ref: cd058b27e404d47641f3fe9ef7cee1f61cf8a051
+          repository: asqueel-org/asqueel
+          ref: bacf05a384dbeaad2396ada2c214a45aef6a0c4e
           persist-credentials: false
-          path: mrs
-      - run: bash .github/workflows/metrics.sh start
-      - run: rustc -V && cargo -V && cargo fmt --check
-      - run: cargo test --locked --test postgres_service citext_relation_keys_are_rejected_before_ddl -- --nocapture
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-js
+          ref: 4dcc3ae8efa7295ef33d6940bac21894cfb215e2
+          persist-credentials: false
+          path: asqueel-js
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.1'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51285960192
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          bash asqueel-js/native/build.sh .
+          echo "ASQUEEL_RAW_ADDON=$PWD/asqueel-js/native/build/raw.node" >> "$GITHUB_ENV"
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - name: End to end keys and PostgreSQL equality
+        run: |
+          cd asqueel
+          python -m pytest -o addopts= -vv --tb=short tests/test_citext_keys.py tests/test_postgres_reuse_safety.py::test_grouping_equality
+      - name: JavaScript key contracts and database
+        if: always()
+        env:
+          PGHOST: '127.0.0.1'
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          ASQUEEL_TEST_POSTGRES_DATABASE: postgres
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund @genrojs/bag@latest @genrojs/tytx@latest @genrojs/builders@latest @genrojs/toolbox@latest @noble/hashes@latest pg@latest wa-sqlite@latest
+          node -v && npm ls --depth=0
+          cd asqueel-js
+          node --test test/{citext-keys,model,resolved-model,unified-model,virtual-relations,postgres}.test.js > ../js.log 2>&1 || { tail -25 ../js.log; exit 1; }
+          tail -10 ../js.log
+      - name: Model and migration regressions
+        if: always()
+        run: |
+          cd asqueel
+          python -m pytest -o addopts= -q --tb=short tests/test_model_cleanup_migration.py tests/test_migration_*.py tests/test_virtual_relation_grammar.py tests/test_grammar_cleanup_packages_relation.py tests/documentation/test_examples.py > ../model.log 2>&1 || { tail -20 ../model.log; exit 1; }
+          tail -5 ../model.log
+      - name: PostgreSQL full regression
+        if: always()
+        run: |
+          cd asqueel
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile -m postgresql --ignore=tests/mysql --ignore=tests/adapter_mssql tests > ../pg.log 2>&1 || { tail -10 ../pg.log; exit 1; }
+          tail -5 ../pg.log
       - if: always()
-        run: cargo test --locked
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: joint-logs
+          path: '*.log'
+          retention-days: 5
       - if: always()
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - if: always()
-        run: bash .github/workflows/metrics.sh stop
+        run: bash asqueel/.github/workflows/space.sh finish
