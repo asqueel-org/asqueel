@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  joint:
+  focused:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -27,15 +27,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: 985a9ffee9ac0fa233f1e1eeea754e1b32d5b925
+          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
           persist-credentials: false
           path: asqueel
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-js
-          ref: 4dcc3ae8efa7295ef33d6940bac21894cfb215e2
-          persist-credentials: false
-          path: asqueel-js
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
@@ -52,9 +46,6 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: '26.15.1'
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
@@ -63,8 +54,8 @@ jobs:
       - run: |
           sha256sum -c SHA256SUMS
           echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
-          bash asqueel-js/native/build.sh .
-          echo "ASQUEEL_RAW_ADDON=$PWD/asqueel-js/native/build/raw.node" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
           python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
           python -m pip check
           python -m pip list
@@ -81,8 +72,186 @@ jobs:
       - run: |
           tar xzf linux-x64.tar.gz release/asqueel-inspect
           sha256sum release/asqueel-inspect libasqueel_raw.so
-          export ASQUEEL_INSPECT="$PWD/release/asqueel-inspect" ASQUEEL_BUILD_LIBRARY="$ASQUEEL_RAW_LIBRARY"
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check focused
+        run: |
           cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/test_grammar_inspection.py tests/native_compiler/test_rust_raw_dates.py
+          python -m pytest -o addopts= -vv --tb=short tests/native_compiler/test_live_columns.py tests/native_compiler/test_rust_raw_dates.py tests/object_tree/test_phase3_formulas.py::test_method_mapping_and_model_are_not_mutated_or_cached_between_compiles tests/many_aggregations/test_xml.py::test_compiled_xml_matches_frozen_bag_types_values_and_escaping tests/test_postgres_reuse_safety.py::test_grouping_equality tests/test_citext_keys.py > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
+          tail -10 ../focused.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: focused-logs
+          path: '*.log'
+          retention-days: 5
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
+  postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51285960192
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check postgres
+        run: |
+          cd asqueel
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m postgresql > ../postgres.log 2>&1 || { tail -24 ../postgres.log; exit 1; }
+          tail -10 ../postgres.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: postgres-logs
+          path: '*.log'
+          retention-days: 5
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
+  general:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: d62ad74aed9ae5a4e5cf97019e3b6dc66623fa9c
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51285960192
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check SQLite 3.55.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o sqlite.zip
+          python -c "import hashlib;assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest() == 'd1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214'"
+          unzip -q sqlite.zip
+          mkdir -p sqlite
+          gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+      - name: Check general
+        run: |
+          cd asqueel
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m "not postgresql" > ../general.log 2>&1 || { tail -24 ../general.log; exit 1; }
+          tail -10 ../general.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: general-logs
+          path: '*.log'
+          retention-days: 5
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
