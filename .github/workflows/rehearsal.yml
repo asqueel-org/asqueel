@@ -6,64 +6,70 @@ permissions:
   contents: read
   actions: read
 jobs:
-  migration-python:
+  rust-tests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     services:
       postgres:
-        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        image: postgres:19.0@sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81
         env:
-          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
     env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      ASQUEEL_TEST_DSN: host=localhost user=postgres password=postgres dbname=postgres
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          repository: asqueel-org/asqueel-rs
+          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
           persist-credentials: false
-          path: mig
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
           ref: fa2f8dd88c211842b04f524890e83cc95385c289
           persist-credentials: false
           path: asqueel
+      - run: bash asqueel/.github/workflows/space.sh start
+      - run: rustc -V && df -k .
+      - run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/rust" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python tests/support/fold_table.py
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
-      - run: bash asqueel/.github/workflows/space.sh start
+      - run: cargo fmt --check
+      - name: Check Rust API documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --lib
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo test --locked --manifest-path bindings/optimizer/Cargo.toml
       - run: |
-          cd mig
-          python -m pip install -e ".[dev,postgresql,duckdb]"
-          python -m pip check
-          python -m pip list
-          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
-      - run: cd mig && ruff check src tests && mypy src/asqueel_migration
-      - if: always()
-        run: cd mig && python -m pytest -o addopts= -vv tests/test_citext_keys.py
-      - if: always()
-        run: |
-          cd mig
-          python -m pytest tests/ > ../suite.log 2>&1 || { tail -25 ../suite.log; exit 1; }
-          tail -10 ../suite.log
-      - if: always()
-        run: |
-          cd mig
-          python -m pytest -m postgresql --no-cov > ../pg.log 2>&1 || { tail -25 ../pg.log; exit 1; }
-          tail -8 ../pg.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
+          cargo build --locked --manifest-path bindings/Cargo.toml --lib
+          cp "$CARGO_TARGET_DIR/debug/libasqueel_raw.so" .
+          sha256sum libasqueel_raw.so > SHA256SUMS
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          name: migration-logs
-          path: '*.log'
+          name: compiler
+          path: |
+            libasqueel_raw.so
+            SHA256SUMS
           retention-days: 5
+      - run: cargo test --test application_inputs -- --ignored
+      - name: Check the standalone AST inspector and TYTXL output
+        run: cargo test --manifest-path inspect/Cargo.toml
+      - run: python3 tests/support/parol_mutation.py
+      # The other PostgreSQL tests read fixtures that the Python parity scripts write.
+      - name: Run the PostgreSQL cache test
+        run: cargo test --test postgres_cache -- --ignored
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
