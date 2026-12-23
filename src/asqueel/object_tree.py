@@ -446,6 +446,12 @@ class DbModel:
         self.name = fragment.attributes.get('name', fragment.name)
         from .object_tree_relations import build_relations
         build_relations(self)
+        from ._live_columns import observe
+        self._read_revision = 0
+        self._read_edits = {}
+        for table in self.tables.values():
+            for column in (*table.columns.values(), *table.get('virtual_columns', {}).values()):
+                observe(self, table, column)
 
     @property
     def packages(self):

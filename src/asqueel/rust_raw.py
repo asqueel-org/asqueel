@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from decimal import Decimal
-from datetime import date, datetime as timestamp
+from datetime import date, datetime as timestamp, time
 import ctypes
 import json
 import os
@@ -42,7 +42,7 @@ def _json_default(value):
         return str(value)
     if isinstance(value, bytes):
         return value.decode('utf-8')
-    if isinstance(value, date) and not isinstance(value, timestamp):
+    if isinstance(value, (date, time)) and not isinstance(value, timestamp):
         return value.isoformat()
     raise TypeError(f'Unsupported Rust read parameter: {type(value).__name__}')
 
@@ -60,18 +60,32 @@ def _dependencies(data):
     })
 
 
-def _source_for_adapter(source, dialect):
+def _source_for_adapter(source, dialect, edits=None):
     """Match the effective connection dialect, without changing the model."""
     encoded = source.to_tytx()
     model = json.loads(encoded.removesuffix('::X'))
+    pending = dict(edits or {})
     for row in model['rows']:
+        path = row[0]
+        if pending and len(path) == 6 and path[-1] in ('columns', 'virtual_columns'):
+            entry = pending.pop((path[2], path[4], row[1]), None)
+            if entry is not None:
+                original, column = entry
+                current = column.attributes
+                for name in original.keys() - current.keys():
+                    row[4].pop(name, None)
+                for name, value in current.items():
+                    if name not in original or value != original[name]:
+                        row[4][name] = value
         if not row[0] and row[2] == 'db':
             row[4]['implementation'] = dialect
         elif row[2] == 'formulaColumn' and len(row) > 4 and 'var_kwargs' in (row[4] or {}):
             attrs = row[4]
             for key, value in (attrs.pop('var_kwargs') or {}).items():
                 attrs.setdefault('var_' + key, value)
-    return (json.dumps(model, ensure_ascii=False) + '::X').encode('utf-8')
+    if pending:
+        raise ValueError('Cannot refresh generated column ' + '.'.join(next(iter(pending))))
+    return (json.dumps(model, ensure_ascii=False, default=_json_default, allow_nan=False) + '::X').encode('utf-8')
 
 
 class RustRawCompiler(QueryCompiler):
@@ -91,9 +105,9 @@ class RustRawCompiler(QueryCompiler):
             self._compile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
             self._compile.restype = ctypes.c_void_p
         self.optimize = optimize
-        source = _source_for_adapter(_db.config.builder.source, adapter.dialect)
-        self._handle = self._lib.asql_v1_open(source)
-        self._release = weakref.finalize(self, self._lib.asql_v1_close, self._handle)
+        self._revision = -1
+        self._release = None
+        self._refresh_model()
         self._lock = threading.Lock()
         self.native_calls = 0
         self._callbacks = {}
@@ -142,9 +156,25 @@ class RustRawCompiler(QueryCompiler):
         attrs[slot] = value
         return True
 
+    def _refresh_model(self):
+        revision = self.model._read_revision
+        if self._revision == revision:
+            return
+        source = _source_for_adapter(self._db.config.builder.source, self.adapter.dialect,
+                                     self.model._read_edits)
+        handle = self._lib.asql_v1_open(source)
+        if not handle:
+            raise RuntimeError('Cannot open native read model')
+        previous = self._release
+        self._release = weakref.finalize(self, self._lib.asql_v1_close, handle)
+        self._handle, self._revision = handle, revision
+        if previous is not None:
+            previous()
+
     def _invoke(self, request):
         payload = json.dumps(request, default=_json_default, allow_nan=False, ensure_ascii=False).encode()
         with self._lock:
+            self._refresh_model()
             ptr = self._compile(self._handle, payload)
             if not ptr:
                 raise RuntimeError('Empty native compiler response')
@@ -187,6 +217,17 @@ class RustRawCompiler(QueryCompiler):
             raise ValueError(result['error'])
         # Preserve Python values for the driver instead of rebinding their JSON form.
         supplied = originals
+        if result.get('scopes'):
+            # Native composition numbers only SELECT scopes, in postorder.
+            # Two branches can use the same parameter name with different times.
+            targets = result['scopes']['targets']
+            selects = (step['options'] for step in options['steps'] if 'options' in step)
+            supplied = {}
+            for number, step in enumerate(selects, 1):
+                for name, value in (step.get('sqlparams') or {}).items():
+                    slot = f'read{number}_{name}'
+                    if slot in targets.get(name, ()) and isinstance(value, time):
+                        supplied[slot] = value
         for key in result['params']:
             if key in supplied and key not in result['local_parameters']:
                 value = supplied[key]
