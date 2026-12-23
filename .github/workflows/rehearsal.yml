@@ -1,4 +1,4 @@
-name: Python compiler contracts and backend regressions
+name: EXISTS diagnostics on five hosted backends
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  focused:
+  cases:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -63,262 +63,6 @@ jobs:
           cd asqueel
           python scripts/sync_compiler.py --source ../asqueel-rs
           ruff check src tests
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          repository: asqueel-org/asqueel-js
-          run-id: 51275418825
-          name: drivers-linux-x64
-      - run: |
-          tar xzf linux-x64.tar.gz release/asqueel-inspect
-          sha256sum release/asqueel-inspect libasqueel_raw.so
-          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
-      - name: Check focused
-        run: |
-          cd asqueel
-          cat > ../cases.txt <<'ENDCASES'
-          tests/object_tree/test_minimal_select.py::test_no_model_conversion_and_no_sql_state_on_objects[sqlite]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.median($total)-median-arguments0]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.calc($total:sum AS total_sum,$total:avg AS total_avg)-calc-arguments1]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.median(COALESCE($total,0), 'a)b,c', :amount)-median-arguments2]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[sqlite-@invoices.unknown()-unknown-arguments3]
-          tests/object_tree/test_legacy_resolution.py::test_resolve_distinct_fields_once_across_clauses[sqlite]
-          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[False-False]
-          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[False-True]
-          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[True-False]
-          tests/test_postgres_aggregate_strategy.py::test_different_correlations_keep_rows_nulls_and_types[True-True]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$n_id>=1 AND $id<=:bound]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound AND $n_id>=1]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound OR $n_id=0]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[NOT($id<=:bound)]
-          tests/test_postgres_aggregate_strategy.py::test_shared_aggregates_keep_the_outer_predicate[$id<=:bound AND COALESCE($s_id,0)>=0]
-          tests/object_tree/test_minimal_select.py::test_no_model_conversion_and_no_sql_state_on_objects[postgres]
-          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[@winner.amount-values0-False]
-          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[@winner.amount-values0-True]
-          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[$sold-values1-False]
-          tests/test_postgres_aggregate_strategy.py::test_grouped_top_in_join_or_child[$sold-values1-True]
-          tests/test_postgres_aggregate_strategy.py::test_grouped_top_fallbacks
-          tests/test_postgres_aggregate_strategy.py::test_two_grouped_tops_keep_separate_choices
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options0]
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options1]
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[recent-options2]
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options0]
-          tests/test_composed_reads_backends.py::test_shared_aggregates_match_scalar_subqueries[postgres-True]
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options1]
-          tests/test_postgres_aggregate_strategy.py::test_filtered_measures[large_recent-options2]
-          tests/test_postgres_aggregate_strategy.py::test_extended_fallbacks
-          tests/test_postgres_aggregate_strategy.py::test_grouped_count_zero_and_combined_parent_filter
-          tests/test_postgres_aggregate_strategy.py::test_fused_null_key_and_scalar_fallback
-          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options0]
-          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options1]
-          tests/test_postgres_aggregate_strategy.py::test_joined_rankings_choose_plan_per_scope[options2]
-          tests/test_postgres_aggregate_strategy.py::test_isolated_compiler_options_and_composed_query
-          tests/test_postgres_aggregate_strategy.py::test_separate_public_inputs_even_with_equal_defaults
-          tests/test_postgres_aggregate_strategy.py::test_parameterized_top_in_on_and_dependent_formula
-          tests/test_postgres_aggregate_strategy.py::test_repeated_public_parameter_supplied_only_at_fetch
-          tests/test_postgres_aggregate_strategy.py::test_generated_sources_do_not_expose_bare_k_or_chosen
-          tests/test_postgres_aggregate_strategy.py::test_page_before_projection_keeps_hidden_keys_and_bindings
-          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[union-ids0]
-          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[unionAll-ids1]
-          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[intersect-ids2]
-          tests/test_postgres_aggregate_strategy.py::test_parent_page_inside_chained_set_operands[except_-ids3]
-          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options0]
-          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options1]
-          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options2]
-          tests/test_postgres_aggregate_strategy.py::test_page_never_crosses_unknown_or_dependent_clauses[options3]
-          tests/test_postgres_aggregate_strategy.py::test_page_propagates_through_transparent_scopes_only
-          tests/test_postgres_aggregate_strategy.py::test_outer_page_does_not_truncate_set_branches
-          tests/test_postgres_aggregate_strategy.py::test_outer_filter_avoids_global_aggregation[False]
-          tests/test_postgres_aggregate_strategy.py::test_outer_filter_avoids_global_aggregation[True]
-          tests/test_postgres_aggregate_strategy.py::test_public_override_preserves_formula_locals_and_environment
-          tests/test_postgres_aggregate_strategy.py::test_nested_scalar_registry
-          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_retains_top_and_separate_correlations
-          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_preserves_parameter_identity
-          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_preserves_scalar_cardinality
-          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_fallbacks
-          tests/test_postgres_aggregate_strategy.py::test_scalar_registry_is_local_to_each_set_operand
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-@facts.exists()-expected0]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-NOT @facts.exists()-expected1]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-$id>1 AND @facts.exists()-expected2]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@facts.exists()-NOT $has_facts-expected3]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@recent.exists()-@recent.exists()-expected4]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_fixes_projection[@other.exists()-NOT @other.exists()-expected5]
-          tests/test_postgres_aggregate_strategy.py::test_exists_filter_binds_independent_thresholds
-          tests/test_postgres_aggregate_strategy.py::test_exists_repeated_projection
-          tests/test_postgres_aggregate_strategy.py::test_exists_conditional_and_volatile_fallbacks
-          tests/test_postgres_aggregate_strategy.py::test_winner_aggregates_share_joined_source_and_keep_types
-          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options0]
-          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options1]
-          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options2]
-          tests/test_postgres_aggregate_strategy.py::test_winner_projection_keeps_selective_lookups[options3]
-          tests/test_postgres_aggregate_strategy.py::test_winner_aggregate_belongs_to_its_own_ranking
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.median($total)-median-arguments0]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.calc($total:sum AS total_sum,$total:avg AS total_avg)-calc-arguments1]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.median(COALESCE($total,0), 'a)b,c', :amount)-median-arguments2]
-          tests/object_tree/test_phase2_relations.py::test_recognition_and_getattr_without_handlers[postgres-@invoices.unknown()-unknown-arguments3]
-          tests/object_tree/test_legacy_rewrite_contracts.py::test_legacy_sql_and_kwargs_contract[postgres-correlated_subqueries]
-          tests/object_tree/test_legacy_rewrite_contracts.py::test_legacy_sql_and_kwargs_contract[postgres-formula_chain]
-          tests/object_tree/test_legacy_resolution.py::test_resolve_distinct_fields_once_across_clauses[postgres]
-          ENDCASES
-          python -m pytest -o addopts= -vv --tb=short @../cases.txt > ../focused.log 2>&1 || { tail -24 ../focused.log; exit 1; }
-          grep -q '83 passed' ../focused.log
-          tail -10 ../focused.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: focused-logs
-          path: '*.log'
-          retention-days: 5
-      - if: always()
-        run: bash asqueel/.github/workflows/space.sh finish
-  postgres:
-    runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
-    env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel
-          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
-          persist-credentials: false
-          path: asqueel
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-rs
-          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
-          persist-credentials: false
-          path: asqueel-rs
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
-          persist-credentials: false
-          path: mig
-      - run: bash asqueel/.github/workflows/space.sh start
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.3'
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51285960192
-          name: compiler
-      - run: |
-          sha256sum -c SHA256SUMS
-          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
-          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
-
-          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
-          python -m pip check
-          python -m pip list
-          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
-          cd asqueel
-          python scripts/sync_compiler.py --source ../asqueel-rs
-          ruff check src tests
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          repository: asqueel-org/asqueel-js
-          run-id: 51275418825
-          name: drivers-linux-x64
-      - run: |
-          tar xzf linux-x64.tar.gz release/asqueel-inspect
-          sha256sum release/asqueel-inspect libasqueel_raw.so
-          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
-      - name: Check postgres
-        run: |
-          cd asqueel
-          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m postgresql > ../postgres.log 2>&1 || { tail -24 ../postgres.log; exit 1; }
-          tail -10 ../postgres.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: postgres-logs
-          path: '*.log'
-          retention-days: 5
-      - if: always()
-        run: bash asqueel/.github/workflows/space.sh finish
-  general:
-    runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
-    env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel
-          ref: bb88c919238ecfca89c61ebf3ea9677bfd866bec
-          persist-credentials: false
-          path: asqueel
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-rs
-          ref: 36a93a8ff2da191dbabf5563b8ce7240c898a15c
-          persist-credentials: false
-          path: asqueel-rs
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
-          persist-credentials: false
-          path: mig
-      - run: bash asqueel/.github/workflows/space.sh start
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.3'
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51285960192
-          name: compiler
-      - run: |
-          sha256sum -c SHA256SUMS
-          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
-          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
-
-          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
-          python -m pip check
-          python -m pip list
-          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
-          cd asqueel
-          python scripts/sync_compiler.py --source ../asqueel-rs
-          ruff check src tests
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          repository: asqueel-org/asqueel-js
-          run-id: 51275418825
-          name: drivers-linux-x64
-      - run: |
-          tar xzf linux-x64.tar.gz release/asqueel-inspect
-          sha256sum release/asqueel-inspect libasqueel_raw.so
-          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
       - name: Check SQLite 3.55.0
         run: |
           cd "$RUNNER_TEMP"
@@ -328,16 +72,164 @@ jobs:
           mkdir -p sqlite
           gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-      - name: Check general
+      - name: Compare projections, predicates, sorting and plans
         run: |
-          cd asqueel
-          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m "not postgresql" > ../general.log 2>&1 || { tail -24 ../general.log; exit 1; }
-          tail -10 ../general.log
+          mkdir -p out
+          cat > cases47.txt <<'ENDCASES'
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[sqlite-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[sqlite-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[sqlite-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[duckdb-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[duckdb-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[duckdb-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[postgres-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[postgres-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[postgres-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[postgres]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[@facts.exists()]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[@recent.exists()]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[NOT @facts.exists()]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mysql-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mysql-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[mysql-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mysql]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mssql-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mssql-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mssql]
+          ENDCASES
+          cat > inspect47.py <<'ENDPROBE'
+          import ast,sys,re,inspect,json,traceback,tempfile,hashlib,statistics,random
+          from pathlib import Path
+          from types import SimpleNamespace
+          from tests import test_composed_reads_backends as c
+          from tests import test_postgres_aggregate_strategy as a
+          class Inspect(ast.NodeTransformer):
+           def visit_Assert(self,node):
+            t=node.test
+            label=ast.unparse(t)
+            shape=any(z in label for z in ('sqltext','inner','outer','ORDER BY','LATERAL','CROSS APPLY'))
+            args=[ast.Constant(label),ast.Constant(shape)]
+            if isinstance(t,ast.Compare) and isinstance(t.ops[0],ast.Eq) and len(t.ops)==1:
+             args.extend([t.left,t.comparators[0]])
+            else:args.extend([t,ast.Constant(True)])
+            return ast.Expr(ast.Call(ast.Name('record',ast.Load()),args,[]))
+          def probe(fn):
+           m=ast.parse(inspect.getsource(fn));m.body[0].decorator_list=[]
+           g=dict(fn.__globals__,record=record)
+           exec(compile(ast.fix_missing_locations(Inspect().visit(m)),'diagnostic','exec'),g)
+           return g[fn.__name__]
+          def record(label,shape,value,expected):
+           case['checks'].append(dict(label=label,shape=shape,value=value,expected=expected,ok=value==expected))
+          def plan(conn,sql,p):
+           cur=conn.cursor()
+           try:
+            if d=='mssql':
+             cur.execute('SET STATISTICS XML ON')
+             try:
+              cur.execute(sql,p);cur.fetchall()
+              while cur.nextset():
+               v=cur.fetchone()
+               if v and 'ShowPlanXML' in str(v[0]):return v[0]
+              raise ValueError('no xml')
+             finally:cur.execute('SET STATISTICS XML OFF')
+            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
+            cur.execute(prefix+sql,p)
+            r=cur.fetchall()
+            if d=='postgres':return r[0][0][0]
+            if d=='duckdb':return json.loads(r[0][1])
+            if d=='mysql':return r[0][0]
+            return r
+           finally:cur.close()
+          def capture(conn,q,*args,**kw):
+           if re.match(r'^\s*(SELECT|WITH)\b',q.sql,re.I):
+            calls.append((conn,q.sql,adapter._params(q.params)))
+           return execute(conn,q,*args,**kw)
+          def bench(conn,sets):
+           cur=conn.cursor()
+           for sql in ["INSERT INTO customer SELECT i,i%3,'X'||i FROM generate_series(5,10000) i","INSERT INTO invoice SELECT i+100,5+(i%9996),1,i%101 FROM generate_series(1,50000) i","ANALYZE customer","ANALYZE invoice","SET LOCAL jit=off","SET LOCAL statement_timeout='5s'"]:
+            cur.execute(sql)
+           out={}
+           for name,(sql,params) in sets.items():
+            cur.execute('SAVEPOINT trial')
+            try:
+             cur.execute(sql,params)
+             data=cur.fetchall()
+             out[name]=dict(n=len(data),digest=hashlib.sha256(repr(data).encode()).hexdigest(),times=[],plan=plan(conn,sql,params))
+            except Exception as e:
+             cur.execute('ROLLBACK TO trial');out[name]=dict(error=str(e)[:200])
+            cur.execute('RELEASE trial')
+           order=[k for k in out if 'times' in out[k]]
+           for i in range(7):
+            random.Random(i).shuffle(order)
+            for k in order:out[k]['times'].append(plan(conn,*sets[k])['Execution Time'])
+           return out
+          ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
+          for d in sys.argv[1:]:
+           output=[];large={}
+           for engine in (['python','rust_raw','rust'] if d=='postgres' else ['python','rust']):
+            for mod in ([c,a] if d=='postgres' else [c]):
+             req=SimpleNamespace(getfixturevalue=lambda _:SimpleNamespace(mktemp=lambda x:Path(tempfile.mkdtemp())))
+             g=c._database(req,d,read_compiler=engine) if mod==c else a._people(read_compiler=engine)
+             fixture=next(g)
+             db=fixture if mod==c else fixture.db
+             adapter=db.adapter;execute=adapter.execute;adapter.execute=capture
+             try:
+              for key in ids:
+               fn,params=key.split('::')[1].split('[',1);params=params[:-1]
+               if mod==c and params.split('-')[0]!=d:continue
+               if mod==a and fn!='test_exists_sort_reuses_exact_projection':continue
+               args=([params] if mod==a else [params.endswith('-True')] if '-' in params else [])
+               case=dict(key=key,d=d,engine=engine,checks=[],queries=[])
+               output.append(case);calls=[]
+               try:probe(getattr(mod,fn))(fixture,*args)
+               except Exception:case['error']=traceback.format_exc()[-800:]
+               for j,(conn,sql,p) in enumerate(calls):
+                item=dict(sql=sql,p=p);case['queries'].append(item)
+                try:item['plan']=plan(conn,sql,p)
+                except Exception:item['error']=traceback.format_exc()[-500:]
+                if d=='postgres' and mod==c and j==0 and ('customer' in sql) and not params.endswith('-True') and 'selective_filter' not in fn:
+                 large[fn+'/'+engine]=(sql,p)
+              if d=='postgres' and engine=='rust' and mod==c and large:
+               Path('out/scale.json').write_text(json.dumps(bench(conn,large),default=str))
+             finally:
+              adapter.execute=execute
+              Path('out/'+d+'.json').write_text(json.dumps(output,default=str))
+              g.close()
+           print(d,len(output),sum('error' in x for x in output),sum('error' in q for x in output for q in x['queries']),flush=True)
+          ENDPROBE
+          PYTHONPATH="$PWD/asqueel/." python inspect47.py postgres sqlite duckdb
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: general-logs
-          path: '*.log'
+          name: plans-core
+          path: out/*.json
           retention-days: 5
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
@@ -396,17 +288,164 @@ jobs:
               print(cur.fetchone())
               conn.close()
           PY
-      - run: |
-          status=0
-          python -m pytest -q -rs --tb=short --no-cov tests/mysql tests/adapter_mssql > adapters.log 2>&1 || status=1
-          python -m pytest -q -rs --tb=short --no-cov tests/test_composed_reads_backends.py -m 'mysql or mssql' >> adapters.log 2>&1 || status=1
-          if [ $status -ne 0 ]; then tail -12 adapters.log; exit 1; fi
-          tail -10 adapters.log
+      - name: Compare projections, predicates, sorting and plans
+        run: |
+          mkdir -p out
+          cat > cases47.txt <<'ENDCASES'
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[sqlite-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[sqlite-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[sqlite-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[sqlite]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[duckdb-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[duckdb-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[duckdb-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[duckdb]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[postgres-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[postgres-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[postgres-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[postgres]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[postgres]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[@facts.exists()]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[@recent.exists()]
+          tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection[NOT @facts.exists()]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mysql-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mysql-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[mysql-True]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mysql]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mysql]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mssql-False]
+          tests/test_composed_reads_backends.py::test_exists_value_predicate_and_sort[mssql-True]
+          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mssql]
+          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mssql]
+          ENDCASES
+          cat > inspect47.py <<'ENDPROBE'
+          import ast,sys,re,inspect,json,traceback,tempfile,hashlib,statistics,random
+          from pathlib import Path
+          from types import SimpleNamespace
+          from tests import test_composed_reads_backends as c
+          from tests import test_postgres_aggregate_strategy as a
+          class Inspect(ast.NodeTransformer):
+           def visit_Assert(self,node):
+            t=node.test
+            label=ast.unparse(t)
+            shape=any(z in label for z in ('sqltext','inner','outer','ORDER BY','LATERAL','CROSS APPLY'))
+            args=[ast.Constant(label),ast.Constant(shape)]
+            if isinstance(t,ast.Compare) and isinstance(t.ops[0],ast.Eq) and len(t.ops)==1:
+             args.extend([t.left,t.comparators[0]])
+            else:args.extend([t,ast.Constant(True)])
+            return ast.Expr(ast.Call(ast.Name('record',ast.Load()),args,[]))
+          def probe(fn):
+           m=ast.parse(inspect.getsource(fn));m.body[0].decorator_list=[]
+           g=dict(fn.__globals__,record=record)
+           exec(compile(ast.fix_missing_locations(Inspect().visit(m)),'diagnostic','exec'),g)
+           return g[fn.__name__]
+          def record(label,shape,value,expected):
+           case['checks'].append(dict(label=label,shape=shape,value=value,expected=expected,ok=value==expected))
+          def plan(conn,sql,p):
+           cur=conn.cursor()
+           try:
+            if d=='mssql':
+             cur.execute('SET STATISTICS XML ON')
+             try:
+              cur.execute(sql,p);cur.fetchall()
+              while cur.nextset():
+               v=cur.fetchone()
+               if v and 'ShowPlanXML' in str(v[0]):return v[0]
+              raise ValueError('no xml')
+             finally:cur.execute('SET STATISTICS XML OFF')
+            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
+            cur.execute(prefix+sql,p)
+            r=cur.fetchall()
+            if d=='postgres':return r[0][0][0]
+            if d=='duckdb':return json.loads(r[0][1])
+            if d=='mysql':return r[0][0]
+            return r
+           finally:cur.close()
+          def capture(conn,q,*args,**kw):
+           if re.match(r'^\s*(SELECT|WITH)\b',q.sql,re.I):
+            calls.append((conn,q.sql,adapter._params(q.params)))
+           return execute(conn,q,*args,**kw)
+          def bench(conn,sets):
+           cur=conn.cursor()
+           for sql in ["INSERT INTO customer SELECT i,i%3,'X'||i FROM generate_series(5,10000) i","INSERT INTO invoice SELECT i+100,5+(i%9996),1,i%101 FROM generate_series(1,50000) i","ANALYZE customer","ANALYZE invoice","SET LOCAL jit=off","SET LOCAL statement_timeout='5s'"]:
+            cur.execute(sql)
+           out={}
+           for name,(sql,params) in sets.items():
+            cur.execute('SAVEPOINT trial')
+            try:
+             cur.execute(sql,params)
+             data=cur.fetchall()
+             out[name]=dict(n=len(data),digest=hashlib.sha256(repr(data).encode()).hexdigest(),times=[],plan=plan(conn,sql,params))
+            except Exception as e:
+             cur.execute('ROLLBACK TO trial');out[name]=dict(error=str(e)[:200])
+            cur.execute('RELEASE trial')
+           order=[k for k in out if 'times' in out[k]]
+           for i in range(7):
+            random.Random(i).shuffle(order)
+            for k in order:out[k]['times'].append(plan(conn,*sets[k])['Execution Time'])
+           return out
+          ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
+          for d in sys.argv[1:]:
+           output=[];large={}
+           for engine in (['python','rust_raw','rust'] if d=='postgres' else ['python','rust']):
+            for mod in ([c,a] if d=='postgres' else [c]):
+             req=SimpleNamespace(getfixturevalue=lambda _:SimpleNamespace(mktemp=lambda x:Path(tempfile.mkdtemp())))
+             g=c._database(req,d,read_compiler=engine) if mod==c else a._people(read_compiler=engine)
+             fixture=next(g)
+             db=fixture if mod==c else fixture.db
+             adapter=db.adapter;execute=adapter.execute;adapter.execute=capture
+             try:
+              for key in ids:
+               fn,params=key.split('::')[1].split('[',1);params=params[:-1]
+               if mod==c and params.split('-')[0]!=d:continue
+               if mod==a and fn!='test_exists_sort_reuses_exact_projection':continue
+               args=([params] if mod==a else [params.endswith('-True')] if '-' in params else [])
+               case=dict(key=key,d=d,engine=engine,checks=[],queries=[])
+               output.append(case);calls=[]
+               try:probe(getattr(mod,fn))(fixture,*args)
+               except Exception:case['error']=traceback.format_exc()[-800:]
+               for j,(conn,sql,p) in enumerate(calls):
+                item=dict(sql=sql,p=p);case['queries'].append(item)
+                try:item['plan']=plan(conn,sql,p)
+                except Exception:item['error']=traceback.format_exc()[-500:]
+                if d=='postgres' and mod==c and j==0 and ('customer' in sql) and not params.endswith('-True') and 'selective_filter' not in fn:
+                 large[fn+'/'+engine]=(sql,p)
+              if d=='postgres' and engine=='rust' and mod==c and large:
+               Path('out/scale.json').write_text(json.dumps(bench(conn,large),default=str))
+             finally:
+              adapter.execute=execute
+              Path('out/'+d+'.json').write_text(json.dumps(output,default=str))
+              g.close()
+           print(d,len(output),sum('error' in x for x in output),sum('error' in q for x in output for q in x['queries']),flush=True)
+          ENDPROBE
+          PYTHONPATH="$PWD/." python inspect47.py mysql mssql
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: database-logs
-          path: adapters.log
-          retention-days: 7
+          name: plans-db
+          path: out/*.json
+          retention-days: 5
       - if: always()
         run: bash .github/workflows/space.sh finish
