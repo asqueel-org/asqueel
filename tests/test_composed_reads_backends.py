@@ -932,13 +932,76 @@ def test_exists_or_page_keeps_limit_after_filter(db, ranked):
         assert outer.sqltext.count("EXISTS") == 2
 
 
+def test_exists_or_grouped_composite(db):
+    hit = "@sales.exists($amount>:floor)"
+    q = db.table("app.office").query(
+        f"$org_id,$office_no,{hit} AS present,NOT {hit} AS absent",
+        where=f"{hit} OR $office_no=2", order_by="$org_id,$office_no")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple, floor=20) == [
+        (1, 1, True, False), (1, 2, True, False), (2, 1, True, False), (2, 2, False, True)]
+    assert q.fetch(row_factory=tuple, floor=60) == [
+        (1, 2, False, True), (2, 1, True, False), (2, 2, False, True)]
+    assert q.fetch(row_factory=tuple, floor=None) == [
+        (1, 2, False, True), (2, 2, False, True)]
+    assert q.compiled is plan
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert "GROUP BY" in q.sqltext and q.sqltext.count("LEFT JOIN") == 1
+        assert "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 1
+
+
+def test_exists_or_grouped_negative_and_empty(db):
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = db.table("app.customer").query(
+        f"$id,{hit} AS present,NOT {hit} AS absent",
+        where=f"NOT {hit} OR $id=1", order_by="$id")
+    assert q.fetch(row_factory=tuple, threshold=60) == [
+        (1, True, False), (3, False, True), (4, False, True)]
+    assert q.fetch(row_factory=tuple, threshold=None) == [
+        (i, False, True) for i in range(1, 5)]
+    assert q.count(threshold=60) == 3
+
+
+def test_exists_or_point_lookup(db):
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = db.table("app.customer").query(
+        f"$id,{hit} AS present", where=f"$id=:pk AND ({hit} OR $id=4)", order_by="$id")
+    assert q.fetch(row_factory=tuple, threshold=60, pk=1) == [(1, True)]
+    assert q.fetch(row_factory=tuple, threshold=60, pk=3) == []
+    assert q.fetch(row_factory=tuple, threshold=60, pk=4) == [(4, False)]
+    assert "GROUP BY" not in q.sqltext
+    assert q.sqltext.count("EXISTS") == 1
+
+
+def test_exists_or_covering_indexes(db):
+    indexes = (("invoice", "who,total"), ("sale", "org_id,office_no,amount"))
+    created = []
+    try:
+        for table, columns in indexes:
+            db.execute(f"CREATE INDEX ix_flag_{table} ON {table} ({columns})").close()
+            created.append(table)
+        test_exists_or_grouped_composite(db)
+        test_exists_or_point_lookup(db)
+        test_exists_or_keeps_boolean_precedence_and_independent_flags(db)
+    finally:
+        for table in reversed(created):
+            suffix = f" ON {table}" if db.adapter.dialect in ("mysql", "mssql") else ""
+            db.execute(f"DROP INDEX ix_flag_{table}{suffix}").close()
+
+
 def test_exists_or_keeps_boolean_precedence_and_independent_flags(db):
     t = db.table("app.customer")
     a = "@app_invoice_who.exists($total>:low)"
     b = "@app_invoice_who.exists($total>:high)"
     q = t.query(f"$id,{a} AS a,{b} AS b", where=f"$id=4 OR {a} AND NOT ({b} OR $id=3)",
                 order_by="$id", low=50, high=50)
-    assert q.sqltext.count("EXISTS") == 2
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert q.sqltext.count("LEFT JOIN") == 1 and q.sqltext.count("GROUP BY") == 1
+        assert q.sqltext.count("MAX(CASE") == 2 and "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 2
     assert fetched(q) == [(4, False, False)]
     assert q.fetch(row_factory=tuple, low=10, high=80) == [(2, True, False), (4, False, False)]
     negated = t.query(f"$id,{a} AS a", where=f"NOT ($id=1 AND ({a} OR $id=2))", order_by="$id")
@@ -975,7 +1038,11 @@ def test_exists_or_keywords_inside_values_and_opaque_fallback(db):
     test = "@app_invoice_who.exists($total>60)"
     q = t.query(f"$id,{test} AS present",
                 where=f"$name<>'AND OR' AND ({test} OR $name='Dan')", order_by="$id")
-    assert q.sqltext.count("EXISTS") == 1
+    if db.adapter.dialect in ("mysql", "sqlite", "mssql"):
+        assert q.sqltext.count("LEFT JOIN") == 1 and "GROUP BY" in q.sqltext
+        assert "EXISTS" not in q.sqltext
+    else:
+        assert q.sqltext.count("EXISTS") == 1
     assert fetched(q) == [(1, True), (2, True), (4, False)]
     # The AND in BETWEEN is not a conjunction.
     q = t.query(f"$id,{test} AS present",
