@@ -1922,6 +1922,8 @@ def test_live_relation_predicate_rebind_and_restore(db):
             row_factory=tuple) == [(1, 150), (2, 70), (3, 20), (4, None)]
         node.set_attr(join_on="$who=@who.id AND $total<:minimum")
         assert names(minimum=60) == [(10, None), (11, "Ada"), (12, None), (13, None), (14, "Cal")]
+        # Replacing the mapping with identical content emits no Bag event.
+        node.set_attr(join_on="$who=@who.id AND $total<:minimum")
         del node.attr["join_on"]
         assert names(minimum=0) == original
         del node.attr["cnd"]

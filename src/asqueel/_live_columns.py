@@ -5,6 +5,9 @@ Copies returned to callbacks are regular containers and never notify the model.
 """
 
 
+from genro_bag import Bag, BagNode
+
+
 class _Dict(dict):
     def __init__(self, value, notify):
         self._changed = notify
@@ -124,6 +127,24 @@ def observe(model, table, column):
     column.attributes = _Dict(original, changed)
 
 
+class _RelationNode(BagNode):
+    __slots__ = ()
+
+    def set_attr(self, *args, **kwargs):
+        # Even a no-op or trigger=False can replace the backing dict.
+        # Bag sends no notification in those cases.
+        watched = getattr(self, '_attr', None)
+        try:
+            return super().set_attr(*args, **kwargs)
+        finally:
+            if isinstance(watched, _Dict) and self.attr is not watched:
+                watched._changed()
+
+
+class RelationRegistry(Bag):
+    _node_class = _RelationNode
+
+
 def observe_relation(model, table, node):
     """Invalidate readers only when the effective predicate of this traversal changes."""
     key = (table, node.label.removeprefix('@'))
@@ -137,7 +158,7 @@ def observe_relation(model, table, node):
 
     original = predicate()
 
-    def changed(**_):
+    def changed():
         # BagNode.attr is read-only as a property. Direct item writes bypass
         # Bag events, while set_attr can replace its backing mapping.
         if not isinstance(node.attr, _Dict):
@@ -153,4 +174,3 @@ def observe_relation(model, table, node):
         model._read_revision += 1
 
     changed()
-    node.subscribe('asqueel-read-condition', changed)
