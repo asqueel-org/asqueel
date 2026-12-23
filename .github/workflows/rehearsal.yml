@@ -1,4 +1,4 @@
-name: Directional registry overrides on all five adapters
+name: Full regression with live relation predicates
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  cases:
+  postgres:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -63,6 +63,96 @@ jobs:
           cd asqueel
           python scripts/sync_compiler.py --source ../asqueel-rs
           ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check postgres
+        run: |
+          cd asqueel
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m postgresql > ../postgres.log 2>&1 || { tail -24 ../postgres.log; exit 1; }
+          tail -10 ../postgres.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: postgres-logs
+          path: '*.log'
+          retention-days: 5
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
+  general:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: 3f61f21938779c99db401c450031fbebfe1f818e
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: e17b10a60478636dd2559bac4af61fc2af854574
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51342075527
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
       - name: Check SQLite 3.55.0
         run: |
           cd "$RUNNER_TEMP"
@@ -72,16 +162,16 @@ jobs:
           mkdir -p sqlite
           gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-      - name: Test live joins and aggregate errors
+      - name: Check general
         run: |
           cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py::test_live_relation_predicate_rebind_and_restore tests/test_composed_reads_backends.py::test_live_relation_inverse_refuses_custom_aggregate tests/object_tree/test_phase2_relations.py::test_on_references_and_parent_qualification tests/test_specific_errors.py::test_aggregate_on_a_relation_with_a_custom_join -m "not mysql and not mssql" > core.log 2>&1 || { tail -28 core.log; exit 1; }
-          grep -q '19 passed' core.log
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m "not postgresql" > ../general.log 2>&1 || { tail -24 ../general.log; exit 1; }
+          tail -10 ../general.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: tests-core
-          path: asqueel/core.log
+          name: general-logs
+          path: '*.log'
           retention-days: 5
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
@@ -140,16 +230,17 @@ jobs:
               print(cur.fetchone())
               conn.close()
           PY
-      - name: Test live joins and aggregate errors
-        run: |
-
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py::test_live_relation_predicate_rebind_and_restore tests/test_composed_reads_backends.py::test_live_relation_inverse_refuses_custom_aggregate  -m "mysql or mssql" > db.log 2>&1 || { tail -28 db.log; exit 1; }
-          grep -q '8 passed' db.log
+      - run: |
+          status=0
+          python -m pytest -q -rs --tb=short --no-cov tests/mysql tests/adapter_mssql > adapters.log 2>&1 || status=1
+          python -m pytest -q -rs --tb=short --no-cov tests/test_composed_reads_backends.py -m 'mysql or mssql' >> adapters.log 2>&1 || status=1
+          if [ $status -ne 0 ]; then tail -12 adapters.log; exit 1; fi
+          tail -10 adapters.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: tests-db
-          path: db.log
-          retention-days: 5
+          name: database-logs
+          path: adapters.log
+          retention-days: 7
       - if: always()
         run: bash .github/workflows/space.sh finish
