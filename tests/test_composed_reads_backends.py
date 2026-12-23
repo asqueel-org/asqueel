@@ -883,10 +883,9 @@ def test_exists_disjunction_and_conditional_projection(db):
     assert q.fetch(row_factory=tuple, minimum=None, special=1) == [(1, False)]
     assert q.count(minimum=60, special=4) == 3
     assert q.sqltext.count("EXISTS") == 1
-    if db.adapter.dialect == "mssql":
-        assert q.sqltext.count("CROSS APPLY") == 1
-    else:
-        assert " FROM (SELECT " in q.sqltext
+    # A derived flag is shared by the projection, disjunction and sort.
+    # SQL Server also uses this shape to avoid a correlated APPLY spool.
+    assert " FROM (SELECT " in q.sqltext
     q = t.query(f"$id,{test} AS present,CASE WHEN {test} THEN 10 ELSE 20 END AS score",
                 where=f"NOT ({test} AND $id=1)", order_by="$id")
     assert q.fetch(row_factory=tuple, minimum=60) == [(2, True, 10), (3, False, 20), (4, False, 20)]
