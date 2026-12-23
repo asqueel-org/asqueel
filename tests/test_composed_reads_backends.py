@@ -986,6 +986,36 @@ def test_exists_or_keywords_inside_values_and_opaque_fallback(db):
     assert fetched(q) == [(2, True), (4, False)]
 
 
+def test_exists_or_shared_flag_preserves_scope_and_binding(db):
+    t = db.table("app.customer")
+    hit = "@app_invoice_who.exists($total>:threshold)"
+    q = t.query(f"$id,{hit} AS present,NOT {hit} AS absent",
+                where=f"($id>=:start AND ({hit} OR $id=4)) AND $id<=:end_id",
+                order_by="$id")
+    plan = q.compiled
+    assert q.fetch(row_factory=tuple, start=1, end_id=4, threshold=60) == [
+        (1, True, False), (2, True, False), (4, False, True)]
+    assert q.fetch(row_factory=tuple, start=2, end_id=4, threshold=None) == [(4, False, True)]
+    assert q.compiled is plan
+    assert q.sqltext.count("EXISTS") == 1
+
+    # A different parameter with the same initial value is a different flag.
+    independent = t.query(f"$id,{hit} AS present",
+                          where="@app_invoice_who.exists($total>:other) OR $id=4",
+                          order_by="$id", threshold=50, other=50)
+    assert independent.fetch(row_factory=tuple, threshold=90) == [
+        (1, True), (2, False), (4, False)]
+    assert independent.sqltext.count("EXISTS") == 2
+
+
+def test_exists_or_does_not_share_volatile_calls(db):
+    t = db.table("app.customer")
+    volatile = {"mysql": "RAND()", "mssql": "RAND()", "postgres": '"pg_catalog"."random"()'}
+    expr = f"@app_invoice_who.exists({volatile.get(db.adapter.dialect, 'random()')}>0)"
+    q = t.query(f"$id,{expr} AS present", where=f"{expr} OR $id=4", order_by="$id")
+    assert q.sqltext.count("EXISTS") == 2
+
+
 def test_exists_rebinding_distinguishes_equal_defaults(db):
     t = db.table("app.customer")
     test = "@app_invoice_who.exists($total>:minimum)"
