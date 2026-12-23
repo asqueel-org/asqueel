@@ -1992,3 +1992,15 @@ def test_shared_collection_integer_extremum_type(db):
         with db._connection_state["connection"].cursor() as cur:
             cur.execute(q.sqltext, dict(q.sqlparams))
             assert cur.description[2][:2] == ("qty", FIELD_TYPE.LONGLONG)
+
+
+def test_row_reuse_keeps_distinct_choices_and_rebinds(db):
+    customer = db.table("app.customer")
+    q = customer.query("$id,@best.id AS largest_id,@best.total AS largest_total,"
+                       "@paid.id AS latest_id,@paid.total AS latest_total", order_by="$id")
+    assert q.fetch(floor=30, row_factory=tuple) == [
+        (1, 10, 100, 11, 50), (2, 12, 70, 12, 70),
+        (3, 14, 20, None, None), (4, None, None, None, None)]
+    assert q.fetch(floor=80, row_factory=tuple) == [
+        (1, 10, 100, 10, 100), (2, 12, 70, None, None),
+        (3, 14, 20, None, None), (4, None, None, None, None)]
