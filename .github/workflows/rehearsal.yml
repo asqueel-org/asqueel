@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-migration
-          ref: 8675c1fdb8b0e773f80007884ae6f63822c1cf04
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
           persist-credentials: false
           path: mig
       - uses: actions/checkout@v7.0.1
