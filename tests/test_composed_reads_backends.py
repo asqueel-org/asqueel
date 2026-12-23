@@ -1979,3 +1979,16 @@ def test_shared_collection_distinct_winner_criteria(db):
     assert q.fetch(low=0, high=1, floor=10, row_factory=tuple) == [(1, 2, 1, 4, 30)]
     assert q.fetch(low=1, high=0, floor=110, row_factory=tuple) == [(1, None, 2, None, 4)]
     assert "\x00" not in q.sqltext
+
+
+def test_shared_collection_integer_extremum_type(db):
+    """The integer maximum of a limited collection keeps the Python driver contract."""
+    q = db.table("app.customer").query(
+        "$id,@recent.count() AS n,@recent.max($quantity) AS qty", order_by="$id")
+    assert q.fetch(row_factory=tuple) == [(1, 2, 3), (2, 2, 8), (3, 1, 5), (4, 0, None)]
+    if db.adapter.dialect == "mysql":
+        from pymysql.constants import FIELD_TYPE
+
+        with db._connection_state["connection"].cursor() as cur:
+            cur.execute(q.sqltext, dict(q.sqlparams))
+            assert cur.description[2][:2] == ("qty", FIELD_TYPE.LONGLONG)
