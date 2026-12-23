@@ -85,7 +85,7 @@ def server_params(dialect):
     return driver, params
 
 
-def model(dialect, server=None):
+def model(dialect, server=None, *, indexed=False):
     config = SqlDatabaseConfig()
     extra = {"connect_kwargs": server} if dialect == "mysql" else {}
     root = config.source.db("composed", implementation=dialect, **extra)
@@ -213,16 +213,22 @@ def model(dialect, server=None):
         sale.column(field, dtype="I")
     sale.compositeColumn("office_ref", columns="org_id,office_no").relation(
         "app.office.identity", relation_name="sales")
+    if indexed:
+        invoice.index("who,total")
+        sale.index(["org_id", "office_no", "amount"])
     return config
 
 
-@pytest.fixture(scope="module", params=[
+BACKENDS = [
     "sqlite",
     pytest.param("postgres", marks=pytest.mark.postgresql),
     pytest.param("mysql", marks=pytest.mark.mysql),
     pytest.param("mssql", marks=pytest.mark.mssql),
     "duckdb",
-])
+]
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
 def db(request):
     yield from _database(request, request.param)
 
@@ -232,7 +238,7 @@ def python_postgres(request):
     yield from _database(request, "postgres", read_compiler="python")
 
 
-def _database(request, dialect, **options):
+def _database(request, dialect, *, indexed=False, **options):
     server = None
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
@@ -244,7 +250,7 @@ def _database(request, dialect, **options):
         with driver.connect(autocommit=True, **params) as admin:
             admin.cursor().execute(f"CREATE DATABASE {dbname}")
         server = dict(params, dbname=dbname)
-    owner = AsqueelDb(model(dialect, server), **options)
+    owner = AsqueelDb(model(dialect, server, indexed=indexed), **options)
     session = owner.open()
     create = "CREATE TEMP TABLE" if dialect == "postgres" else "CREATE TABLE"
     try:
@@ -253,6 +259,9 @@ def _database(request, dialect, **options):
                 columns = columns.replace("text", "nvarchar(100)")
             session.execute(f"{create} {name}({columns})").close()
             session.execute(f"INSERT INTO {name} VALUES {ROWS[name]}").close()
+        if indexed:
+            session.execute("CREATE INDEX ix_flag_invoice ON invoice(who,total)").close()
+            session.execute("CREATE INDEX ix_flag_sale ON sale(org_id,office_no,amount)").close()
         session.commit()
         yield session
     finally:
@@ -973,6 +982,27 @@ def test_exists_or_point_lookup(db):
     assert q.fetch(row_factory=tuple, threshold=60, pk=4) == [(4, False)]
     assert "GROUP BY" not in q.sqltext
     assert q.sqltext.count("EXISTS") == 1
+
+
+@pytest.fixture(scope="module", params=BACKENDS)
+def indexed_db(request):
+    yield from _database(request, request.param, indexed=True)
+
+
+def test_exists_or_declared_covering_keys(indexed_db):
+    dialect = indexed_db.adapter.dialect
+    hit = "@app_invoice_who.exists($total>:floor)"
+    q = indexed_db.table("app.customer").query(
+        f"$id,{hit} AS present", where=f"{hit} OR $id=4", order_by="$id")
+    assert q.fetch(row_factory=tuple, floor=60) == [(1, True), (2, True), (4, False)]
+    assert ("GROUP BY" in q.sqltext) == (dialect in ("mysql", "mssql"))
+    hit = "@sales.exists($amount>:floor)"
+    q = indexed_db.table("app.office").query(
+        f"$org_id,$office_no,{hit} AS present", where=f"{hit} OR $office_no=2",
+        order_by="$org_id,$office_no")
+    assert q.fetch(row_factory=tuple, floor=60) == [
+        (1, 1, True), (1, 2, False), (2, 1, True), (2, 2, False)]
+    assert ("GROUP BY" in q.sqltext) == (dialect == "mssql")
 
 
 def test_exists_or_covering_indexes(db):
