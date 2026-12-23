@@ -25,12 +25,12 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
-          ref: 619b6fcd524dc50580399cd81f13046454a99712
+          ref: bd1536f624dcd88c38a07289a9f1ba12ceabc3e1
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: c672350bbf5199122e36e65eb011ea3ec5cc7326
+          ref: 3a029ace3990af342137513d87e78bd8f1367be6
           persist-credentials: false
           path: asqueel
       - run: bash asqueel/.github/workflows/space.sh start
