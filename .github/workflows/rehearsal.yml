@@ -27,19 +27,19 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: e5cb200fb3be84c197f2e4311c9be9191e238462
+          ref: 2003156b3cc1939aa8781f2a57569f6fa15c84af
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
-          ref: ca760b41b09830c1516c8e8b91cdf843b850d5cc
+          ref: aa266da1f3034d012bb344ac97787eba139bddcd
           persist-credentials: false
           path: asqueel-rs
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          ref: 63efc5af9f1f6b2351b12fdc3e3bfb96f9c42210
           persist-credentials: false
           path: mig
       - run: bash asqueel/.github/workflows/space.sh start
@@ -49,12 +49,15 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
-          run-id: 51377222765
-          name: compiler
+          repository: asqueel-org/asqueel-js
+          run-id: 51399028483
+          name: drivers-linux-x64
       - run: |
-          sha256sum -c SHA256SUMS
-          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          tar xzf linux-x64.tar.gz prebuilds/linux-x64/libasqueel_raw.so release/asqueel-inspect
+          cp prebuilds/linux-x64/libasqueel_raw.so .
+          sha256sum libasqueel_raw.so release/asqueel-inspect
           echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
 
           python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
           python -m pip check
@@ -63,15 +66,7 @@ jobs:
           cd asqueel
           python scripts/sync_compiler.py --source ../asqueel-rs
           ruff check src tests
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          repository: asqueel-org/asqueel-js
-          run-id: 51275418825
-          name: drivers-linux-x64
       - run: |
-          tar xzf linux-x64.tar.gz release/asqueel-inspect
-          sha256sum release/asqueel-inspect libasqueel_raw.so
           echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
       - name: Check postgres
         run: |
@@ -107,19 +102,19 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: e5cb200fb3be84c197f2e4311c9be9191e238462
+          ref: 2003156b3cc1939aa8781f2a57569f6fa15c84af
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
-          ref: ca760b41b09830c1516c8e8b91cdf843b850d5cc
+          ref: aa266da1f3034d012bb344ac97787eba139bddcd
           persist-credentials: false
           path: asqueel-rs
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          ref: 63efc5af9f1f6b2351b12fdc3e3bfb96f9c42210
           persist-credentials: false
           path: mig
       - run: bash asqueel/.github/workflows/space.sh start
@@ -129,12 +124,15 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
-          run-id: 51377222765
-          name: compiler
+          repository: asqueel-org/asqueel-js
+          run-id: 51399028483
+          name: drivers-linux-x64
       - run: |
-          sha256sum -c SHA256SUMS
-          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          tar xzf linux-x64.tar.gz prebuilds/linux-x64/libasqueel_raw.so release/asqueel-inspect
+          cp prebuilds/linux-x64/libasqueel_raw.so .
+          sha256sum libasqueel_raw.so release/asqueel-inspect
           echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
 
           python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
           python -m pip check
@@ -143,15 +141,7 @@ jobs:
           cd asqueel
           python scripts/sync_compiler.py --source ../asqueel-rs
           ruff check src tests
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          repository: asqueel-org/asqueel-js
-          run-id: 51275418825
-          name: drivers-linux-x64
       - run: |
-          tar xzf linux-x64.tar.gz release/asqueel-inspect
-          sha256sum release/asqueel-inspect libasqueel_raw.so
           echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
       - name: Check SQLite 3.55.0
         run: |
@@ -198,12 +188,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: e5cb200fb3be84c197f2e4311c9be9191e238462
+          ref: 2003156b3cc1939aa8781f2a57569f6fa15c84af
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-migration
-          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          ref: 63efc5af9f1f6b2351b12fdc3e3bfb96f9c42210
           persist-credentials: false
           path: mig
       - run: bash .github/workflows/space.sh start
@@ -213,11 +203,15 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           github-token: ${{ github.token }}
-          run-id: 51377222765
-          name: compiler
+          repository: asqueel-org/asqueel-js
+          run-id: 51399028483
+          name: drivers-linux-x64
       - run: |
           docker image inspect mcr.microsoft.com/mssql/server:2025-latest --format '{{json .RepoDigests}}'
-          sha256sum -c SHA256SUMS
+          tar xzf linux-x64.tar.gz prebuilds/linux-x64/libasqueel_raw.so release/asqueel-inspect
+          cp prebuilds/linux-x64/libasqueel_raw.so .
+          sha256sum libasqueel_raw.so release/asqueel-inspect
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
           echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
           python -m pip install -e './mig[validation,mysql,mssql]' -e '.[dev,mysql,mssql]' 'pymysql[rsa]'
           python -m pip check
