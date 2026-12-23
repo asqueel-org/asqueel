@@ -190,7 +190,7 @@ jobs:
            def param(n):return '$'+n if d=='duckdb' else ':'+n if d=='sqlite' else '%('+n+')s'
            def flag(n):
             x=f'COALESCE(f.{n},0)'
-            return '('+x+'>0)' if d=='postgres' else x
+            return '('+x+'>0)' if d in ('postgres','duckdb') else x
            if dual:
             fields=f'{flag("a")} AS a,{flag("b")} AS b'
             metrics=','.join(f'MAX(CASE WHEN "total">{param(k)} THEN 1 ELSE 0 END) AS {a}' for a,k in [('a','low'),('b','high')])
@@ -233,7 +233,7 @@ jobs:
               rows,t=run(i)
               assert len(rows)==out[i]['n']
               out[i]['ms'].append(t)
-            assert len({q['digest'] for q in out})==1,key
+            assert len({q['digest'] for q in out})==1,(key,p,[v['digest'] for v in out])
             return dict(key=key,d=d,params=p,results=out,same=True)
            finally:cur.close()
           ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
