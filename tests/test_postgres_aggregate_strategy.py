@@ -848,7 +848,7 @@ def test_exists_sort_reuses_exact_projection(people, expr):
         order_by=f"{expr} DESC NULLS LAST, $id", limit=3,
     )
     assert q.sqltext.count("EXISTS") == 1
-    assert "ORDER BY 3 DESC NULLS LAST" in q.sqltext
+    assert "ORDER BY 3 DESC NULLS LAST," in " ".join(q.sqltext.split())
     assert "LATERAL" not in q.sqltext
     expected = [3, 4, 1] if expr.startswith("NOT") else [1, 2, 3]
     assert [r["id"] for r in q.fetch()] == expected

@@ -736,10 +736,27 @@ def test_exists_value_predicate_and_sort(db, composed):
     assert negated.fetch(row_factory=tuple, minimum=70) == [(i, False, True) for i in (2, 3, 4)]
     sort = t.query(f"$id,NOT {test} AS absent", order_by=f"NOT {test} DESC,$id", limit=3)
     assert sort.sqltext.count("EXISTS") == 1
-    assert "ORDER BY 2 DESC" in sort.sqltext
+    assert "ORDER BY 2 DESC," in " ".join(sort.sqltext.split())
     assert sort.fetch(row_factory=tuple, minimum=50) == [(3, True), (4, True), (1, False)]
     only_sort = t.query("$id", order_by=f"{test},$id")
     assert only_sort.fetch(row_factory=tuple, minimum=50) == [(3,), (4,), (1,), (2,)]
+
+
+def test_direct_exists_reuse_preserves_independent_projection_and_or(db):
+    customer = db.table("app.customer")
+    flag = "@app_invoice_who.exists($total>:minimum)"
+    other = "@app_invoice_who.exists($total>:other)"
+    q = customer.query(
+        f"$id,{flag} AS present,NOT {flag} AS absent,{other} AS independent",
+        where=f"{flag} AND $id>0", order_by="$id", minimum=50, other=50,
+    )
+    assert q.fetch(row_factory=tuple, other=70) == [(1, True, False, True), (2, True, False, False)]
+    assert q.fetch(row_factory=tuple, minimum=None) == []
+    assert q.sqltext.count("EXISTS") == 2
+
+    # OR can admit a row without an invoice, even with a leading conjunction.
+    mixed = customer.query(f"$id,{flag} AS present", where=f"{flag} AND $id>1 OR $id=4", order_by="$id")
+    assert mixed.fetch(row_factory=tuple, minimum=60) == [(2, True), (4, False)]
 
 
 def test_order_by_projected_expression(db):
