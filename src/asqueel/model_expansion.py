@@ -311,7 +311,7 @@ def _cached_fetch_catalog(database):
     for name, dtype in (('id', 'A'), ('owner', 'A'), ('name', 'A'), ('tablename', 'A'),
                         ('sqlschema', 'A'), ('sqltable', 'A'), ('rowcount', 'L'), ('created', 'DHZ'),
                         ('user', 'A'), ('sort_sqltable', 'A'), ('sort_order_by', 'T'),
-                        ('search_seed', 'T')):
+                        ('search_seed', 'T'), ('projection', 'T')):
         table.column(name, dtype=dtype, indexed=name == 'owner' or None)
 
 

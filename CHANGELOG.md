@@ -8,6 +8,12 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [0.12.0] — 2026-12-23
 
+### Cached selections
+
+- Query PostgreSQL and SQLite snapshots with projected relations, grouped
+  totals, HAVING, distinct reads and counts before pagination. Run migrate()
+  to add projection metadata and refresh existing snapshots for navigation.
+
 ### Model validation
 
 - Reject explicit PostgreSQL `citext` primary keys and relation keys, including virtual relations.

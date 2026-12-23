@@ -257,7 +257,7 @@ class RustRawCompiler(QueryCompiler):
                      input_parameters=tuple(result['input_parameters']),
                      environment_keys=tuple(result['environment_keys']),
                      local_parameters=tuple(result['local_parameters']),
-                     result_columns=tuple(ResultColumn(**c) for c in result['columns']),
+                     result_columns=tuple(_result_fields(result)),
                      evaluateBagColumns=[tuple(c) for c in result['evaluate_bag_columns']],
                      dependencies=_dependencies(result['dependencies']))
         plan.optimization = result.get('optimization')
@@ -289,7 +289,9 @@ class RustRawCompiler(QueryCompiler):
                 return ctes[q]
             source = q._source
             opts = dict(options if q is query else q._options, sqlparams=q._params)
-            if source is None:
+            if hasattr(q, '_cache_source'):
+                step = dict(kind='cached', table=q.table.fullname, **q._cache_source)
+            elif source is None:
                 step = dict(kind='table', table=q.table.fullname, options=opts)
             elif isinstance(source, tuple):
                 op, left, right = source
@@ -321,3 +323,13 @@ class RustRawCompiler(QueryCompiler):
         return replace(compiled, parameter_targets=targets, value_parameters=tuple(sorted(targets)),
                        collection_parameters=tuple(sorted(collections)),
                        input_parameters=plan.input_parameters, missing_parameters=tuple(scopes['missing']))
+
+
+def _result_fields(result):
+    from .projected_relations import ColumnOrigin
+    origins = result.get('origins')
+    for i, column in enumerate(result['columns']):
+        origin = origins[i] if origins else None
+        if origin:
+            origin = ColumnOrigin(origin['source'], tuple(origin['scope']))
+        yield ResultColumn(**column, origin=origin)

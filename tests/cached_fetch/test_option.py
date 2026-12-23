@@ -11,7 +11,7 @@ FIXTURES = Path(__file__).parent / 'fixtures'
 CATALOG_COLUMNS = {
     'id': 'A', 'owner': 'A', 'name': 'A', 'tablename': 'A', 'sqlschema': 'A', 'sqltable': 'A',
     'rowcount': 'L', 'created': 'DHZ', 'user': 'A', 'sort_sqltable': 'A', 'sort_order_by': 'T',
-    'search_seed': 'T',
+    'search_seed': 'T', 'projection': 'T',
 }
 
 
