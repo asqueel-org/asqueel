@@ -1,4 +1,4 @@
-"""Opt-in native SELECT compiler. Driver preparation remains with the adapter."""
+"""Native SELECT compiler. Driver preparation remains with the adapter."""
 import ctypes
 import datetime
 import json
@@ -21,7 +21,7 @@ def _library():
     try:
         lib = ctypes.CDLL(str(path))
     except OSError as exc:
-        raise RuntimeError('Cannot load Rust raw compiler. Set ASQUEEL_RAW_LIBRARY') from exc
+        raise RuntimeError('Cannot load Rust read compiler. Install a native wheel, set ASQUEEL_RAW_LIBRARY or choose read_compiler="python"') from exc
     for func, args, result in (
         (lib.asql_v1_open, [ctypes.c_char_p], ctypes.c_void_p),
         (lib.asql_v1_compile, [ctypes.c_void_p, ctypes.c_char_p], ctypes.c_void_p),

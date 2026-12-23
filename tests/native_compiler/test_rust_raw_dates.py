@@ -39,17 +39,20 @@ def test_rust_dates_in_composed_query():
         owner.close()
 
 
-def test_optimized_compiler_requires_postgres():
+@pytest.mark.skipif(not os.environ.get('ASQUEEL_RAW_LIBRARY'), reason='requires Rust read library')
+@pytest.mark.parametrize('options', [{}, {'read_compiler': 'rust'}])
+def test_sqlite_uses_native_compiler_without_postgres_rewrites(options):
     cfg = SqlDatabaseConfig()
     source = cfg.source.db('sales', implementation='sqlite')
     source.connection('main', database=':memory:')
     pkg = source.packages().package('app', sqlprefix=False, sqlschema='main')
     pkg.table('invoice', pkey='id').column('id', dtype='L')
-    owner = AsqueelDb(cfg, read_compiler='rust')
+    owner = AsqueelDb(cfg, **options)
     try:
         with owner.open() as db:
-            with pytest.raises(ValueError, match='requires PostgreSQL'):
-                db.table('app.invoice').query('$id').compiled
+            assert db.compiler.optimize is False
+            assert db.table('app.invoice').query('$id').compiled
+            assert db.compiler.native_calls == 1
     finally:
         owner.close()
 
@@ -66,7 +69,7 @@ def test_optimized_compiler_preserves_parameters(monkeypatch):
     invoice.column('id', dtype='L')
     invoice.column('total', dtype='L')
     invoice.column('customer_id', dtype='L').relation('app.customer.id', relation_name='invoices')
-    owner = AsqueelDb(cfg, read_compiler='rust')
+    owner = AsqueelDb(cfg)
     try:
         with owner.open() as db:
             plan = db.compiler.plan_select('app.invoice', columns='$id', where='$id=:n', sqlparams={'n': 7})
@@ -83,3 +86,23 @@ def test_optimized_compiler_preserves_parameters(monkeypatch):
             assert db.compiler.native_calls == 2
     finally:
         owner.close()
+
+
+def test_missing_library_does_not_switch_compilers(monkeypatch, tmp_path):
+    monkeypatch.setenv('ASQUEEL_RAW_LIBRARY', str(tmp_path / 'not-installed'))
+    cfg = SqlDatabaseConfig()
+    source = cfg.source.db('sales', implementation='sqlite')
+    source.connection('main', database=':memory:')
+    pkg = source.packages().package('app', sqlprefix=False, sqlschema='main')
+    pkg.table('invoice', pkey='id').column('id', dtype='L')
+    for options in ({}, {'read_compiler': 'python'}):
+        owner = AsqueelDb(cfg, **options)
+        try:
+            with owner.open() as db:
+                if options:
+                    assert db.table('app.invoice').query('$id').compiled
+                else:
+                    with pytest.raises(RuntimeError, match='ASQUEEL_RAW_LIBRARY'):
+                        db.table('app.invoice').query('$id').compiled
+        finally:
+            owner.close()

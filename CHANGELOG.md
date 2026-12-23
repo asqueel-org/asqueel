@@ -6,11 +6,15 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] — Release candidate
+
 ### Changed
 
-- Synchronize the optional native read compiler, PostgreSQL optimizer and
-  expression inspector with asqueel-rs. Verify the bundled sources and
-  dependency locks before native wheel builds. Python remains the default.
+- Use the shared Rust compiler by default for reads, with PostgreSQL
+  optimization. Choose `read_compiler="rust_raw"` for unoptimized reads or
+  `read_compiler="python"` for the Python implementation. A missing native
+  library raises an error on first use. Writes and migration are unchanged.
+- Synchronize the expression inspector and verify native sources and locks.
 
 ## [0.11.1] — 2026-12-22
 

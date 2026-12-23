@@ -120,7 +120,7 @@ class AsqueelDb(WriteMixin):
                        force=force, backup=backup)
 
     def __init__(self, source=None, *, parents=None, environment: Mapping[str, Any] | None = None,
-                 encryption_key: str | None = None, read_compiler: str = 'python'):
+                 encryption_key: str | None = None, read_compiler: str = 'rust'):
         if read_compiler not in ('python', 'rust_raw', 'rust'):
             raise ValueError("read_compiler must be 'python', 'rust_raw' or 'rust'")
         self._read_compiler = read_compiler
@@ -890,7 +890,8 @@ class AsqueelDb(WriteMixin):
             if self.shared._read_compiler in ('rust_raw', 'rust'):
                 from .rust_raw import RustRawCompiler
                 self._compilers[adapter] = RustRawCompiler(
-                    self.model, adapter, _db=self, optimize=self.shared._read_compiler == 'rust'
+                    self.model, adapter, _db=self,
+                    optimize=self.shared._read_compiler == 'rust' and adapter.dialect == 'postgres',
                 )
             else:
                 self._compilers[adapter] = adapter.read_compiler(self.model, self)
