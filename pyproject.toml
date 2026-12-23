@@ -65,11 +65,11 @@ mssql = [
     "pymssql>=2.4.4",
 ]
 migration = [
-    "asqueel-migration>=0.7.0",
+    "asqueel-migration>=0.7.2",
 ]
 dev = [
     "duckdb>=2.0",
-    "asqueel-migration[postgresql,validation]>=0.7.0",
+    "asqueel-migration[postgresql,validation]>=0.7.2",
     "psycopg[binary]>=3.3.6",
     "pytest>=8.4",
     "pytest-cov>=4.0",
