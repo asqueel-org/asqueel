@@ -89,6 +89,17 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - run: ruff check src tests scripts
+      - name: Check SQLite 3.55.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o sqlite.zip
+          python -c "import hashlib;assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest() == 'd1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214'"
+          unzip -q sqlite.zip
+          mkdir -p sqlite
+          gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+      - name: Verify the SQLite runtime used by Python
+        run: python -c "import sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.55.0'"
       - name: SQLite suite
         run: python -m pytest -q --no-cov -n auto --dist=loadfile -m "not postgresql" --ignore=tests/mysql --ignore=tests/adapter_mssql tests
       - name: PostgreSQL suite
