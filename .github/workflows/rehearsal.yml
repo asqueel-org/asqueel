@@ -1,4 +1,4 @@
-name: Disjunctive EXISTS plans, paired timings and semantic guards
+name: Five backend regressions with disjunctive EXISTS reuse
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  cases:
+  postgres:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel
-          ref: 8f9a82e9cddbb5f6673d7a618a0cb327bf0ee33c
+          ref: c813719f94f5040b879d9b24dcea8fa6165edd5b
           persist-credentials: false
           path: asqueel
       - uses: actions/checkout@v7.0.1
@@ -63,6 +63,96 @@ jobs:
           cd asqueel
           python scripts/sync_compiler.py --source ../asqueel-rs
           ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check postgres
+        run: |
+          cd asqueel
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m postgresql > ../postgres.log 2>&1 || { tail -24 ../postgres.log; exit 1; }
+          tail -10 ../postgres.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: postgres-logs
+          path: '*.log'
+          retention-days: 5
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
+  general:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: c813719f94f5040b879d9b24dcea8fa6165edd5b
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 58487d060b900c7d89841ae14eab894fa5b70e9e
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51319058592
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
       - name: Check SQLite 3.55.0
         run: |
           cd "$RUNNER_TEMP"
@@ -72,208 +162,16 @@ jobs:
           mkdir -p sqlite
           gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51306454367
-          name: compiler
-          path: old
-      - name: Paired core measurements
-        run: |
-          (cd old && sha256sum -c SHA256SUMS)
-          cat SHA256SUMS old/SHA256SUMS
-          mkdir -p out
-          cat > cases47.txt <<'ENDCASES'
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[sqlite-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[duckdb-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[postgres-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[postgres]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[mysql-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mysql]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mssql]
-          ENDCASES
-          cat > inspect47.py <<'ENDPROBE'
-          import ast,sys,re,inspect,json,traceback,tempfile,hashlib,statistics,random
-          from pathlib import Path
-          from types import SimpleNamespace
-          from tests import test_composed_reads_backends as c
-          from tests import test_postgres_aggregate_strategy as a
-          class Inspect(ast.NodeTransformer):
-           def visit_Assert(self,node):
-            t=node.test
-            label=ast.unparse(t)
-            shape=any(z in label for z in ('sqltext','inner','outer','ORDER BY','LATERAL','CROSS APPLY'))
-            args=[ast.Constant(label),ast.Constant(shape)]
-            if isinstance(t,ast.Compare) and isinstance(t.ops[0],ast.Eq) and len(t.ops)==1:
-             args.extend([t.left,t.comparators[0]])
-            else:args.extend([t,ast.Constant(True)])
-            return ast.Expr(ast.Call(ast.Name('record',ast.Load()),args,[]))
-          def probe(fn):
-           m=ast.parse(inspect.getsource(fn));m.body[0].decorator_list=[]
-           g=dict(fn.__globals__,record=record)
-           exec(compile(ast.fix_missing_locations(Inspect().visit(m)),'diagnostic','exec'),g)
-           return g[fn.__name__]
-          def record(label,shape,value,expected):
-           case['checks'].append(dict(label=label,shape=shape,value=value,expected=expected,ok=value==expected))
-          def plan(conn,sql,p):
-           cur=conn.cursor()
-           try:
-            if d=='mssql':
-             cur.execute('SET STATISTICS XML ON')
-             try:
-              cur.execute(sql,p);cur.fetchall()
-              while cur.nextset():
-               v=cur.fetchone()
-               if v and 'ShowPlanXML' in str(v[0]):return v[0]
-              raise ValueError('no xml')
-             finally:cur.execute('SET STATISTICS XML OFF')
-            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
-            cur.execute(prefix+sql,p)
-            r=cur.fetchall()
-            if d=='postgres':return r[0][0][0]
-            if d=='duckdb':return json.loads(r[0][1])
-            if d=='mysql':return r[0][0]
-            return r
-           finally:cur.close()
-          def capture(conn,q,*args,**kw):
-           if re.match(r'^\s*(SELECT|WITH)\b',q.sql,re.I):
-            calls.append((conn,q.sql,adapter._params(q.params)))
-           return execute(conn,q,*args,**kw)
-          import os,time
-          baseline='BEFORE' in os.environ
-          dest=Path("before" if baseline else "out")
-          dest.mkdir(exist_ok=True)
-          def populate(conn):
-           cur=conn.cursor()
-           limit=10000 if d=='postgres' else 400
-           try:
-            def add(table,items):
-             for j in range(0,len(items),250):
-              cur.execute("INSERT INTO "+table+" VALUES "+",".join(items[j:j+250]))
-            add('customer',[f"({i},{i%3},'X{i}')" for i in range(5,limit+1)])
-            add('invoice',[f'({i+100},{5+i%(limit-4)},1,{i%101})' for i in range(1,limit*5-4)])
-            add('office',[f'({org},{i},{i%85},NULL)' for org in (1,2) for i in range(3,201)])
-            add('sale',[f'({i+100},{1+i%2},{3+(i//2)%198},{i%99})' for i in range(1,2001)])
-            if d=='postgres':
-             for table in ('customer','invoice','office','sale'):cur.execute('ANALYZE '+table)
-             cur.execute('SET LOCAL jit=off')
-           finally:cur.close()
-          def compare(conn,key,sql,p):
-           old=prior[key]['queries'][2 if 'parent_list' in key else 0]
-           text=old['sql']
-           if d=='mysql':
-            new=re.search('asqueel_composed_[a-f0-9]+',sql)
-            if new:text=re.sub('asqueel_composed_[a-f0-9]+',new[0],text)
-           assert json.loads(json.dumps(p,default=str))==old['p'],(p,old['p'])
-           sqls=[text,sql]
-           out=[dict(sql=q,ms=[]) for q in sqls]
-           cur=conn.cursor()
-           def run(i):
-            start=time.perf_counter_ns()
-            if d=='postgres':cur.execute(sqls[i],p,prepare=False)
-            else:cur.execute(sqls[i],p)
-            rows=cur.fetchall()
-            return rows,(time.perf_counter_ns()-start)/1e6
-           try:
-            for i,q in enumerate(sqls):
-             rows,_=run(i)
-             out[i].update(n=len(rows),digest=hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest(),plan=plan(conn,q,p))
-             if d=='mysql':
-              cur.execute('EXPLAIN FORMAT=TRADITIONAL '+q,p)
-              fields=[r[0] for r in cur.description]
-              out[i]['traditional']=[dict(zip(fields,r)) for r in cur.fetchall()]
-            for trial in range(10):
-             for i in ((0,1) if trial%2==0 else (1,0)):
-              rows,t=run(i)
-              assert len(rows)==out[i]['n']
-              out[i]['ms'].append(t)
-            return dict(key=key,d=d,params=p,results=out,same=out[0]['digest']==out[1]['digest'])
-           finally:cur.close()
-          ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
-          for d in sys.argv[1:]:
-           output=[];large={};measurements=[]
-           if not baseline:prior={x['key']:x for x in json.load(open('before/'+d+'.json'))}
-           for engine in ['rust']:
-            for mod in [c]:
-             req=SimpleNamespace(getfixturevalue=lambda _:SimpleNamespace(mktemp=lambda x:Path(tempfile.mkdtemp())))
-             g=c._database(req,d,read_compiler=engine) if mod==c else a._people(read_compiler=engine)
-             fixture=next(g)
-             db=fixture if mod==c else fixture.db
-             adapter=db.adapter;execute=adapter.execute;adapter.execute=capture
-             try:
-              for key in ids:
-               fn,params=key.split('::')[1].split('[',1);params=params[:-1]
-               if mod==c and params.split('-')[0]!=d:continue
-               if mod==a and fn!='test_exists_sort_reuses_exact_projection':continue
-               args=([params] if mod==a else [params.endswith('-True')] if '-' in params else [])
-               case=dict(key=key,d=d,engine=engine,checks=[],queries=[])
-               output.append(case);calls=[]
-               try:probe(getattr(mod,fn))(fixture,*args)
-               except Exception:case['error']=traceback.format_exc()[-800:]
-               for j,(conn,sql,p) in enumerate(calls):
-                item=dict(sql=sql,p=p);case['queries'].append(item)
-                try:item['plan']=plan(conn,sql,p)
-                except Exception:item['error']=traceback.format_exc()[-500:]
-                if j==(2 if 'parent_list' in key else 0):large[key]=(sql,p)
-              if not baseline:
-               populate(conn)
-               for key,(sql,p) in large.items():
-                measurements.append(compare(conn,key,sql,p))
-                Path('out/'+d+'-pairs.json').write_text(json.dumps(measurements,default=str))
-             finally:
-              adapter.execute=execute
-              (dest/(d+'.json')).write_text(json.dumps(output,default=str))
-              g.close()
-           print(d,len(output),sum('error' in x for x in output),sum('error' in q for x in output for q in x['queries']),flush=True)
-          ENDPROBE
-          export PYTHONPATH="$PWD/asqueel/."
-          BEFORE=1 ASQUEEL_RAW_LIBRARY="$PWD/old/libasqueel_raw.so" python inspect47.py postgres sqlite duckdb
-          python inspect47.py postgres sqlite duckdb
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: plans-core
-          path: |
-            out/*.json
-            before/*.json
-          retention-days: 5
-      - name: Regression tests for direct and disjunctive EXISTS
+      - name: Check general
         run: |
           cd asqueel
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py -k exists tests/test_postgres_aggregate_strategy.py::test_exists_sort_reuses_exact_projection -m "not mysql and not mssql" > core.log 2>&1 || { tail -28 core.log; exit 1; }
-          tail -2 core.log
+          python -m pytest -q --tb=short --no-cov -n auto --dist=loadfile --ignore=tests/mysql --ignore=tests/adapter_mssql tests -m "not postgresql" > ../general.log 2>&1 || { tail -24 ../general.log; exit 1; }
+          tail -10 ../general.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: tests-core
-          path: asqueel/core.log
+          name: general-logs
+          path: '*.log'
           retention-days: 5
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
@@ -300,7 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 8f9a82e9cddbb5f6673d7a618a0cb327bf0ee33c
+          ref: c813719f94f5040b879d9b24dcea8fa6165edd5b
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
@@ -332,208 +230,17 @@ jobs:
               print(cur.fetchone())
               conn.close()
           PY
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51306454367
-          name: compiler
-          path: old
-      - name: Paired db measurements
-        run: |
-          (cd old && sha256sum -c SHA256SUMS)
-          cat SHA256SUMS old/SHA256SUMS
-          mkdir -p out
-          cat > cases47.txt <<'ENDCASES'
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[sqlite-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[sqlite]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[duckdb-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[duckdb]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[postgres-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[postgres]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[postgres]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_page_keeps_limit_after_filter[mysql-True]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mysql]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mysql]
-          tests/test_composed_reads_backends.py::test_exists_disjunction_and_conditional_projection[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_selective_filter_hidden_fields_and_rebinding[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_keeps_boolean_precedence_and_independent_flags[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_derived_source_collision_and_composition[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_parent_list_and_compound_virtual_key[mssql]
-          tests/test_composed_reads_backends.py::test_exists_or_keywords_inside_values_and_opaque_fallback[mssql]
-          ENDCASES
-          cat > inspect47.py <<'ENDPROBE'
-          import ast,sys,re,inspect,json,traceback,tempfile,hashlib,statistics,random
-          from pathlib import Path
-          from types import SimpleNamespace
-          from tests import test_composed_reads_backends as c
-          from tests import test_postgres_aggregate_strategy as a
-          class Inspect(ast.NodeTransformer):
-           def visit_Assert(self,node):
-            t=node.test
-            label=ast.unparse(t)
-            shape=any(z in label for z in ('sqltext','inner','outer','ORDER BY','LATERAL','CROSS APPLY'))
-            args=[ast.Constant(label),ast.Constant(shape)]
-            if isinstance(t,ast.Compare) and isinstance(t.ops[0],ast.Eq) and len(t.ops)==1:
-             args.extend([t.left,t.comparators[0]])
-            else:args.extend([t,ast.Constant(True)])
-            return ast.Expr(ast.Call(ast.Name('record',ast.Load()),args,[]))
-          def probe(fn):
-           m=ast.parse(inspect.getsource(fn));m.body[0].decorator_list=[]
-           g=dict(fn.__globals__,record=record)
-           exec(compile(ast.fix_missing_locations(Inspect().visit(m)),'diagnostic','exec'),g)
-           return g[fn.__name__]
-          def record(label,shape,value,expected):
-           case['checks'].append(dict(label=label,shape=shape,value=value,expected=expected,ok=value==expected))
-          def plan(conn,sql,p):
-           cur=conn.cursor()
-           try:
-            if d=='mssql':
-             cur.execute('SET STATISTICS XML ON')
-             try:
-              cur.execute(sql,p);cur.fetchall()
-              while cur.nextset():
-               v=cur.fetchone()
-               if v and 'ShowPlanXML' in str(v[0]):return v[0]
-              raise ValueError('no xml')
-             finally:cur.execute('SET STATISTICS XML OFF')
-            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
-            cur.execute(prefix+sql,p)
-            r=cur.fetchall()
-            if d=='postgres':return r[0][0][0]
-            if d=='duckdb':return json.loads(r[0][1])
-            if d=='mysql':return r[0][0]
-            return r
-           finally:cur.close()
-          def capture(conn,q,*args,**kw):
-           if re.match(r'^\s*(SELECT|WITH)\b',q.sql,re.I):
-            calls.append((conn,q.sql,adapter._params(q.params)))
-           return execute(conn,q,*args,**kw)
-          import os,time
-          baseline='BEFORE' in os.environ
-          dest=Path("before" if baseline else "out")
-          dest.mkdir(exist_ok=True)
-          def populate(conn):
-           cur=conn.cursor()
-           limit=10000 if d=='postgres' else 400
-           try:
-            def add(table,items):
-             for j in range(0,len(items),250):
-              cur.execute("INSERT INTO "+table+" VALUES "+",".join(items[j:j+250]))
-            add('customer',[f"({i},{i%3},'X{i}')" for i in range(5,limit+1)])
-            add('invoice',[f'({i+100},{5+i%(limit-4)},1,{i%101})' for i in range(1,limit*5-4)])
-            add('office',[f'({org},{i},{i%85},NULL)' for org in (1,2) for i in range(3,201)])
-            add('sale',[f'({i+100},{1+i%2},{3+(i//2)%198},{i%99})' for i in range(1,2001)])
-            if d=='postgres':
-             for table in ('customer','invoice','office','sale'):cur.execute('ANALYZE '+table)
-             cur.execute('SET LOCAL jit=off')
-           finally:cur.close()
-          def compare(conn,key,sql,p):
-           old=prior[key]['queries'][2 if 'parent_list' in key else 0]
-           text=old['sql']
-           if d=='mysql':
-            new=re.search('asqueel_composed_[a-f0-9]+',sql)
-            if new:text=re.sub('asqueel_composed_[a-f0-9]+',new[0],text)
-           assert json.loads(json.dumps(p,default=str))==old['p'],(p,old['p'])
-           sqls=[text,sql]
-           out=[dict(sql=q,ms=[]) for q in sqls]
-           cur=conn.cursor()
-           def run(i):
-            start=time.perf_counter_ns()
-            if d=='postgres':cur.execute(sqls[i],p,prepare=False)
-            else:cur.execute(sqls[i],p)
-            rows=cur.fetchall()
-            return rows,(time.perf_counter_ns()-start)/1e6
-           try:
-            for i,q in enumerate(sqls):
-             rows,_=run(i)
-             out[i].update(n=len(rows),digest=hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest(),plan=plan(conn,q,p))
-             if d=='mysql':
-              cur.execute('EXPLAIN FORMAT=TRADITIONAL '+q,p)
-              fields=[r[0] for r in cur.description]
-              out[i]['traditional']=[dict(zip(fields,r)) for r in cur.fetchall()]
-            for trial in range(10):
-             for i in ((0,1) if trial%2==0 else (1,0)):
-              rows,t=run(i)
-              assert len(rows)==out[i]['n']
-              out[i]['ms'].append(t)
-            return dict(key=key,d=d,params=p,results=out,same=out[0]['digest']==out[1]['digest'])
-           finally:cur.close()
-          ids=Path(__file__).with_name('cases47.txt').read_text().splitlines()
-          for d in sys.argv[1:]:
-           output=[];large={};measurements=[]
-           if not baseline:prior={x['key']:x for x in json.load(open('before/'+d+'.json'))}
-           for engine in ['rust']:
-            for mod in [c]:
-             req=SimpleNamespace(getfixturevalue=lambda _:SimpleNamespace(mktemp=lambda x:Path(tempfile.mkdtemp())))
-             g=c._database(req,d,read_compiler=engine) if mod==c else a._people(read_compiler=engine)
-             fixture=next(g)
-             db=fixture if mod==c else fixture.db
-             adapter=db.adapter;execute=adapter.execute;adapter.execute=capture
-             try:
-              for key in ids:
-               fn,params=key.split('::')[1].split('[',1);params=params[:-1]
-               if mod==c and params.split('-')[0]!=d:continue
-               if mod==a and fn!='test_exists_sort_reuses_exact_projection':continue
-               args=([params] if mod==a else [params.endswith('-True')] if '-' in params else [])
-               case=dict(key=key,d=d,engine=engine,checks=[],queries=[])
-               output.append(case);calls=[]
-               try:probe(getattr(mod,fn))(fixture,*args)
-               except Exception:case['error']=traceback.format_exc()[-800:]
-               for j,(conn,sql,p) in enumerate(calls):
-                item=dict(sql=sql,p=p);case['queries'].append(item)
-                try:item['plan']=plan(conn,sql,p)
-                except Exception:item['error']=traceback.format_exc()[-500:]
-                if j==(2 if 'parent_list' in key else 0):large[key]=(sql,p)
-              if not baseline:
-               populate(conn)
-               for key,(sql,p) in large.items():
-                measurements.append(compare(conn,key,sql,p))
-                Path('out/'+d+'-pairs.json').write_text(json.dumps(measurements,default=str))
-             finally:
-              adapter.execute=execute
-              (dest/(d+'.json')).write_text(json.dumps(output,default=str))
-              g.close()
-           print(d,len(output),sum('error' in x for x in output),sum('error' in q for x in output for q in x['queries']),flush=True)
-          ENDPROBE
-          export PYTHONPATH="$PWD/."
-          BEFORE=1 ASQUEEL_RAW_LIBRARY="$PWD/old/libasqueel_raw.so" python inspect47.py mysql mssql
-          python inspect47.py mysql mssql
+      - run: |
+          status=0
+          python -m pytest -q -rs --tb=short --no-cov tests/mysql tests/adapter_mssql > adapters.log 2>&1 || status=1
+          python -m pytest -q -rs --tb=short --no-cov tests/test_composed_reads_backends.py -m 'mysql or mssql' >> adapters.log 2>&1 || status=1
+          if [ $status -ne 0 ]; then tail -12 adapters.log; exit 1; fi
+          tail -10 adapters.log
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: plans-db
-          path: |
-            out/*.json
-            before/*.json
-          retention-days: 5
-      - name: Regression tests for direct and disjunctive EXISTS
-        run: |
-
-          python -m pytest -o addopts= -vv --tb=short tests/test_composed_reads_backends.py -k exists  -m "mysql or mssql" > db.log 2>&1 || { tail -28 db.log; exit 1; }
-          tail -2 db.log
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tests-db
-          path: db.log
-          retention-days: 5
+          name: database-logs
+          path: adapters.log
+          retention-days: 7
       - if: always()
         run: bash .github/workflows/space.sh finish
