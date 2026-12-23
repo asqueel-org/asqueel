@@ -1,4 +1,4 @@
-name: Three-repository integration
+name: Compare Rust row choices and correlated aggregates against previous Rust build
 on:
   push:
     branches: ['ci/rehearsal-012']
@@ -6,70 +6,674 @@ permissions:
   contents: read
   actions: read
 jobs:
-  rust-tests:
+  postgres:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
     services:
       postgres:
-        image: postgres:19.0@sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
         env:
+          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
     env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      ASQUEEL_TEST_DSN: host=localhost user=postgres password=postgres dbname=postgres
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: a50d59f936cf7036a617d695e137db5f6a470a6f
+          persist-credentials: false
+          path: asqueel
       - uses: actions/checkout@v7.0.1
         with:
           repository: asqueel-org/asqueel-rs
           ref: b292c5e362ae2e53aad311a21026381e6929697b
           persist-credentials: false
+          path: asqueel-rs
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel
-          ref: 12fa3ca7f607c9b51cd186018ecfd2f4dad07522
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
           persist-credentials: false
-          path: asqueel
+          path: mig
       - run: bash asqueel/.github/workflows/space.sh start
-      - run: rustc -V && df -k .
-      - run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/rust" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.12'
-      - run: python tests/support/fold_table.py
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.3'
-      - run: cargo fmt --check
-      - name: Check Rust API documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps --lib
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo test --locked --manifest-path bindings/optimizer/Cargo.toml
-      - run: |
-          cargo build --locked --manifest-path bindings/Cargo.toml --lib
-          cp "$CARGO_TARGET_DIR/debug/libasqueel_raw.so" .
-          sha256sum libasqueel_raw.so > SHA256SUMS
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: 51369082298
           name: compiler
-          path: |
-            libasqueel_raw.so
-            SHA256SUMS
-          retention-days: 5
-      - run: cargo test --test application_inputs -- --ignored
-      - name: Check the standalone AST inspector and TYTXL output
-        run: cargo test --manifest-path inspect/Cargo.toml
-      - run: python3 tests/support/parol_mutation.py
-      # The other PostgreSQL tests read fixtures that the Python parity scripts write.
-      - name: Run the PostgreSQL cache test
-        run: cargo test --test postgres_cache -- --ignored
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51366358639
+          name: compiler
+          path: old
+      - run: |
+          (cd old && sha256sum -c SHA256SUMS)
+          cat SHA256SUMS old/SHA256SUMS
+          echo "OLD_LIBRARY=$PWD/old/libasqueel_raw.so" >> "$GITHUB_ENV"
+      - name: Compare ordered values and paired execution plans
+        run: |
+          cd asqueel
+          cat > targets.json <<'TARGETS'
+          {"tests/test_composed_reads_backends.py::test_one_virtual_and_inline_share_a_row[postgres]": 12, "tests/test_composed_reads_backends.py::test_one_filtered_chain_and_outer_reads[postgres]": 13, "tests/test_composed_reads_backends.py::test_choice_mixed_order_and_parameters[postgres]": 19, "tests/test_postgres_aggregate_strategy.py::test_parent_page_and_unique_parent_use_lateral": 36, "tests/test_postgres_aggregate_strategy.py::test_extended_measures": 37, "tests/test_composed_reads_backends.py::test_shared_aggregates_match_scalar_subqueries[postgres-False]": 38, "tests/test_postgres_aggregate_strategy.py::test_local_bindings_share_only_equal_filters[options0]": 39, "tests/test_postgres_aggregate_strategy.py::test_local_bindings_share_only_equal_filters[options1]": 39, "tests/test_postgres_aggregate_strategy.py::test_inline_aggregate_filter_and_order_reuse_projection": 40, "tests/test_postgres_aggregate_strategy.py::test_scalar_and_multi_projection_share_measures": 41, "tests/test_postgres_aggregate_strategy.py::test_shared_mean_threshold_keeps_null_semantics[options1]": 42, "tests/test_postgres_aggregate_strategy.py::test_shared_mean_threshold_keeps_null_semantics[options2]": 42, "tests/test_postgres_aggregate_strategy.py::test_winner_filters_and_repeated_measure": 43, "tests/test_postgres_aggregate_strategy.py::test_winner_aggregate_selective_derived_read": 44, "tests/test_composed_reads_backends.py::test_year_formula_has_the_same_plan_as_explicit_pivot[postgres-2]": 45, "tests/test_composed_reads_backends.py::test_table_measures_share_window[postgres]": 46, "tests/many_aggregations/test_row_extrema.py::test_reuse_and_ties": 47, "tests/many_aggregations/test_row_extrema.py::test_filter_and_sort": 48, "tests/many_aggregations/test_row_extrema.py::test_chosen_row_owns_formula_and_custom_join_conditions[True]": 49, "tests/many_aggregations/test_row_extrema.py::test_chosen_row_owns_formula_and_custom_join_conditions[False]": 49, "tests/many_aggregations/test_row_extrema.py::test_extrema_multi_key_and_scalar_min_max": 50, "tests/many_aggregations/test_row_extrema.py::test_extrema_chained_virtual_and_parameterized": 51, "tests/many_aggregations/test_row_extrema.py::test_extrema_to_one_prefix_and_repeated_choices": 52, "tests/many_aggregations/test_scalar.py::test_nested_measure_reuse[postgres]": 53}
+          TARGETS
+          cat > probe97.py <<'PROBE'
+          import os,json,re,time,hashlib,sys,ast,inspect,pytest,builtins
+          from pathlib import Path
+          if __name__=='__main__':
+           tests=json.loads(Path('targets.json').read_text())
+           for f in set(x.split('::')[0] for x in tests):
+            src=Path(f).read_text()
+            lines=src.splitlines(keepends=True)
+            edits=[]
+            for fun in ast.walk(ast.parse(src)):
+             if not isinstance(fun,ast.FunctionDef) or not any(x.split('::')[-1].split('[')[0]==fun.name for x in tests):continue
+             for node in ast.walk(fun):
+              if not isinstance(node,ast.Assert):continue
+              s=ast.unparse(node.test)
+              st=node.lineno-1;en=node.end_lineno
+              if not lines[st].strip().startswith('assert '):continue
+              indent=' '*node.col_offset
+              edits.append((st,en,indent+'audit_check97('+str(node.lineno)+','+repr(s)+',bool('+s+'),locals())\n'))
+            for st,en,code in sorted(edits,reverse=True):lines[st:en]=[code]
+            Path(f).write_text(''.join(lines))
+           sys.exit()
+          from asqueel.application import AsqueelDb
+          from asqueel.adapters.base import SqlDbAdapter
+          orig=AsqueelDb.__init__
+          mode=os.environ['MODE']
+          def init(self,*a,**kw):
+           kw['read_compiler']='rust'
+           return orig(self,*a,**kw)
+          AsqueelDb.__init__=init
+          out=Path('audit97')/mode
+          out.mkdir(exist_ok=True,parents=True)
+          targets=json.loads(Path('targets.json').read_text())
+          def pytest_collection_modifyitems(items):
+           items[:]=[x for x in items if x.nodeid in targets]
+          def pytest_runtest_setup(item):
+           global data
+           data=dict(name=item.nodeid,i=targets[item.nodeid],checks=[],queries=[])
+          def check(n,label,ok,loc):
+           rec=dict(n=n,label=label,ok=ok)
+           if not ok:
+            for k in ('q','query','page','explicit','sql'):
+             v=loc.get(k)
+             if v is not None and hasattr(v,'sqltext'):rec['sql']=v.sqltext;break
+             if k=='sql' and isinstance(v,str):rec['sql']=v
+           data['checks'].append(rec)
+          builtins.audit_check97=check
+          @pytest.hookimpl(hookwrapper=True)
+          def pytest_runtest_makereport(item,call):
+           r=(yield).get_result()
+           if r.when=='call' or r.failed:
+            data[r.when]=r.outcome
+            if r.failed:data['err']=str(r.longrepr)[-1800:]
+            (out/(hashlib.md5(item.nodeid.encode()).hexdigest()+'.json')).write_text(json.dumps(data,default=str))
+            if r.when=='call' and any(not c['ok'] for c in data['checks']):
+             r.outcome='failed';r.longrepr='Recorded assertion mismatches'
+          def plan(conn,sql,p):
+           cur=conn.cursor()
+           try:
+            if d=='mssql':
+             cur.execute('SET STATISTICS XML ON')
+             try:
+              cur.execute(sql,p);cur.fetchall()
+              while cur.nextset():
+               v=cur.fetchone()
+               if v and 'ShowPlanXML' in str(v[0]):return v[0]
+              raise ValueError('no xml')
+             finally:cur.execute('SET STATISTICS XML OFF')
+            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
+            cur.execute(prefix+sql,p)
+            r=cur.fetchall()
+            if d=='postgres':return r[0][0][0]
+            if d=='duckdb':return json.loads(r[0][1])
+            if d=='mysql':return r[0][0]
+            return r
+           finally:cur.close()
+          def trace(conn,sql,p,dialect):
+           global d
+           d=dialect
+           if not re.match(r'^\s*(SELECT|WITH)\b',sql,re.I):return
+           item=dict(sql=sql,p=p,d=d)
+           data['queries'].append(item)
+           try:
+            cur=conn.cursor()
+            times=[]
+            for _ in range(4):
+             start=time.perf_counter_ns()
+             cur.execute(sql,p)
+             rows=cur.fetchall()
+             times.append((time.perf_counter_ns()-start)/1e6)
+            item.update(rows=[tuple(r) for r in rows],cols=[(r[0],str(r[1])) for r in cur.description],ms=times[1:])
+            cur.close()
+            item['plan']=plan(conn,sql,p)
+            if mode=='rust':
+             old=json.loads((out.parent/'old'/(hashlib.md5(data['name'].encode()).hexdigest()+'.json')).read_text())['queries'][len(data['queries'])-1]
+             oldsql=old['sql']
+             if d=='mysql':
+              new=re.search('asqueel_composed_[a-f0-9]+',sql)
+              if new:oldsql=re.sub('asqueel_composed_[a-f0-9]+',new[0],oldsql)
+             now=json.loads(json.dumps(p,default=str))
+             assert all(old['p'][k]==v for k,v in now.items())
+             assert all(k.startswith('__asq_s') and v in now.values() for k,v in old['p'].items() if k not in now)
+             t=[[],[]]
+             cur=conn.cursor()
+             for n in range(10):
+              for j in [n%2,1-n%2]:
+               start=time.perf_counter_ns()
+               cur.execute([oldsql,sql][j],old['p'] if d=='postgres' and j==0 and data['i']==39 else p,**({'prepare':False} if d=='postgres' else {}))
+               got=cur.fetchall()
+               if n:t[j].append((time.perf_counter_ns()-start)/1e6)
+               assert got==rows, (got,rows)
+             item['paired']=t
+             cur.close()
+           except Exception as e:item['error']=str(e)[:400]
+          old=SqlDbAdapter.execute
+          def execute(self,connection,query,cursorname=None):
+           trace(connection,query.sql,self._params(query.params),self.dialect)
+           return old(self,connection,query,cursorname)
+          SqlDbAdapter.execute=execute
+          builtins.trace97=trace
+
+          PROBE
+          python probe97.py
+          sed -i '/^    cursor.execute(compiled.sql, dict(compiled.params))$/i\    trace97(connection,compiled.sql,dict(compiled.params),"postgres")' tests/many_aggregations/test_contracts.py
+          mkdir audit97
+          new=$ASQUEEL_RAW_LIBRARY
+          for engine in old rust;do
+            export ASQUEEL_RAW_LIBRARY=$new
+            if [ "$engine" = old ];then export ASQUEEL_RAW_LIBRARY=$OLD_LIBRARY;fi
+            rc=0
+            MODE=$engine python -m pytest -p probe97 -o addopts= -q --tb=short tests/many_aggregations/test_row_extrema.py tests/many_aggregations/test_scalar.py tests/test_composed_reads_backends.py tests/test_postgres_aggregate_strategy.py > audit97/$engine.log 2>&1 || rc=$?
+            tail -4 audit97/$engine.log
+            test $rc -le 1
+          done
+          python -c "import json,pathlib;assert all(len(list(pathlib.Path('audit97',d).glob('*.json')))==len(json.load(open('targets.json'))) for d in ['old','rust'])"
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: audit-postgres
+          path: asqueel/audit97/
+          retention-days: 4
       - if: always()
         run: bash asqueel/.github/workflows/space.sh finish
+  general:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      GNR_TEST_PG_HOST: 127.0.0.1
+      GNR_TEST_PG_PORT: '5432'
+      GNR_TEST_PG_USER: postgres
+      GNR_TEST_PG_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: a50d59f936cf7036a617d695e137db5f6a470a6f
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: b292c5e362ae2e53aad311a21026381e6929697b
+          persist-credentials: false
+          path: asqueel-rs
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash asqueel/.github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51369082298
+          name: compiler
+      - run: |
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          echo "ASQUEEL_BUILD_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+
+          python -m pip install -e './mig[postgresql,validation]' -e './asqueel[dev,docs]'
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+          cd asqueel
+          python scripts/sync_compiler.py --source ../asqueel-rs
+          ruff check src tests
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: asqueel-org/asqueel-js
+          run-id: 51275418825
+          name: drivers-linux-x64
+      - run: |
+          tar xzf linux-x64.tar.gz release/asqueel-inspect
+          sha256sum release/asqueel-inspect libasqueel_raw.so
+          echo "ASQUEEL_INSPECT=$PWD/release/asqueel-inspect" >> "$GITHUB_ENV"
+      - name: Check SQLite 3.55.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip -o sqlite.zip
+          python -c "import hashlib;assert hashlib.sha3_256(open('sqlite.zip','rb').read()).hexdigest() == 'd1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214'"
+          unzip -q sqlite.zip
+          mkdir -p sqlite
+          gcc -fPIC -shared -O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -o sqlite/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lpthread -ldl -lm
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51366358639
+          name: compiler
+          path: old
+      - run: |
+          (cd old && sha256sum -c SHA256SUMS)
+          cat SHA256SUMS old/SHA256SUMS
+          echo "OLD_LIBRARY=$PWD/old/libasqueel_raw.so" >> "$GITHUB_ENV"
+      - name: Compare ordered values and paired execution plans
+        run: |
+          cd asqueel
+          cat > targets.json <<'TARGETS'
+          {"tests/test_composed_reads_backends.py::test_pivot_years[sqlite-aggregate]": 0, "tests/test_composed_reads_backends.py::test_pivot_years[duckdb-aggregate]": 0, "tests/test_composed_reads_backends.py::test_one_virtual_and_inline_share_a_row[sqlite]": 12, "tests/test_composed_reads_backends.py::test_one_virtual_and_inline_share_a_row[duckdb]": 12, "tests/test_composed_reads_backends.py::test_one_filtered_chain_and_outer_reads[sqlite]": 13, "tests/test_composed_reads_backends.py::test_one_filtered_chain_and_outer_reads[duckdb]": 13, "tests/test_composed_reads_backends.py::test_chain_named_choices_and_forward_path[sqlite]": 14, "tests/test_composed_reads_backends.py::test_chain_named_choices_and_forward_path[duckdb]": 14, "tests/test_composed_reads_backends.py::test_choice_mixed_order_and_parameters[duckdb]": 19}
+          TARGETS
+          cat > probe97.py <<'PROBE'
+          import os,json,re,time,hashlib,sys,ast,inspect,pytest,builtins
+          from pathlib import Path
+          if __name__=='__main__':
+           tests=json.loads(Path('targets.json').read_text())
+           for f in set(x.split('::')[0] for x in tests):
+            src=Path(f).read_text()
+            lines=src.splitlines(keepends=True)
+            edits=[]
+            for fun in ast.walk(ast.parse(src)):
+             if not isinstance(fun,ast.FunctionDef) or not any(x.split('::')[-1].split('[')[0]==fun.name for x in tests):continue
+             for node in ast.walk(fun):
+              if not isinstance(node,ast.Assert):continue
+              s=ast.unparse(node.test)
+              st=node.lineno-1;en=node.end_lineno
+              if not lines[st].strip().startswith('assert '):continue
+              indent=' '*node.col_offset
+              edits.append((st,en,indent+'audit_check97('+str(node.lineno)+','+repr(s)+',bool('+s+'),locals())\n'))
+            for st,en,code in sorted(edits,reverse=True):lines[st:en]=[code]
+            Path(f).write_text(''.join(lines))
+           sys.exit()
+          from asqueel.application import AsqueelDb
+          from asqueel.adapters.base import SqlDbAdapter
+          orig=AsqueelDb.__init__
+          mode=os.environ['MODE']
+          def init(self,*a,**kw):
+           kw['read_compiler']='rust'
+           return orig(self,*a,**kw)
+          AsqueelDb.__init__=init
+          out=Path('audit97')/mode
+          out.mkdir(exist_ok=True,parents=True)
+          targets=json.loads(Path('targets.json').read_text())
+          def pytest_collection_modifyitems(items):
+           items[:]=[x for x in items if x.nodeid in targets]
+          def pytest_runtest_setup(item):
+           global data
+           data=dict(name=item.nodeid,i=targets[item.nodeid],checks=[],queries=[])
+          def check(n,label,ok,loc):
+           rec=dict(n=n,label=label,ok=ok)
+           if not ok:
+            for k in ('q','query','page','explicit','sql'):
+             v=loc.get(k)
+             if v is not None and hasattr(v,'sqltext'):rec['sql']=v.sqltext;break
+             if k=='sql' and isinstance(v,str):rec['sql']=v
+           data['checks'].append(rec)
+          builtins.audit_check97=check
+          @pytest.hookimpl(hookwrapper=True)
+          def pytest_runtest_makereport(item,call):
+           r=(yield).get_result()
+           if r.when=='call' or r.failed:
+            data[r.when]=r.outcome
+            if r.failed:data['err']=str(r.longrepr)[-1800:]
+            (out/(hashlib.md5(item.nodeid.encode()).hexdigest()+'.json')).write_text(json.dumps(data,default=str))
+            if r.when=='call' and any(not c['ok'] for c in data['checks']):
+             r.outcome='failed';r.longrepr='Recorded assertion mismatches'
+          def plan(conn,sql,p):
+           cur=conn.cursor()
+           try:
+            if d=='mssql':
+             cur.execute('SET STATISTICS XML ON')
+             try:
+              cur.execute(sql,p);cur.fetchall()
+              while cur.nextset():
+               v=cur.fetchone()
+               if v and 'ShowPlanXML' in str(v[0]):return v[0]
+              raise ValueError('no xml')
+             finally:cur.execute('SET STATISTICS XML OFF')
+            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
+            cur.execute(prefix+sql,p)
+            r=cur.fetchall()
+            if d=='postgres':return r[0][0][0]
+            if d=='duckdb':return json.loads(r[0][1])
+            if d=='mysql':return r[0][0]
+            return r
+           finally:cur.close()
+          def trace(conn,sql,p,dialect):
+           global d
+           d=dialect
+           if not re.match(r'^\s*(SELECT|WITH)\b',sql,re.I):return
+           item=dict(sql=sql,p=p,d=d)
+           data['queries'].append(item)
+           try:
+            cur=conn.cursor()
+            times=[]
+            for _ in range(4):
+             start=time.perf_counter_ns()
+             cur.execute(sql,p)
+             rows=cur.fetchall()
+             times.append((time.perf_counter_ns()-start)/1e6)
+            item.update(rows=[tuple(r) for r in rows],cols=[(r[0],str(r[1])) for r in cur.description],ms=times[1:])
+            cur.close()
+            item['plan']=plan(conn,sql,p)
+            if mode=='rust':
+             old=json.loads((out.parent/'old'/(hashlib.md5(data['name'].encode()).hexdigest()+'.json')).read_text())['queries'][len(data['queries'])-1]
+             oldsql=old['sql']
+             if d=='mysql':
+              new=re.search('asqueel_composed_[a-f0-9]+',sql)
+              if new:oldsql=re.sub('asqueel_composed_[a-f0-9]+',new[0],oldsql)
+             now=json.loads(json.dumps(p,default=str))
+             assert all(old['p'][k]==v for k,v in now.items())
+             assert all(k.startswith('__asq_s') and v in now.values() for k,v in old['p'].items() if k not in now)
+             t=[[],[]]
+             cur=conn.cursor()
+             for n in range(10):
+              for j in [n%2,1-n%2]:
+               start=time.perf_counter_ns()
+               cur.execute([oldsql,sql][j],old['p'] if d=='postgres' and j==0 and data['i']==39 else p,**({'prepare':False} if d=='postgres' else {}))
+               got=cur.fetchall()
+               if n:t[j].append((time.perf_counter_ns()-start)/1e6)
+               assert got==rows, (got,rows)
+             item['paired']=t
+             cur.close()
+           except Exception as e:item['error']=str(e)[:400]
+          old=SqlDbAdapter.execute
+          def execute(self,connection,query,cursorname=None):
+           trace(connection,query.sql,self._params(query.params),self.dialect)
+           return old(self,connection,query,cursorname)
+          SqlDbAdapter.execute=execute
+          builtins.trace97=trace
+
+          PROBE
+          python probe97.py
+          sed -i '/^    cursor.execute(compiled.sql, dict(compiled.params))$/i\    trace97(connection,compiled.sql,dict(compiled.params),"postgres")' tests/many_aggregations/test_contracts.py
+          mkdir audit97
+          new=$ASQUEEL_RAW_LIBRARY
+          for engine in old rust;do
+            export ASQUEEL_RAW_LIBRARY=$new
+            if [ "$engine" = old ];then export ASQUEEL_RAW_LIBRARY=$OLD_LIBRARY;fi
+            rc=0
+            MODE=$engine python -m pytest -p probe97 -o addopts= -q --tb=short tests/test_composed_reads_backends.py > audit97/$engine.log 2>&1 || rc=$?
+            tail -4 audit97/$engine.log
+            test $rc -le 1
+          done
+          python -c "import json,pathlib;assert all(len(list(pathlib.Path('audit97',d).glob('*.json')))==len(json.load(open('targets.json'))) for d in ['old','rust'])"
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: audit-general
+          path: asqueel/audit97/
+          retention-days: 4
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
+  databases:
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql@sha256:fc2e8fbc84d4faa389a761fa6033df1b4a40b21b4dc50b69eb5c2a8b0ac8adc3
+        env:
+          MYSQL_ROOT_PASSWORD: ciTemporary123!
+          MYSQL_ROOT_HOST: '%'
+        ports: ['3306:3306']
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: ciTemporary123!
+        ports: ['1433:1433']
+    env:
+      GNR_TEST_MYSQL_PASSWORD: ciTemporary123!
+      GNR_TEST_MSSQL_PASSWORD: ciTemporary123!
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: a50d59f936cf7036a617d695e137db5f6a470a6f
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-migration
+          ref: e700cd23f40502bb3510dde20bcedd3df8b53b56
+          persist-credentials: false
+          path: mig
+      - run: bash .github/workflows/space.sh start
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51369082298
+          name: compiler
+      - run: |
+          docker image inspect mcr.microsoft.com/mssql/server:2025-latest --format '{{json .RepoDigests}}'
+          sha256sum -c SHA256SUMS
+          echo "ASQUEEL_RAW_LIBRARY=$PWD/libasqueel_raw.so" >> "$GITHUB_ENV"
+          python -m pip install -e './mig[validation,mysql,mssql]' -e '.[dev,mysql,mssql]' 'pymysql[rsa]'
+          python -m pip check
+          python -m pip list
+          python - <<'PY'
+          import os, pymysql, pymssql
+          for conn in [pymysql.connect(host='127.0.0.1',user='root',password=os.environ['GNR_TEST_MYSQL_PASSWORD']), pymssql.connect(host='127.0.0.1',user='sa',password=os.environ['GNR_TEST_MSSQL_PASSWORD'])]:
+              cur=conn.cursor()
+              cur.execute("SELECT @@VERSION")
+              print(cur.fetchone())
+              conn.close()
+          PY
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51366358639
+          name: compiler
+          path: old
+      - run: |
+          (cd old && sha256sum -c SHA256SUMS)
+          cat SHA256SUMS old/SHA256SUMS
+          echo "OLD_LIBRARY=$PWD/old/libasqueel_raw.so" >> "$GITHUB_ENV"
+      - name: Compare ordered values and paired execution plans
+        run: |
+          cat > targets.json <<'TARGETS'
+          {"tests/test_composed_reads_backends.py::test_pivot_years[mysql-aggregate]": 0, "tests/test_composed_reads_backends.py::test_pivot_years[mssql-aggregate]": 0, "tests/test_composed_reads_backends.py::test_one_virtual_and_inline_share_a_row[mysql]": 12, "tests/test_composed_reads_backends.py::test_one_virtual_and_inline_share_a_row[mssql]": 12, "tests/test_composed_reads_backends.py::test_one_filtered_chain_and_outer_reads[mysql]": 13, "tests/test_composed_reads_backends.py::test_one_filtered_chain_and_outer_reads[mssql]": 13, "tests/test_composed_reads_backends.py::test_chain_named_choices_and_forward_path[mysql]": 14, "tests/test_composed_reads_backends.py::test_chain_named_choices_and_forward_path[mssql]": 14, "tests/test_composed_reads_backends.py::test_choice_mixed_order_and_parameters[mysql]": 19, "tests/test_composed_reads_backends.py::test_choice_mixed_order_and_parameters[mssql]": 19, "tests/test_composed_reads_backends.py::test_order_by_projected_expression[mssql]": 58}
+          TARGETS
+          cat > probe97.py <<'PROBE'
+          import os,json,re,time,hashlib,sys,ast,inspect,pytest,builtins
+          from pathlib import Path
+          if __name__=='__main__':
+           tests=json.loads(Path('targets.json').read_text())
+           for f in set(x.split('::')[0] for x in tests):
+            src=Path(f).read_text()
+            lines=src.splitlines(keepends=True)
+            edits=[]
+            for fun in ast.walk(ast.parse(src)):
+             if not isinstance(fun,ast.FunctionDef) or not any(x.split('::')[-1].split('[')[0]==fun.name for x in tests):continue
+             for node in ast.walk(fun):
+              if not isinstance(node,ast.Assert):continue
+              s=ast.unparse(node.test)
+              st=node.lineno-1;en=node.end_lineno
+              if not lines[st].strip().startswith('assert '):continue
+              indent=' '*node.col_offset
+              edits.append((st,en,indent+'audit_check97('+str(node.lineno)+','+repr(s)+',bool('+s+'),locals())\n'))
+            for st,en,code in sorted(edits,reverse=True):lines[st:en]=[code]
+            Path(f).write_text(''.join(lines))
+           sys.exit()
+          from asqueel.application import AsqueelDb
+          from asqueel.adapters.base import SqlDbAdapter
+          orig=AsqueelDb.__init__
+          mode=os.environ['MODE']
+          def init(self,*a,**kw):
+           kw['read_compiler']='rust'
+           return orig(self,*a,**kw)
+          AsqueelDb.__init__=init
+          out=Path('audit97')/mode
+          out.mkdir(exist_ok=True,parents=True)
+          targets=json.loads(Path('targets.json').read_text())
+          def pytest_collection_modifyitems(items):
+           items[:]=[x for x in items if x.nodeid in targets]
+          def pytest_runtest_setup(item):
+           global data
+           data=dict(name=item.nodeid,i=targets[item.nodeid],checks=[],queries=[])
+          def check(n,label,ok,loc):
+           rec=dict(n=n,label=label,ok=ok)
+           if not ok:
+            for k in ('q','query','page','explicit','sql'):
+             v=loc.get(k)
+             if v is not None and hasattr(v,'sqltext'):rec['sql']=v.sqltext;break
+             if k=='sql' and isinstance(v,str):rec['sql']=v
+           data['checks'].append(rec)
+          builtins.audit_check97=check
+          @pytest.hookimpl(hookwrapper=True)
+          def pytest_runtest_makereport(item,call):
+           r=(yield).get_result()
+           if r.when=='call' or r.failed:
+            data[r.when]=r.outcome
+            if r.failed:data['err']=str(r.longrepr)[-1800:]
+            (out/(hashlib.md5(item.nodeid.encode()).hexdigest()+'.json')).write_text(json.dumps(data,default=str))
+            if r.when=='call' and any(not c['ok'] for c in data['checks']):
+             r.outcome='failed';r.longrepr='Recorded assertion mismatches'
+          def plan(conn,sql,p):
+           cur=conn.cursor()
+           try:
+            if d=='mssql':
+             cur.execute('SET STATISTICS XML ON')
+             try:
+              cur.execute(sql,p);cur.fetchall()
+              while cur.nextset():
+               v=cur.fetchone()
+               if v and 'ShowPlanXML' in str(v[0]):return v[0]
+              raise ValueError('no xml')
+             finally:cur.execute('SET STATISTICS XML OFF')
+            prefix={'postgres':'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ','sqlite':'EXPLAIN QUERY PLAN ','duckdb':'EXPLAIN (ANALYZE, FORMAT JSON) ','mysql':'EXPLAIN ANALYZE FORMAT=TREE '}[d]
+            cur.execute(prefix+sql,p)
+            r=cur.fetchall()
+            if d=='postgres':return r[0][0][0]
+            if d=='duckdb':return json.loads(r[0][1])
+            if d=='mysql':return r[0][0]
+            return r
+           finally:cur.close()
+          def trace(conn,sql,p,dialect):
+           global d
+           d=dialect
+           if not re.match(r'^\s*(SELECT|WITH)\b',sql,re.I):return
+           item=dict(sql=sql,p=p,d=d)
+           data['queries'].append(item)
+           try:
+            cur=conn.cursor()
+            times=[]
+            for _ in range(4):
+             start=time.perf_counter_ns()
+             cur.execute(sql,p)
+             rows=cur.fetchall()
+             times.append((time.perf_counter_ns()-start)/1e6)
+            item.update(rows=[tuple(r) for r in rows],cols=[(r[0],str(r[1])) for r in cur.description],ms=times[1:])
+            cur.close()
+            item['plan']=plan(conn,sql,p)
+            if mode=='rust':
+             old=json.loads((out.parent/'old'/(hashlib.md5(data['name'].encode()).hexdigest()+'.json')).read_text())['queries'][len(data['queries'])-1]
+             oldsql=old['sql']
+             if d=='mysql':
+              new=re.search('asqueel_composed_[a-f0-9]+',sql)
+              if new:oldsql=re.sub('asqueel_composed_[a-f0-9]+',new[0],oldsql)
+             now=json.loads(json.dumps(p,default=str))
+             assert all(old['p'][k]==v for k,v in now.items())
+             assert all(k.startswith('__asq_s') and v in now.values() for k,v in old['p'].items() if k not in now)
+             t=[[],[]]
+             cur=conn.cursor()
+             for n in range(10):
+              for j in [n%2,1-n%2]:
+               start=time.perf_counter_ns()
+               cur.execute([oldsql,sql][j],old['p'] if d=='postgres' and j==0 and data['i']==39 else p,**({'prepare':False} if d=='postgres' else {}))
+               got=cur.fetchall()
+               if n:t[j].append((time.perf_counter_ns()-start)/1e6)
+               assert got==rows, (got,rows)
+             item['paired']=t
+             cur.close()
+           except Exception as e:item['error']=str(e)[:400]
+          old=SqlDbAdapter.execute
+          def execute(self,connection,query,cursorname=None):
+           trace(connection,query.sql,self._params(query.params),self.dialect)
+           return old(self,connection,query,cursorname)
+          SqlDbAdapter.execute=execute
+          builtins.trace97=trace
+
+          PROBE
+          python probe97.py
+          sed -i '/^    cursor.execute(compiled.sql, dict(compiled.params))$/i\    trace97(connection,compiled.sql,dict(compiled.params),"postgres")' tests/many_aggregations/test_contracts.py
+          mkdir audit97
+          new=$ASQUEEL_RAW_LIBRARY
+          for engine in old rust;do
+            export ASQUEEL_RAW_LIBRARY=$new
+            if [ "$engine" = old ];then export ASQUEEL_RAW_LIBRARY=$OLD_LIBRARY;fi
+            rc=0
+            MODE=$engine python -m pytest -p probe97 -o addopts= -q --tb=short tests/test_composed_reads_backends.py > audit97/$engine.log 2>&1 || rc=$?
+            tail -4 audit97/$engine.log
+            test $rc -le 1
+          done
+          python -c "import json,pathlib;assert all(len(list(pathlib.Path('audit97',d).glob('*.json')))==len(json.load(open('targets.json'))) for d in ['old','rust'])"
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: audit-adapters
+          path: audit97/
+          retention-days: 4
+      - if: always()
+        run: bash .github/workflows/space.sh finish
