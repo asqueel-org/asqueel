@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  migration-rust:
+  migration-python:
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -14,8 +14,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['127.0.0.1:5432:5432']
+        ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 5s --health-retries 10
@@ -24,29 +23,47 @@ jobs:
       GNR_TEST_PG_PORT: '5432'
       GNR_TEST_PG_USER: postgres
       GNR_TEST_PG_PASSWORD: postgres
-      ASQUEEL_PG_USER: postgres
-      ASQUEEL_PG_HOST: 127.0.0.1
-      ASQUEEL_PG_PORT: "5432"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "3"
-      CXXFLAGS: "-g0"
-    defaults:
-      run:
-        working-directory: mrs
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          repository: asqueel-org/asqueel-migration-rs
-          ref: c7d2815b5e2a0f11eadfab142df75d37576cb869
+          repository: asqueel-org/asqueel-migration
+          ref: 8675c1fdb8b0e773f80007884ae6f63822c1cf04
           persist-credentials: false
-          path: mrs
-      - run: bash .github/workflows/metrics.sh start
-      - run: rustc -V && cargo -V && cargo fmt --check
-      - run: cargo test --locked --test postgres_service citext_relation_keys_are_rejected_before_ddl -- --nocapture
+          path: mig
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel
+          ref: fa2f8dd88c211842b04f524890e83cc95385c289
+          persist-credentials: false
+          path: asqueel
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.3'
+      - run: bash asqueel/.github/workflows/space.sh start
+      - run: |
+          cd mig
+          python -m pip install -e ".[dev,postgresql,duckdb]"
+          python -m pip check
+          python -m pip list
+          python -c "import asqueel_migration as m;print(m.__file__);assert '/mig/src/' in m.__file__"
+      - run: cd mig && ruff check src tests && mypy src/asqueel_migration
       - if: always()
-        run: cargo test --locked
+        run: cd mig && python -m pytest -o addopts= -vv tests/test_citext_keys.py
       - if: always()
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: |
+          cd mig
+          python -m pytest tests/ > ../suite.log 2>&1 || { tail -25 ../suite.log; exit 1; }
+          tail -10 ../suite.log
       - if: always()
-        run: bash .github/workflows/metrics.sh stop
+        run: |
+          cd mig
+          python -m pytest -m postgresql --no-cov > ../pg.log 2>&1 || { tail -25 ../pg.log; exit 1; }
+          tail -8 ../pg.log
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: migration-logs
+          path: '*.log'
+          retention-days: 5
+      - if: always()
+        run: bash asqueel/.github/workflows/space.sh finish
