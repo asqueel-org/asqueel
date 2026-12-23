@@ -2004,3 +2004,16 @@ def test_row_reuse_keeps_distinct_choices_and_rebinds(db):
     assert q.fetch(floor=80, row_factory=tuple) == [
         (1, 10, 100, 10, 100), (2, 12, 70, None, None),
         (3, 14, 20, None, None), (4, None, None, None, None)]
+
+
+def test_pivot_ignores_overflow_outside_owner_set(request):
+    for db in _database(request, "sqlite"):
+        db.execute("INSERT INTO payment (id,who,paid_on,amount) VALUES "
+                   "(901,999,'2022-01-01',9223372036854775807),(902,999,'2022-02-01',1)").close()
+        customers = db.table("app.customer")
+        columns = ("$id,@payments.aggregate(count() AS n,sum($amount) AS total,"
+                   "pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2023]))")
+        q = customers.query(columns, order_by="$id")
+        assert q.fetch(row_factory=tuple) == [(1, 2, 30), (2, 0, None), (3, 0, None), (4, 0, None)]
+        db.execute("UPDATE payment SET who=4 WHERE who=999").close()
+        assert customers.query(columns, where="$id=1").fetch(row_factory=tuple) == [(1, 2, 30)]
