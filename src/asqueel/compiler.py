@@ -1059,6 +1059,9 @@ class _TreeContext:
         for expression, name, aggregate, default, bucket in expand_measures(arguments, path):
             token = self._defer_many(relation, curr, path, expression=expression, bucket=bucket,
                                      aggregate=aggregate, order_by=order_by, default=default)
+            # The adapter quotes the logical name, not the SQL spelling of an alias.
+            if name and re.fullmatch(r'"(?:[^"]|"")*"', name):
+                name = name[1:-1].replace('""', '"')
             columns.append(f'{token} AS {self.adapter.asTranslator(name)}' if name else token)
         return ','.join(columns)
 
