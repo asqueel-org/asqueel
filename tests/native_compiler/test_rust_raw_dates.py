@@ -33,6 +33,10 @@ def test_rust_dates_in_composed_query():
             second = invoices.query('$id', where='$issued >= :start', start=date(2025, 1, 1))
             assert second.fetch(row_factory=tuple) == [(2,)]
             both = first.unionAll(second).query('$id', order_by='$id')
+            assert dict(both.compiled.params) == {
+                'read1_start': date(2024, 2, 29),
+                'read2_start': date(2025, 1, 1),
+            }
             assert both.fetch(row_factory=tuple) == [(1,), (2,), (2,)]
             db.abort()
     finally:
