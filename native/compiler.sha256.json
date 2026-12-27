@@ -3,7 +3,7 @@
   "LICENSE": "eece9a9b0672800956d45918604972df164d79d9691ec5addc3ec06aeb4220dc",
   "bindings/Cargo.lock": "50f43db437c561cb8950d94954ff9eee2e5c0e636bcd56dd928da986dd2493d9",
   "bindings/Cargo.toml": "4dc1c50242673c7ab775f3bccb0078a126c590c3a4f9d46a5c01d89912fa3818",
-  "bindings/optimizer/Cargo.lock": "8834c903385f630ba6664d460edd4db365869700560243f3507736849cd6e8c3",
+  "bindings/optimizer/Cargo.lock": "9dec6d8843b3a8ec267281bd685b8d174c350947b214ae8b15fc32aa4c6d9fd6",
   "bindings/optimizer/Cargo.toml": "68c796a52ddd06e08bf0848eab76a3f80b03c803beed41e4e18f17b4bbef5560",
   "bindings/optimizer/src/aggregates.rs": "aedc446b57169df93d0698e82a6b69caf801ffba4f2b8e5aaf330ad5d792a25e",
   "bindings/optimizer/src/lib.rs": "17cdd324386ff389982b034f27694e062c42d6bf75fe5a1c181282e419d741e0",
