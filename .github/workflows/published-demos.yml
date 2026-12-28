@@ -1,0 +1,105 @@
+name: Released demo consumers
+on:
+  push:
+    branches: [test/published-demos-0121]
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install 'asqueel[migration,postgresql]==0.12.1' 'asqueel-migration==0.7.3' pytest
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          cp -R "$GITHUB_WORKSPACE/examples" .
+          cp "$GITHUB_WORKSPACE/tests/test_grammar_inspection.py" .
+          python - <<'PY'
+          import asqueel
+          from asqueel.grammar import _binary
+          from asqueel.rust_raw import _library
+          print(asqueel.__version__, asqueel.__file__, _binary(), _library()._name)
+          assert asqueel.__version__ == '0.12.1'
+          PY
+          set -o pipefail
+          python -m pytest -q test_grammar_inspection.py -r s | tee ast.log
+          grep -q passed ast.log
+          if grep -Eq "skipped|failed|error" ast.log; then exit 1; fi
+          python examples/sqlite_memory.py
+          python -m examples.two_schemas
+  javascript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-js
+          ref: 4f014508c285b64c64325c7580282cdc3871ca11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: |
+          cp examples/query-features.js test/native-sqlite.js test/fixtures/query-features.json "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          echo '{"private":true,"type":"module"}' > package.json
+          npm install --ignore-scripts --no-audit @asqueel/asqueel-js@0.12.1 @asqueel/asqueel-compiler@0.1.2
+          npm ls @asqueel/asqueel-js @asqueel/asqueel-compiler
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {defineModel} from '@asqueel/asqueel-js';
+          import {nativeSQLite} from './native-sqlite.js';
+          import {queryFeatures} from './query-features.js';
+          import oracle from './query-features.json' with {type:'json'};
+          const model=defineModel(queryFeatures), db=nativeSQLite();
+          try {
+            for(const sql of oracle.ddl) await db.execute(sql);
+            assert.ok(oracle.cases.length);
+            for(const c of oracle.cases){
+              assert.deepEqual(model.queries().compile(c.request),c.compiled);
+              assert.deepEqual(await model.queries(db).execute(c.request),c.rows,c.name);
+            }
+            console.log('SQL and SQLite rows matched',oracle.cases.length);
+          } finally {await db.close()}
+          JS
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: demo-node-lock
+          path: ${{ runner.temp }}/package-lock.json
+          retention-days: 3
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: asqueel-org/asqueel-rs
+          ref: 16ddb2809f4e4dab84828a93c569e54abf273286
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          mkdir -p "$RUNNER_TEMP/demo/src"
+          cp examples/products.rs "$RUNNER_TEMP/demo/src/main.rs"
+          cd "$RUNNER_TEMP/demo"
+          printf '%s\n' '[package]' 'name="products"' 'version="0.1.0"' 'edition="2021"' '[dependencies]' 'asqueel="0.12"' 'serde_json="1"' > Cargo.toml
+          cargo generate-lockfile
+          cargo tree --locked -p products --depth 1 |grep 'asqueel v0.12.1$'
+          cargo run --locked -- Drinks > plan.json
+          python3 - <<'PY'
+          import sqlite3,json
+          plan=json.load(open('plan.json'))
+          print(plan['sql'],plan['params'])
+          db=sqlite3.connect(':memory:')
+          db.executescript('''create table shop_product(code text,"display name" text,category text,stock integer);
+          insert into shop_product values ('a','Tea','Drinks',5),('b','Coffee','Drinks',8),('c','Mug','Kitchen',10);''')
+          assert db.execute(plan['sql'],plan['params']).fetchall()==[('Coffee',8),('Tea',5)]
+          PY
+          du -sh target
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: demo-rust-lock
+          path: ${{ runner.temp }}/demo/Cargo.lock
+          retention-days: 3
