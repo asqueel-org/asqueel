@@ -50,3 +50,20 @@ def test_projection_restrictions(model, name, columns, options):
 def test_partial_name_is_not_an_alias(model, path):
     with pytest.raises(UnsupportedFeatureError):
         model.table('app.customer').query(f'{path}.aggregat(count())').compiled
+
+
+@pytest.mark.parametrize('engine', ['python', 'rust_raw'])
+def test_escaped_inner_alias(backend, connection, engine):
+    from asqueel import AsqueelDb
+    from .conftest import source
+
+    owner = AsqueelDb(source(backend), read_compiler=engine)
+    try:
+        table = owner.table('app.customer')
+        query = table.query('@invoices.aggregate(sum($total AS "€ ""$id"" AS x, n"))',
+                            order_by='$id')
+        names, rows = execute(connection, query)
+        assert names == [column['name'] for column in query.columns] == ['€ "$id" AS x, n']
+        assert rows == execute(connection, table.query('@invoices.sum($total)', order_by='$id'))[1]
+    finally:
+        owner.close()

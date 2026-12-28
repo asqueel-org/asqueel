@@ -224,14 +224,14 @@ class RustRawCompiler(QueryCompiler):
         supplied = originals
         if result.get('scopes'):
             # Native composition numbers only SELECT scopes, in postorder.
-            # Two branches can use the same parameter name with different times.
+            # Two branches can use the same parameter name with different dates or times.
             targets = result['scopes']['targets']
             selects = (step['options'] for step in options['steps'] if 'options' in step)
             supplied = {}
             for number, step in enumerate(selects, 1):
                 for name, value in (step.get('sqlparams') or {}).items():
                     slot = f'read{number}_{name}'
-                    if slot in targets.get(name, ()) and isinstance(value, time):
+                    if slot in targets.get(name, ()) and isinstance(value, (date, time)):
                         supplied[slot] = value
         for key in result['params']:
             if key in supplied and key not in result['local_parameters']:
