@@ -6,6 +6,13 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] — 2026-12-28
+
+- Update the bundled Rust compiler to share filtered PostgreSQL aggregates,
+  nested pivots and deterministic formula lookups across relation joins.
+- Preserve date parameters in independent branches of composed reads.
+- Decode quoted aggregate aliases once before adapter quoting in the Python compiler.
+
 ## [0.12.0] — 2026-12-23
 
 ### Cached selections
