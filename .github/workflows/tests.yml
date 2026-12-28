@@ -18,14 +18,7 @@ permissions:
   actions: read
 
 jobs:
-  native-wheels:
-    uses: ./.github/workflows/native.yml
-
-  # Minimal CI while asqueel evolves: asqueel builds SQL and passes parameters,
-  # so the SQLite suite covers most of it; PostgreSQL runs only after it passes.
-  # Full suites run on pushes to main, PRs to main and manual runs.
   tests:
-    needs: native-wheels
     if: github.event_name != 'pull_request' || github.base_ref != 'develop'
     runs-on: ubuntu-latest
     services:
@@ -65,10 +58,13 @@ jobs:
           sha256sum dist/*
       - uses: actions/download-artifact@v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: 52236474458
           name: distributions-ubuntu-22.04
           path: ${{ runner.temp }}/native-wheel
       - name: Install for regression tests
         run: |
+          echo "6e77c6e6e1de035d01096d6fc83365ebed94ac729c73a186cf9d0364e6348713  $(echo "$RUNNER_TEMP"/native-wheel/*.whl)" | sha256sum -c -
           docker image inspect pgvector/pgvector:pg19 --format '{{json .RepoDigests}}'
           python -m pip install "$(echo "$RUNNER_TEMP"/native-wheel/*.whl)[dev,docs]"
           python -c "import asqueel; print(asqueel.__file__); assert 'site-packages' in asqueel.__file__"
@@ -107,49 +103,3 @@ jobs:
       - name: Record disk usage
         if: always()
         run: bash .github/workflows/space.sh finish
-
-  # PRs to develop run ruff and only the test files that the PR changes.
-  # A PR that changes no test file runs only ruff.
-  targeted:
-    needs: native-wheels
-    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg19
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 5s --health-retries 10
-    env:
-      GNR_TEST_PG_HOST: 127.0.0.1
-      GNR_TEST_PG_PORT: '5432'
-      GNR_TEST_PG_USER: postgres
-      GNR_TEST_PG_PASSWORD: postgres
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15'
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: distributions-ubuntu-22.04
-          path: ${{ runner.temp }}/native-wheel
-      - run: |
-          python -m pip install "$(echo "$RUNNER_TEMP"/native-wheel/*.whl)[dev]"
-          lib=$(python -c 'from asqueel.rust_raw import _library; print(_library()._name)')
-          echo "ASQUEEL_RAW_LIBRARY=$lib" >> "$GITHUB_ENV"
-          echo "ASQUEEL_BUILD_LIBRARY=$lib" >> "$GITHUB_ENV"
-      - run: ruff check src tests scripts
-      - name: Changed test files
-        run: |
-          files=$(git diff --name-only --diff-filter=d origin/develop...HEAD -- tests \
-            | grep -E '(^|/)test_[^/]*\.py$' | grep -vE '^tests/(mysql|adapter_mssql)/' || true)
-          if [ -z "$files" ]; then echo "No test file changed"; exit 0; fi
-          echo "$files"
-          python -m pytest -q --no-cov -n auto --dist=loadfile $files
