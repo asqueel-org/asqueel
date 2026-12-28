@@ -17,9 +17,9 @@ def main():
     product.column("code", size=":10")
     product.column("name", size=":60")
 
-    db = AsqueelDb(model)
+    db = AsqueelDb(model).open()
     try:
-        print(db.migrate().commands)
+        print(db.migrate()["sql"])
         products = db.table("shop.product")
         products.insert({"code": "TEA", "name": "Tea"})
         db.commit()
@@ -30,7 +30,7 @@ def main():
         product.column("category", size=":30")
         product.column("stock", dtype="I")
         db.reloadModel(model)
-        print(db.migrate().commands)
+        print(db.migrate()["sql"])
         products = db.table("shop.product")
         products.update({"category": "Drinks", "stock": 8}, pkey="TEA")
 
@@ -49,9 +49,9 @@ def main():
             order_by="$stock DESC",
         ).fetch())
         db.commit()
-        assert db.migration_plan().empty
+        assert db.migration_plan()["empty"]
     finally:
-        db.closeConnection()
+        db.close()
 
 
 if __name__ == "__main__":
