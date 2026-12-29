@@ -12,18 +12,48 @@
   <img src="https://raw.githubusercontent.com/asqueel-org/asqueel/main/assets/asqueel/svg/asqueel-wordmark-primary.svg" alt="Asqueel" width="360">
 </picture>
 
-**Asqueel is a Python database layer that makes your application's data model
-reusable across queries, business logic and user interfaces.** Declare tables,
-relationships, calculated fields and UI metadata together, then work with that
-model through a live `db` object.
+## Define it once. Query it by name.
 
-It addresses a common source of duplication in database applications: the same
-relationship, calculation or field description gets rewritten in queries,
-service code and screens. In Asqueel, a related customer name or an invoice
-calculation can be defined once as a model column and reused wherever you query
-it. UI code can read the field's label and formatting from the same model.
-SQL remains available for expressions; Asqueel resolves model names and relation
-paths and binds query parameters.
+Asqueel is a Python database library with a declarative query language.
+Give business concepts names in your model so that other developers can
+use them in reports, application logic and user interfaces.
+
+Suppose you want invoices above **each customer’s own average**.
+In the customer model, define a calculated field over the existing
+`@invoices` relationship.
+
+```python
+customer.formulaColumn("avg_total", sql_formula="@invoices.avg($total)")
+```
+
+Now start from invoices. Follow `@customer_id` to show the average beside
+each invoice and use that same value to filter the rows.
+
+```python
+invoices = db.table("invc.invoice")
+query = invoices.query(
+    columns="$inv_number, $total, @customer_id.avg_total AS customer_average",
+    where="$total > @customer_id.avg_total",
+    order_by="$total DESC",
+)
+print(query.compiled.sql)
+```
+
+`$` names a field on the current table. `@` follows a relationship.
+The report author can use `avg_total` like a stored field. If the definition
+changes, both the displayed average and the filter follow it.
+
+You can compose the model across several levels. An alias can name a path,
+a formula can use that alias, and a virtual relationship can filter rows
+using the formula. In [the customer report](https://asqueel.org/benchmark/c11/#asqueel),
+`@large_invoices` uses that same average. A new query can count those invoices
+or sum their totals without rebuilding the rule.
+
+Python, JavaScript and Rust share a Rust query compiler. In Python it compiles
+reads by default. [Explore the compiler](https://asqueel.org/technical/#explorer)
+to inspect the abstract syntax tree (AST) and SQL. We use the
+[benchmark](https://asqueel.org/benchmark/) to identify unnecessary work and
+measure the effect of compiler changes.
 
 Asqueel is a standalone
 library. It supports PostgreSQL, SQLite, [MySQL](docs/guide/mysql.md), [SQL Server](docs/guide/mssql.md)
