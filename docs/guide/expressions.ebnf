@@ -42,15 +42,13 @@ option        ::= ("condition" "=")? (expression | STRING | QUOTED_NAME)
                 | "limit" "=" "1"
 
 /* Projections */
-bundle        ::= path ordering? bundle_name "(" item ("," item)* ")"
+bundle        ::= path bundle_name "(" item ("," item)* ")"
 bundle_name   ::= ".aggregate"
-ordering      ::= ".order_by" "(" (STRING | QUOTED_NAME) ")"
-item          ::= measure | pivot
+item          ::= measure | pivot | "order_by" "=" (terms | STRING | QUOTED_NAME)
 measure       ::= "count" "(" ")" alias?
-                | numeric "(" value ("," value)* ")" alias?
-                | "join" "(" expression "," expression ("," expression)? ")" alias?
+                | numeric "(" expression ")" alias?
+                | "sum" "(" expression "," expression ")" alias?
                 | ("to_json" | "to_xml") "(" columns? ")" alias?
-value         ::= expression alias?
 pivot         ::= "pivot" "=" "(" dimension "," domain ")"
 dimension     ::= reference | "EXTRACT" "(" part "FROM" reference ")"
 part          ::= "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"

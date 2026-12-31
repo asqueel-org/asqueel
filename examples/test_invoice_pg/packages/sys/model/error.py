@@ -5,7 +5,6 @@
 class Table:
     def config_db(self, pkg):
         tbl = pkg.table('error', pkey='id', name_long='Debug Error', name_plural='!!Errors', caption_field='description', rowcaption='$error_type,$description')
-        tbl.options().retention(field='__ins_ts', days=60)
         tbl.options().sysFields(user_upd=False, group_name='!![en]System')
         tbl.column('description', name_long='!!Description')
         tbl.column('error_data', dtype='X', name_long='!!Traceback')

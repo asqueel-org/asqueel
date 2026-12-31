@@ -57,12 +57,11 @@ def test_formula_column_subqueries_and_handler(key, value):
         config(formulaColumn={'sql_formula': '$id', key: value})
 
 
-def test_py_column():
-    db = database(config(pyColumn={'py_method': 'compute'}))
+def test_computed_column():
+    db = database(config(computedColumn={'method': 'compute'}))
     try:
-        with pytest.raises(UnsupportedFeatureError,
-                           match='app.customer.computed: pyColumn is not available in this release'):
-            compile_customer(db, '$computed')
+        with pytest.raises((UnsupportedFeatureError, ValueError), match='computed'):
+            compile_customer(db, 'SUM($computed) AS n')
     finally:
         db.closeConnection()
 

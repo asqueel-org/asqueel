@@ -119,7 +119,7 @@ DEFINITIONS = {
     'aliasColumn': {'relation_path': '@person_id.name'},
     'formulaColumn': {'sql_formula': '#rows', 'select_rows': {'table': 'app.cast', 'columns': 'MAX($id)'}},
     'subQueryColumn': {'query': {'table': 'app.cast', 'columns': 'MAX($id)'}, 'mode': 'json'},
-    'pyColumn': {'py_method': 'calculate_value', 'required_columns': '$id'},
+    'computedColumn': {'method': 'calculate_value', 'depends_on': '$id'},
     'bagItemColumn': {'bagcolumn': 'payload', 'itempath': 'name'},
 }
 
@@ -128,13 +128,13 @@ DEFINITIONS = {
 def test_native_definition_attributes_follow_the_new_virtual_kind(old, new):
     config, table = recipe()
     table.column('payload', dtype='X')
-    extras = {'static': True} if old in ('aliasColumn', 'formulaColumn', 'pyColumn') else {}
+    extras = {'static': True} if old in ('aliasColumn', 'formulaColumn', 'computedColumn') else {}
     if old in ('formulaColumn', 'subQueryColumn'):
         extras['var_threshold'] = 7
     node = getattr(table, old)('value', **DEFINITIONS[old], **extras, dtype='T', name_long='Value')
     assert getattr(table, new)('value', **DEFINITIONS[new]) is node
     for key in DEFINITIONS[old].keys() - DEFINITIONS[new].keys():
-        if key in ('select_rows', 'required_columns', 'mode'):
+        if key in ('select_rows', 'depends_on', 'mode'):
             assert node.get_attr(key) == DEFINITIONS[old][key]
         else:
             assert key not in node.attr

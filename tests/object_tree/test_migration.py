@@ -163,7 +163,7 @@ def test_hierarchical_json_apply_introspect_rediff_and_evolution(pg_database, st
     recipe = source()
     with recipe.contribution('hierarchical-migration-check'):
         customer = recipe.source.get_node('db.packages.invc').table('customer')
-        customer.options().fullUpd()
+        customer.column('review_ts', dtype='DHZ', indexed=True)
         customer.column('probe_product', size='22').relation('invc.product.id', onDelete_sql='setnull')
         customer.column('probe_code', size=':20', unique=True)
         customer.index(name='probe_account', columns='account_name')
@@ -171,6 +171,6 @@ def test_hierarchical_json_apply_introspect_rediff_and_evolution(pg_database, st
     evolved = physical(AsqueelDb(recipe).model)
     migration = prepared(pg_database, evolved)
     changes = migration.getChanges()
-    assert all(name in changes for name in ('__full_mod_ts', 'probe_product', 'probe_code', 'probe_account'))
+    assert all(name in changes for name in ('review_ts', 'probe_product', 'probe_code', 'probe_account'))
     migration.applyChanges()
     assert prepared(pg_database, evolved).getChanges() == ''

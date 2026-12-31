@@ -18,4 +18,4 @@ class Table:
         tbl.column('parameters', dtype='X', name_long='!!Parameters')
         tbl.column('exec_user', size=':32', name_long='!!Execute as user').relation('adm.user.username', foreign_key=False)
         tbl.column('userobject_id', size='22', group='_', name_long='Userobject').relation('adm.userobject.id', relation_name='tokens', onDelete='cascade', foreign_key=True)
-        tbl.pyColumn('external_url', method='pyColumn_external_url')
+        tbl.computedColumn('external_url', method='computedColumn_external_url')

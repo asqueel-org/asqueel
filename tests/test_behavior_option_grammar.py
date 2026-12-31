@@ -41,13 +41,7 @@ def test_invoice_example_is_buildable_without_expansion_or_provider_resolution(m
 
 @pytest.mark.parametrize(('tag', 'kwargs'), [
     ('hierarchical', {'columns': ['code']}), ('counter', {}),
-    ('relidx', {'relation': 'owner_id'}), ('df', {}),
-    ('fullUpd', {}),
-    ('sysrecords', {'records': {'a': {'title': 'A'}}}),
-    ('release', {'handlers': {'1': 'app.upgrade'}}),
-    ('retention', {'field': 'created', 'days': 30}),
-    ('broadcast', {}), ('archive', {}),
-    ('enabled_when', {'preference': 'enabled'}),
+    ('relidx', {'relation': 'owner_id'}),
     ('numbering', {'field': 'code'}),
 ])
 def test_option_signatures_are_closed_and_scoped(tag, kwargs):
@@ -61,32 +55,26 @@ def test_option_signatures_are_closed_and_scoped(tag, kwargs):
     b.validate_source()
 
 
-def test_merge_disable_reenable_and_reset_keep_explicit_source_values():
+def test_merge_disable_reenable_keep_explicit_source_values():
     b, _, table = source()
     opts = table.options()
-    opts.enabled_when(preference='app.flag')
+    opts.relidx('owner_id')
     opts.numbering('code', parameters={'prefix': 'A'})
     opts.numbering('code', parameters={'yearly': True})
     assert table.value.get_node('options.numbering_code').get_attr('parameters') == {'prefix': 'A', 'yearly': True}
     with b.contribution('disable'):
-        opts.enabled_when(False)
+        opts.relidx(False)
     b.validate_source()
     with b.contribution('reenable'):
-        opts.enabled_when(enabled=True)
-    enabled_when = table.value.get_node('options.enabled_when')
-    assert enabled_when.get_attr('preference') == 'app.flag'
-    opts.reset('enabled_when')
-    with pytest.raises(ValueError, match='required'):
-        opts.enabled_when(enabled=True)
-    opts.enabled_when(preference='app.other')
+        opts.relidx(enabled=True)
+    assert table.value.get_node('options.relidx').get_attr('relation') == 'owner_id'
     assert _copy_recipe(b).validate_source() == []
 
 
-def test_named_options_are_independent_and_broadcast_accepts_positional_columns():
+def test_named_options_are_independent():
     b, _, table = source()
     opts = table.options()
     assert opts.numbering('first') is not opts.numbering('second')
-    assert opts.broadcast('a', 'b').get_attr('columns') == ['a', 'b']
     b.validate_source()
 
 
@@ -94,30 +82,12 @@ def test_named_options_are_independent_and_broadcast_accepts_positional_columns(
     ('hierarchical', {'columns': [{'name': 'code', 'size': 10}]}),
     ('hierarchical', {'columns': [{'name': 'code', 'unique': 'yes'}]}),
     ('hierarchical', {'depth': True}), ('hierarchical', {'depth': 0}),
-    ('retention', {'field': 'date', 'days': -1}),
-    ('retention', {'field': 'date', 'days': True}),
-    ('sysrecords', {'records': {'a': lambda: None}}),
-    ('release', {'handlers': {1: 'app.upgrade'}}),
     ('numbering', {'field': 'code', 'parameters': {'bad': float('nan')}}),
-    ('df', {'source': 'app.t.col'}),
 ])
 def test_invalid_payloads_are_rejected_without_instantiating_providers(tag, kwargs):
     _, _, table = source()
     with pytest.raises(ValueError):
         getattr(table.options(), tag)(**kwargs)
-
-
-def test_column_dynamic_fields_has_its_own_payload_and_no_implicit_expansion():
-    b, _, table = source()
-    col = table.column('data', 'X')
-    node = col.df(source='app.template.fields')
-    assert node.get_attr('source') == 'app.template.fields'
-    with pytest.raises(ValueError, match='not templates'):
-        col.df(templates={})
-    b.validate_source()
-    node.attr['typo'] = True
-    with pytest.raises(ValueError, match='does not accept'):
-        b.validate_source()
 
 
 def test_grammar_export_and_source_json_preserve_declarations(tmp_path):
@@ -156,9 +126,6 @@ def test_removed_declarations_are_not_in_the_grammar(tmp_path):
 
 
 @pytest.mark.parametrize(('tag', 'kwargs'), [
-    ('retention', {'field': '__ins_ts', 'days': 60}),
-    ('broadcast', {'columns': 'objtype'}), ('archive', {}),
-    ('enabled_when', {'preference': 'adm.dev.connection_log_enabled'}),
     ('numbering', {'field': 'inv_number'}),
 ])
 def test_legacy_options_reject_provider_bindings(tag, kwargs):
@@ -218,3 +185,24 @@ def test_tenant_is_not_an_option_of_the_grammar():
     _, _, table = source()
     with pytest.raises(AttributeError, match="'tenant'"):
         table.options().tenant()
+
+
+def test_recursive_relation_survives_composition_and_tytx(tmp_path):
+    b, db, table = source()
+    table.column('id', dtype='I')
+    table.column('parent_id', dtype='I').relation('app.item.id', relation_name='children')
+    table.recursiveRelation('ancestors', relation='@parent_id')
+    table.recursiveRelation('descendants', relation='@children')
+    path = tmp_path / 'tree.tytx'
+    path.write_text(b.source.to_tytx())
+    for recipe in (b, path):
+        item = compose_recipe(recipe).source['db.packages.app.tables.item']
+        assert item.value['recursiveRelation_ancestors'].get_attr('relation') == '@parent_id'
+        assert item.value['recursiveRelation_descendants'].get_attr('relation') == '@children'
+
+
+@pytest.mark.parametrize('bad', [dict(relation='parent'), dict(relation='@children', through='parent')])
+def test_recursive_relation_rejects_non_paths(bad):
+    _, _, table = source()
+    with pytest.raises(ValueError, match='relation path'):
+        table.recursiveRelation('tree', **bad)

@@ -51,7 +51,7 @@ def test_json_order_formulas_and_bindings_stay_local(model, connection):
     params = {'customer': 1, 'offset': 99}
     q = model.table('app.customer').query(
         '$id+:offset AS outer_value,'
-        "@invoices.order_by('$adjusted_again DESC').aggregate(to_json($adjusted AS value) AS local),"
+        "@invoices.aggregate(order_by='$adjusted_again DESC', to_json($adjusted AS value) AS local),"
         '@invoices.aggregate(to_json($total+:offset AS value) AS external)',
         where='$id=:customer', sqlparams=params)
     compiled = q.compiled
@@ -72,7 +72,7 @@ def test_json_order_formulas_and_bindings_stay_local(model, connection):
 @pytest.mark.parametrize('relation', ['large_invoices', 'above_customer'])
 def test_virtual_json_filter_order_and_outer_cardinality(model, connection, relation):
     names, rows = execute(connection, model.table('app.customer').query(
-        f"$id,@{relation}.order_by('$id DESC').aggregate(to_json($id) AS invoices)", order_by='$id DESC'))
+        f"$id,@{relation}.aggregate(order_by='$id DESC', to_json($id) AS invoices)", order_by='$id DESC'))
     assert names == ['id', 'invoices']
     assert [(id, json_value(value)) for id, value in rows] == [
         (3, []), (2, []), (1, [{'id': 4}, {'id': 3}, {'id': 2}])]

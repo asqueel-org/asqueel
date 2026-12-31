@@ -89,7 +89,7 @@ def test_legacy_physical_expression_where_order_limit(db):
     assert isinstance(compiled.params['day'], date)
     assert compiled.input_parameters == ('day', 'empty', 'threshold')
     assert [(c.name, c.dtype, c.source) for c in compiled.columns] == [
-        ('code', 'L', 'sales.invoice.id'), ('amount', None, None), ('category', None, None)]
+        ('code', 'L', 'sales.invoice.id'), ('amount', 'N', None), ('category', 'I', None)]
     assert compiled.columns[0].ui == {}
     assert_bindings(compiled)
     assert db._connections == {}

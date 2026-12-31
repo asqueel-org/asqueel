@@ -79,7 +79,7 @@ A selector needs a result after the closing parenthesis. For example, `@invoices
 
 ## Multi-column projections and pivots
 
-Use `aggregate()` directly on a collection or after `order_by()`.
+Use `aggregate()` on a collection. Put the ordering of its results inside the call.
 When upgrading from an earlier release, replace `.aggr(` with `.aggregate(`.
 The model keyword `subQueryColumn(..., aggr=...)` stays the same.
 
@@ -89,14 +89,14 @@ The model keyword `subQueryColumn(..., aggr=...)` stays the same.
 :end-before: /* Macros */
 ```
 
-Use `aggregate()` in the projection only. Give it at least one measure. Name the results inside the call. A numeric measure with several arguments takes aliases on the individual arguments. For one argument, choose either the argument alias or the measure alias. Inside this call, `count()` accepts no argument. A simple bare column in a numeric measure is shorthand for a local field.
+Use `aggregate()` in the projection only. Give it at least one measure. Name the results inside the call. Each measure produces one result. Write the alias after the closing parenthesis, as in `sum($net) AS net, sum($tax) AS tax`. Inside this call, `count()` accepts no argument. A simple bare column in a numeric measure is shorthand for a local field.
 
 ```text
-@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)
+@invoices.aggregate(order_by='$id DESC', sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes)
 @invoices.aggregate(count() AS n, pivot=(EXTRACT(YEAR FROM $date), [2022:2026]))
 ```
 
-The quoted ordering belongs to the collection. The third argument to `join` supplies a replacement for empty or null values. Empty `to_json()` and `to_xml()` select all fields. Check adapter support for ordered and structured aggregates.
+The second argument of `sum($code, ',')` is the text separator. The example uses `NULLIF` and `COALESCE` to replace both empty strings and NULL with a dash. Empty `to_json()` and `to_xml()` select all fields. Check adapter support for ordered and structured aggregates.
 
 One optional pivot expands scalar measures only. The example produces `n_2022` through `n_2025`. The end of a range is exclusive. Use an increasing range or a nonempty list of one type. Extracted parts require integers. Generated names must be distinct ignoring case. The expansion is limited to 1,024 columns.
 

@@ -6033,30 +6033,30 @@
             "method": "filepath_endpoint_url",
             "name": "fileurl",
             "name_long": "Fileurl",
-            "required_columns": "$external_url,$filepath",
+            "depends_on": "$external_url,$filepath",
             "static": true
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "full_external_url": {
           "attributes": {
             "dtype": "T",
-            "method": "pyColumn_full_external_url",
+            "method": "computedColumn_full_external_url",
             "name": "full_external_url",
             "name_long": "Full external url",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "missing_file": {
           "attributes": {
             "dtype": "B",
-            "method": "pyColumn_missing_file",
+            "method": "computedColumn_missing_file",
             "name": "missing_file",
             "name_long": "Missing file",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         }
       }
     },
@@ -9381,22 +9381,22 @@
         "all_tags": {
           "attributes": {
             "dtype": "A",
-            "method": "pyColumn_all_tags",
+            "method": "computedColumn_all_tags",
             "name": "all_tags",
             "name_long": "All tags",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "cover_logo": {
           "attributes": {
             "dtype": "A",
-            "method": "pyColumn_cover_logo",
+            "method": "computedColumn_cover_logo",
             "name": "cover_logo",
             "name_long": "Cover logo",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "custom_groups": {
           "attributes": {
@@ -9444,12 +9444,12 @@
         "square_logo": {
           "attributes": {
             "dtype": "A",
-            "method": "pyColumn_square_logo",
+            "method": "computedColumn_square_logo",
             "name": "square_logo",
             "name_long": "Square logo",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "watermark_notice": {
           "attributes": {
@@ -11078,13 +11078,13 @@
         },
         "resource_status": {
           "attributes": {
-            "method": "pyColumn_resource_status",
+            "method": "computedColumn_resource_status",
             "name": "resource_status",
             "name_long": "!![en]Resources",
-            "required_columns": "$data",
+            "depends_on": "$data",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "system_userobject": {
           "attributes": {
@@ -11723,13 +11723,13 @@
           "attributes": {
             "dtype": "N",
             "group": "e_activity.09",
-            "method": "pyColumn_customer_score",
+            "method": "computedColumn_customer_score",
             "name": "customer_score",
             "name_long": "Customer Score",
-            "required_columns": "$account_name,$email",
+            "depends_on": "$account_name,$email",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "display_name": {
           "attributes": {
@@ -14697,13 +14697,13 @@
         "computed_margin": {
           "attributes": {
             "dtype": "N",
-            "method": "pyColumn_computed_margin",
+            "method": "computedColumn_computed_margin",
             "name": "computed_margin",
             "name_long": "Computed Margin",
-            "required_columns": "$unit_price",
+            "depends_on": "$unit_price",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "concat_code_desc": {
           "attributes": {
@@ -15276,7 +15276,12 @@
           "attributes": {
             "dtype": "T",
             "group": "_",
-            "name": "df_colswidth"
+            "indexed": false,
+            "name": "df_colswidth",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "T",
           "sqlname": "df_colswidth"
@@ -15285,7 +15290,12 @@
           "attributes": {
             "dtype": "X",
             "group": "_",
-            "name": "df_custom_templates"
+            "indexed": false,
+            "name": "df_custom_templates",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "X",
           "sqlname": "df_custom_templates"
@@ -15294,7 +15304,12 @@
           "attributes": {
             "dtype": "L",
             "group": "_",
-            "name": "df_fbcolumns"
+            "indexed": false,
+            "name": "df_fbcolumns",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "L",
           "sqlname": "df_fbcolumns"
@@ -15303,7 +15318,12 @@
           "attributes": {
             "dtype": "X",
             "group": "_",
-            "name": "df_fields"
+            "indexed": false,
+            "name": "df_fields",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "X",
           "sqlname": "df_fields"
@@ -16693,7 +16713,7 @@
             "name": "day_cal",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "dow": {
           "attributes": {
@@ -16706,12 +16726,12 @@
         },
         "holiday": {
           "attributes": {
-            "method": "pyColumn_holiday",
+            "method": "computedColumn_holiday",
             "name": "holiday",
             "name_long": "!![en]Holiday",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         },
         "weekend": {
           "attributes": {
@@ -17658,11 +17678,11 @@
       "virtual_columns": {
         "external_url": {
           "attributes": {
-            "method": "pyColumn_external_url",
+            "method": "computedColumn_external_url",
             "name": "external_url",
             "static": false
           },
-          "tag": "pyColumn"
+          "tag": "computedColumn"
         }
       }
     },
@@ -20026,7 +20046,12 @@
           "attributes": {
             "dtype": "T",
             "group": "_",
-            "name": "df_colswidth"
+            "indexed": false,
+            "name": "df_colswidth",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "T",
           "sqlname": "df_colswidth"
@@ -20035,7 +20060,12 @@
           "attributes": {
             "dtype": "X",
             "group": "_",
-            "name": "df_custom_templates"
+            "indexed": false,
+            "name": "df_custom_templates",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "X",
           "sqlname": "df_custom_templates"
@@ -20044,7 +20074,12 @@
           "attributes": {
             "dtype": "L",
             "group": "_",
-            "name": "df_fbcolumns"
+            "indexed": false,
+            "name": "df_fbcolumns",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "L",
           "sqlname": "df_fbcolumns"
@@ -20053,7 +20088,12 @@
           "attributes": {
             "dtype": "X",
             "group": "_",
-            "name": "df_fields"
+            "indexed": false,
+            "name": "df_fields",
+            "notnull": false,
+            "readOnly": false,
+            "unique": false,
+            "unmodifiable": false
           },
           "dtype": "X",
           "sqlname": "df_fields"

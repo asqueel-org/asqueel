@@ -18,7 +18,7 @@ class Table:
         lines = dict(table='app.invoice', where='$customer_id=#THIS.id')
         customer.subQueryColumn('total', query=lines, aggr='sum($amount)', dtype='N')
         customer.subQueryColumn('lines', query=lines, aggr='count()', dtype='L')
-        customer.subQueryColumn('codes', query=dict(lines, order_by='$code DESC'), aggr="join($code, ',')", dtype='T')
+        customer.subQueryColumn('codes', query=dict(lines, order_by='$code DESC'), aggr="sum($code, ',')", dtype='T')
         customer.subQueryColumn('first_code', query=dict(lines, columns='MIN($code)'), dtype='T')
         customer.formulaColumn('who', sql_formula='#ENV(user)', dtype='T')
         customer.formulaColumn('nick', sql_formula='#ENV(nick,user)', dtype='T')

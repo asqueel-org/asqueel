@@ -132,7 +132,7 @@ ordered configuration contributions. Composing recipes does not mutate the
 input recipes.
 
 Only the defining attributes of the former kind are removed. Accessory
-attributes, including `static`, `required_columns`, `var_*` and named `select_*`
+attributes, including `static`, `depends_on`, `var_*` and named `select_*`
 declarations, remain unless explicitly overridden, as in the legacy cleanup.
 Retained attributes do not activate the former kind. Existing conflict rules
 for repeated declarations of the same kind remain unchanged. Physical↔virtual

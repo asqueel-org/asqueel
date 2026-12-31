@@ -15,7 +15,7 @@ Hierarchy::
     ├── packages → package → tables → table
     │   ├── columns → column → relation
     │   ├── virtual_columns → aliasColumn / formulaColumn /
-    │   │   subQueryColumn / pyColumn
+    │   │   subQueryColumn / computedColumn
     │   ├── composites → compositeColumn → relation
     │   ├── constraints → constraint
     │   └── indexes → index
@@ -137,7 +137,7 @@ class TableElements:
         parent_tags="tables",
         sub_tags=(
             "columns[:1], virtual_columns[:1], composites[:1], "
-            "constraints[:1], indexes[:1], options[:1], colgroup, virtualRelation"
+            "constraints[:1], indexes[:1], options[:1], colgroup, virtualRelation, recursiveRelation"
         ),
         _meta={"attribute_families": ["partition_"]},
     )
@@ -233,7 +233,7 @@ class TableElements:
         """The explicit collection of table indexes."""
         ...
 
-    @element(parent_tags="columns", sub_tags="relation, df[:1]",
+    @element(parent_tags="columns", sub_tags="relation",
              _meta={"projects_column": True, "projects_relation": True,
                     "attribute_families": ["validate_"]})
     def column(self, name: str, dtype: DTYPE | str | None = None,
@@ -370,18 +370,17 @@ class TableElements:
         ...
 
     @element(parent_tags="virtual_columns", sub_tags="relation")
-    def pyColumn(self, name: str, py_method: str | None = None,
-                 method: str | None = None, required_columns: str | tuple | list | None = None, static: bool = False,
+    def computedColumn(self, name: str, method: str | None = None, depends_on: str | tuple | list | None = None, static: bool = False,
                  dtype: str | None = None,
                  name_long: str | None = None,
                  group: str | None = None, name_short: str | None = None,
                  comment: str | None = None):
-        """A virtual column computed in Python. Never physical.
+        """A virtual column computed after the SQL read. Never physical.
 
         Args:
             name: the column name.
-            py_method: the method computing it; defaults to
-                ``pyColumn_<name>`` on the table class.
+            method: the method computing it; defaults to
+                ``computedColumn_<name>`` on the table class.
             dtype: the resulting type code.
             name_long: semantic; human label.
             group: semantic; field-group key.
@@ -451,7 +450,7 @@ class TableElements:
 class ColumnElements:
     """Column-level grammar: the relation."""
 
-    @element(parent_tags="column, compositeColumn, aliasColumn, formulaColumn, subQueryColumn, pyColumn, bagItemColumn", sub_tags="")
+    @element(parent_tags="column, compositeColumn, aliasColumn, formulaColumn, subQueryColumn, computedColumn, bagItemColumn", sub_tags="")
     def relation(self, related_column: str, foreign_key: bool = False,
                  onDelete: str | None = None, onUpdate: str | None = None,
                  onDelete_sql: str | None = None, onUpdate_sql: str | None = None,

@@ -48,7 +48,7 @@ def test_public_options_and_methods_are_represented():
         assert '.' + method in literals
         params = inspect.signature(getattr(SqlTable, method)).parameters
         assert set(params) - {'self', 'kwargs', 'options_or_bindings'} <= literals
-    for method in ('query', 'cte', 'union', 'unionAll', 'intersect', 'except_'):
+    for method in ('query', 'cte', 'union', 'unionAll', 'intersect', 'except_', 'rollup', 'cube', 'grouping_sets'):
         assert '.' + method in literals and callable(getattr(SqlQuery, method))
     for clause in ('columns', 'where', 'group_by', 'having', 'order_by'):
         assert re.search(rf'^{clause}\s*::=', (GUIDE / 'expressions.ebnf').read_text(), re.M)

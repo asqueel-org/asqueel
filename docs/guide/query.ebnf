@@ -2,7 +2,7 @@
 query          ::= intersection ("|" intersection)*
 intersection   ::= additive ("&" additive)*
 additive       ::= chain (("+" | "-") chain)*
-chain          ::= primary (derived | cte | set_call)*
+chain          ::= primary (derived | cte | set_call | grouping_call)*
 primary        ::= table_ref (base | search) | QUERY_REF | "(" query ")"
 table_ref      ::= TABLE_REF | DB_REF ".table" "(" ("name" "=")? TABLE_NAME ","? ")"
 set_call       ::= set_method "(" ("other" "=")? query ","? ")"
@@ -23,8 +23,11 @@ common         ::= "columns" "=" COLUMNS | "order_by" "=" (ORDER_BY | "None")
                  | "limit" "=" page | shared
 shared         ::= "sqlparams" "=" params | "offset" "=" page
                  | "distinct" "=" flag | "group_by" "=" (GROUP_BY | "None")
+                 | ("rollup" | "cube") "=" GROUP_BY | "grouping_sets" "=" GROUPING_SETS
                  | "having" "=" (HAVING | "None") | "bagFields" "=" boolean
                  | BIND_NAME "=" VALUE
+grouping_call  ::= (".rollup" | ".cube") "(" ("dimensions" "=")? GROUP_BY ","? ")"
+                 | ".grouping_sets" "(" ("sets" "=")? GROUPING_SETS ","? ")"
 predicate      ::= WHERE | "None"
 filters        ::= FILTER_MAP | "{" filter_item ("," filter_item)* ","? "}"
 filter_item    ::= FILTER_KEY ":" VALUE

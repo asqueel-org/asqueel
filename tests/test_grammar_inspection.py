@@ -17,7 +17,7 @@ def inspector():
 
 
 @pytest.mark.parametrize('role, source, kind', [
-    ('columns', "@invoices.order_by('$id').aggregate(count() AS n)", 'Bundle'),
+    ('columns', "@invoices.aggregate(order_by='$id', count() AS n)", 'Bundle'),
     ('where', "@invoices.exists($name = 'caffè' AND $total > :minimum)", 'Exists'),
     ('group_by', '$id, $name', 'Field'),
     ('having', 'sum($total) > :minimum', 'Word'),

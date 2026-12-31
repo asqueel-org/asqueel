@@ -241,8 +241,7 @@ clauses and checks as the outer SELECT. Use `limit=1` with an explicit order whe
 selects one row. A cast specifies the SQL type of the scalar result. Policy and
 subtable options belong to the subquery's own context.
 
-Local `var_*` inputs are compiled as bound values. pyColumn computation remains
-deferred.
+Local `var_*` inputs are compiled as bound values.
 
 ## Native subQueryColumn
 
@@ -402,4 +401,49 @@ remain database errors at execution time.
 SQLite has no corresponding legacy XPath implementation: selecting a
 bagItemColumn raises `UnsupportedFeatureError` during compilation. Other
 columns remain usable. This support does not implement the BAG/BAGCOLS macros,
-pyColumn postprocessing or a new table-level helper API.
+application postprocessing or a new table-level helper API.
+
+## Application values after a read
+
+Use a `formulaColumn` for a value the database must filter, sort or group.
+Use a `computedColumn` for a value that needs application code in the current
+session. For example, an invoice can display its amount in a chosen currency.
+
+```python
+invoice.computedColumn('formatted_total', dtype='T', method='format_total',
+                       depends_on='$total,$currency')
+
+# Method on the application table
+def format_total(self, row, field):
+    return f"{row['total']:.2f} {row['currency']}"
+
+rows = db.table('sales.invoice').query(
+    columns='$id,$formatted_total AS display'
+).fetch()
+```
+
+The two inputs are read from SQL and removed after calculation. Each row exposes
+`id` and `display`. The method receives `field='formatted_total'`. Omitting
+`method` selects `computedColumn_formatted_total`. Only method names travel in
+the model. Register the corresponding function in each application runtime.
+JavaScript uses the table’s `computed` registry, and Rust uses
+`Session::register_computed`. A client consuming a server result uses that value unchanged.
+
+A dependency may be a physical column, SQL formula or another computed column
+of the same table. Cycles, missing methods and conflicting aliases are errors.
+An input projected only under another alias must be read again under its own name.
+For DISTINCT and grouped reads, select every SQL input under its original name.
+SQL expressions, filters, aggregates, sorting and grouping cannot use computed
+values. Select these fields explicitly. The wildcard expands SQL fields.
+
+A named snapshot keeps SQL inputs. Reading it runs application methods again
+in the reading session. In Rust use `fetch_records` with that session.
+The optional table hook `onFetch(rows)` (Rust `on_fetch`) runs on nonempty
+public batches, after internal inputs have been removed. Mutate the rows
+in place and preserve cardinality. A streamed export invokes it by batch.
+
+### Migrating legacy declarations
+
+Replace `pyColumn` with `computedColumn`, `required_columns` with `depends_on`
+and `py_method` with `method`. Rename implicit `pyColumn_foo` methods to
+`computedColumn_foo` or name the method explicitly. There is no legacy alias.

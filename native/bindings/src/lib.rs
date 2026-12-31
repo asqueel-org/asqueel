@@ -53,7 +53,13 @@ unsafe fn compile(handle: *mut Handle, request: *const c_char, optimize: bool) -
         let input = serde_json::from_slice(CStr::from_ptr(request).to_bytes())
             .map_err(|e| e.to_string())?;
         let mut output = match compiler.compile(input) {
-            Ok(value) if value.get("error").is_some() => return Ok(value),
+            Ok(value)
+                if value.get("error").is_some()
+                    || value.get("description").is_some()
+                    || value.get("embedding_task").is_some() =>
+            {
+                return Ok(value)
+            }
             Ok(value) => value,
             Err(asqueel::Error::UnsupportedFeature(message)) => {
                 return Ok(json!({"error":message, "kind":"unsupported_feature"}));

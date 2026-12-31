@@ -8,7 +8,7 @@ from typing import Any
 
 
 _VIRTUAL_COLUMN_TAGS = (
-    "aliasColumn", "formulaColumn", "subQueryColumn", "pyColumn", "bagItemColumn",
+    "aliasColumn", "formulaColumn", "subQueryColumn", "computedColumn", "bagItemColumn",
 )
 _COLLECTION_TAGS = frozenset({
     "packages", "extensions", "tables", "columns", "virtual_columns",

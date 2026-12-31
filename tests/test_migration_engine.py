@@ -31,13 +31,13 @@ def selections(monkeypatch):
     return seen
 
 
-def test_default_passes_no_engine(tmp_path, selections):
+def test_default_requires_the_rust_engine(tmp_path, selections):
     runtime = AsqueelDb(config(tmp_path / 'default.db'))
     try:
         assert not runtime.migration_plan()['empty']
     finally:
         runtime.closeConnection()
-    assert selections == [None]
+    assert selections == ['rust']
 
 
 def test_rust_engine_from_the_configuration(tmp_path, selections):

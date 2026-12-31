@@ -6,10 +6,10 @@ from tests.option_tables_support import IMPLEMENTATIONS, migrated_db
 
 RENAMED = {
     'sys_fields': 'sysFields', 'auto_counter': 'counter', 'relative_index': 'relidx',
-    'dynamic_fields': 'df', 'full_update': 'fullUpd', 'system_records': 'sysrecords',
 }
 REMOVED = ['md5', 'audit', 'useProtectionTag',
-           'record_hash', 'protection']
+           'record_hash', 'protection', 'reset', 'df', 'dynamic_fields', 'full_update', 'system_records',
+           'fullUpd', 'release', 'sysrecords', 'archive', 'retention', 'broadcast', 'enabled_when']
 
 
 def table():
@@ -45,11 +45,9 @@ def test_the_legacy_names_are_the_option_keys_of_the_live_table():
     options = item.options()
     options.sysFields()
     options.counter()
-    options.fullUpd()
-    options.df()
     item.column('code')
     live = AsqueelDb(config).model.table('app.item')
-    assert set(live.options) == {'sysFields', 'counter', 'fullUpd', 'df'}
+    assert set(live.options) == {'sysFields', 'counter'}
 
 
 def test_sysfields_expands_the_same_system_columns():
@@ -58,18 +56,6 @@ def test_sysfields_expands_the_same_system_columns():
     item.column('code')
     live = AsqueelDb(config).model.table('app.item')
     assert sorted(live.columns) == ['__del_ts', '__ins_ts', '__ins_user', '__mod_ts', '__mod_user', 'code', 'id']
-
-
-def test_sysrecords_is_declared_with_its_legacy_name():
-    _, item = table()
-    item.options().sysrecords(records={'ADMIN': {'code': 'admin'}})
-
-
-def test_df_is_also_the_column_declaration():
-    config, item = table()
-    item.column('id', dtype='L')
-    item.column('extra', dtype='X').df(source='app.template')
-    AsqueelDb(config).model
 
 
 def ranked(package):
@@ -85,3 +71,23 @@ def test_counter_still_executes_on_write(implementation, tmp_path):
         item = db.table('app.item')
         item.insert({'scope': 'a'})
         assert item.insert({'scope': 'a'})['_row_count'] == 2
+
+
+def test_column_has_no_dynamic_field_declaration():
+    _, item = table()
+    with pytest.raises(AttributeError, match="'df'"):
+        item.column('data', dtype='X').df(source='app.template.fields')
+
+
+def test_exported_option_grammar(tmp_path):
+    import json
+
+    path = tmp_path / 'grammar.json'
+    SqlDatabaseConfig.to_grammar(str(path))
+    elements = json.loads(path.read_text())['elements']
+    assert 'df' not in elements
+    assert {key for key, spec in elements.items() if 'options' in (spec['parent_tags'] or '')} == {
+        'sysFields', 'counter', 'relidx', 'hierarchical', 'numbering', 'attachments',
+        'type', 'requires', 'driver', 'cachedFetch', 'fullTextCatalog', 'fullText',
+        'embeddingProfile', 'embedding',
+    }

@@ -39,7 +39,7 @@ def descriptor_kinds(annotation):
 
 
 @pytest.mark.parametrize('element, name', [
-    ('retention', 'days'), ('hierarchical', 'depth'), ('package', 'sqlprefix'),
+    ('hierarchical', 'depth'), ('package', 'sqlprefix'),
     ('driver', 'connect_timeout'), ('driver', 'timeout'), ('driver', 'cached_statements'),
 ])
 def test_the_check_is_declared_in_the_grammar(grammar, element, name):
@@ -67,12 +67,6 @@ def test_an_undeclared_dialect_attribute_is_outside_the_grammar():
 
 def test_a_declared_dialect_attribute_is_accepted():
     table().column('code', sql_pg_default="'x'")
-
-
-@pytest.mark.parametrize('days', [-1, True])
-def test_retention_days_is_checked_at_declaration(days):
-    with pytest.raises(ValueError):
-        table().options().retention(field='code', days=days)
 
 
 @pytest.mark.parametrize('depth', [0, True])

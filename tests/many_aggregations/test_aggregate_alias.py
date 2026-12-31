@@ -10,7 +10,7 @@ from .test_contracts import execute
     '@invoices.aggregate(count() AS n, sum($total) AS amount)',
     '@invoices.aggregate(sum($total), avg($qty))',
     '@large_invoices.aggregate(sum($total + :delta) AS adjusted)',
-    "@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)",
+    "@invoices.aggregate(order_by='$id DESC', sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes)",
     '@invoices.aggregate(count() AS n, pivot=($qty, [1:4]))',
 ])
 def test_projection_spelling(model, connection, expression):
@@ -36,7 +36,7 @@ def test_reject_mixed_spelling(model):
     ('@invoices.{name}(count()) AS n', {}),
     ('$id', {'where': '@invoices.{name}(count())>0'}),
     ('$id', {'order_by': '@invoices.{name}(sum($total)) DESC'}),
-    ("@invoices.order_by('$id').{name}(count($id))", {}),
+    ("@invoices.{name}(count($id), order_by=$id)", {}),
     ('@invoices.{name}(count(),pivot=($qty,[1:1]))', {}),
 ])
 def test_projection_restrictions(model, name, columns, options):
@@ -46,10 +46,10 @@ def test_projection_restrictions(model, name, columns, options):
         ).compiled
 
 
-@pytest.mark.parametrize('path', ['@invoices', "@invoices.order_by('$id')"])
-def test_partial_name_is_not_an_alias(model, path):
+@pytest.mark.parametrize('options', ['', ', order_by=$id'])
+def test_partial_name_is_not_an_alias(model, options):
     with pytest.raises(UnsupportedFeatureError):
-        model.table('app.customer').query(f'{path}.aggregat(count())').compiled
+        model.table('app.customer').query(f'@invoices.aggregat(count(){options})').compiled
 
 
 @pytest.mark.parametrize('engine', ['python', 'rust_raw'])
@@ -60,7 +60,7 @@ def test_escaped_inner_alias(backend, connection, engine):
     owner = AsqueelDb(source(backend), read_compiler=engine)
     try:
         table = owner.table('app.customer')
-        query = table.query('@invoices.aggregate(sum($total AS "€ ""$id"" AS x, n"))',
+        query = table.query('@invoices.aggregate(sum($total) AS "€ ""$id"" AS x, n")',
                             order_by='$id')
         names, rows = execute(connection, query)
         assert names == [column['name'] for column in query.columns] == ['€ "$id" AS x, n']

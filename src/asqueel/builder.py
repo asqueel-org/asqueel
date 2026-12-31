@@ -70,19 +70,19 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
     _default_render_mode = "objects"
     _name_label_tags = frozenset({
         "package", "table", "column", "aliasColumn", "formulaColumn",
-        "subQueryColumn", "pyColumn", "compositeColumn", "extension",
+        "subQueryColumn", "computedColumn", "compositeColumn", "extension",
         "constraint", "index", "bagItemColumn",
     })
     _positional_arguments = {
         **dict.fromkeys(_name_label_tags | {"db"}, "name"),
         "relation": "related_column",
         'type': 'name',
-        'requires': 'packages', 'reset': 'name', 'colgroup': 'name',
-        'connection': 'name', 'virtualRelation': 'name',
+        'requires': 'packages', 'colgroup': 'name',
+        'connection': 'name', 'virtualRelation': 'name', 'recursiveRelation': 'name',
         'hierarchical': 'columns', 'index': 'columns',
         'counter': 'scope', 'relidx': 'relation',
         'embeddingProfile': 'name', 'embedding': 'field',
-        'fullText': 'field', 'numbering': 'field', 'broadcast': 'columns',
+        'fullText': 'field', 'numbering': 'field',
     }
     _singletons = frozenset({'packages', 'extensions', 'tables',
                             'columns', 'virtual_columns', 'composites',
@@ -90,7 +90,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
     _table_routes = {
         'column': 'columns', 'formulaColumn': 'virtual_columns',
         'aliasColumn': 'virtual_columns', 'subQueryColumn': 'virtual_columns',
-        'pyColumn': 'virtual_columns', 'compositeColumn': 'composites',
+        'computedColumn': 'virtual_columns', 'compositeColumn': 'composites',
         'index': 'indexes', 'bagItemColumn': 'virtual_columns',
     }
     # DbModelSrc.virtual_column's kind cleanup, using the native declarations.
@@ -98,7 +98,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
         'aliasColumn': {'relation_path'},
         'formulaColumn': {'sql_formula', 'select', 'exists'},
         'subQueryColumn': {'query'},
-        'pyColumn': {'py_method', 'method'},
+        'computedColumn': {'method'},
         'bagItemColumn': {'bagcolumn', 'itempath'},
     }
 
@@ -139,7 +139,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
         fields = {
             'column': ('name', 'dtype'), 'formulaColumn': ('name', 'sql_formula'),
             'aliasColumn': ('name', 'relation_path'), 'subQueryColumn': ('name', 'query'),
-            'compositeColumn': ('name', 'columns'), 'pyColumn': ('name',), 'bagItemColumn': ('name',),
+            'compositeColumn': ('name', 'columns'), 'computedColumn': ('name',), 'bagItemColumn': ('name',),
         }.get(name)
 
         def call(destination, *args, **kwargs):
@@ -147,11 +147,6 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                 if 'enabled' in kwargs:
                     raise ValueError(f'{name}: enabled passed twice')
                 kwargs['enabled'] = False
-                args = ()
-            if name == 'broadcast' and args:
-                if 'columns' in kwargs:
-                    raise ValueError('broadcast: columns passed twice')
-                kwargs['columns'] = args[0] if len(args) == 1 else list(args)
                 args = ()
             if name == 'requires' and args:
                 if 'packages' in kwargs:
@@ -266,7 +261,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                     continue
                 if value is False and isinstance(old, dict):
                     disabled[key] = deepcopy(old)
-            depth = (1 if key in ('records', 'handlers', 'parameters', 'templates') or
+            depth = (1 if key == 'parameters' or
                      (node.node_tag == 'sysFields' and key in SYS_FIELDS) else 0)
             assign(result, key, value, (key,), depth)
         if not disabled:
@@ -289,10 +284,6 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
         return None
 
     def _validate_option(self, tag, parent, attributes):
-        if tag == 'df' and parent is not None and parent.node_tag == 'column':
-            from .option_validation import validate_option
-            validate_option(tag, parent, attributes)
-            return
         owner = parent.parent_node if parent is not None else None
         if owner is None or owner.node_tag not in self.option_levels(tag):
             raise ValueError(f'{tag}: option is not available at this level')
@@ -411,7 +402,10 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                 raise ValueError(f"relation {attr.get('related_column')!r}: a relation with cnd= has no foreign key; "
                                  "remove foreign_key=True")
             attr.setdefault('foreign_key', not attr.get('cnd'))
-        if node_tag == 'virtualRelation':
+        if node_tag == 'recursiveRelation':
+            from .semantic_elements import validate_recursive_relation
+            validate_recursive_relation(attr)
+        if node_tag in ('virtualRelation', 'recursiveRelation'):
             node_label = f'{node_tag}_{attr["name"]}'
             existing = build_where.node(node_label)
             if existing is not None:
@@ -483,22 +477,6 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                 if dict(existing.attr) != {**dict(existing.attr), **attr}:
                     raise ValueError(f'colgroup {name!r}: conflicting definition')
                 return existing
-        if node_tag == 'reset':
-            self._validate_parent_tags(self._get_schema_info(node_tag), parent)
-            name = attr['name']
-            owner = parent.parent_node
-            if self.option_levels(name) is None or owner.node_tag not in self.option_levels(name):
-                raise ValueError(f'Cannot reset unknown option {name!r} at this level')
-            nodes = [node for node in build_where if node.node_tag == name]
-            for node in nodes:
-                path = self._node_path(node)
-                build_where.pop(node.label)
-                self._attribute_origins = {
-                    key: value for key, value in self._attribute_origins.items() if key[0] != path}
-            meta = deepcopy(parent.attr.get('_meta') or {})
-            meta['option_resets'] = sorted(set(meta.get('option_resets', ())) | {name})
-            parent.attr['_meta'] = meta
-            return parent
         if parent is not None and parent.node_tag == 'table' and node_tag in self._table_routes:
             container = getattr(parent, self._table_routes[node_tag])()
             values = () if node_value is None else (node_value,)
@@ -514,7 +492,7 @@ class SqlBuilder(DbElements, SchemaElements, TableElements, ColumnElements, Mode
                 if existing.node_tag != node_tag:
                     raise ValueError(f'conflicting element kind for {node_tag!r}')
                 return existing
-        if parent is not None and parent.node_tag == 'options' and node_tag != 'reset' \
+        if parent is not None and parent.node_tag == 'options' \
                 and self.option_levels(node_tag) is None:
             raise ValueError(f'{node_tag!r} is not an option')
         if self.option_levels(node_tag) is not None:

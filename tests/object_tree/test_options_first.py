@@ -15,7 +15,6 @@ def test_options_are_consumed_once_before_columns(position, monkeypatch):
 
     def options():
         table.options().sysFields(user_upd=False, syscode=True)
-        table.options().fullUpd()
 
     if position == 'before':
         options()
@@ -42,13 +41,12 @@ def test_options_are_consumed_once_before_columns(position, monkeypatch):
         item = model.table('pkg.item')
         assert list(item.columns) == [
             'id', '__ins_ts', '__del_ts', '__mod_ts', '__ins_user', '__syscode',
-            '__full_mod_ts', 'name', 'description',
+            'name', 'description',
         ]
         assert list(item)[0] == 'options'
         assert item.column('id').attributes['name_long'] == 'Identifier'
         assert item.column('id').validations == {'notnull': True}
         assert item.options['sysFields'].attributes['syscode'] is True
-        assert item.options['fullUpd'].attributes['field'] == '__full_mod_ts'
         assert config.source.to_json() == before
     assert calls == ['pkg.item', 'pkg.item']
 
@@ -62,7 +60,6 @@ def test_disabled_options_do_not_create_or_move_columns():
     model = AsqueelDb(config).model
     assert list(model.table('pkg.item').columns) == ['name', 'id']
     assert model.table('pkg.item').options['sysFields'].attributes['enabled'] is False
-
 
 
 def test_cross_table_options_keep_dependencies_and_relations():

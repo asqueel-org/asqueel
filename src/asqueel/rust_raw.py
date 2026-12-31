@@ -220,6 +220,8 @@ class RustRawCompiler(QueryCompiler):
             if result.get('kind') == 'unsupported_feature':
                 raise UnsupportedFeatureError(result['error'])
             raise ValueError(result['error'])
+        if 'describe_language' in options:
+            return result['description']
         # Preserve Python values for the driver instead of rebinding their JSON form.
         supplied = originals
         if result.get('scopes'):
@@ -280,7 +282,7 @@ class RustRawCompiler(QueryCompiler):
     def plan_count(self, *args, **kwargs):
         return self._plan('count', *args, **kwargs)
 
-    def compose_select(self, query, options, *, count=False):
+    def compose_select(self, query, options, *, count=False, describe_language=None):
         steps = []
         ctes = {}
 
@@ -307,6 +309,8 @@ class RustRawCompiler(QueryCompiler):
             return len(steps) - 1
 
         visit(query)
+        if describe_language is not None:
+            return self._request('select', steps=steps, describe_language=describe_language)
         plan = self._request('count' if count else 'select', steps=steps)
         compiled = self.compile_plan(plan)
         scopes = plan._scopes
@@ -332,4 +336,8 @@ def _result_fields(result):
         origin = origins[i] if origins else None
         if origin:
             origin = ColumnOrigin(origin['source'], tuple(origin['scope']))
-        yield ResultColumn(**column, origin=origin)
+        if 'computed' in column:
+            from .contracts import ComputedResultColumn
+            yield ComputedResultColumn(**column, origin=origin)
+        else:
+            yield ResultColumn(**column, origin=origin)

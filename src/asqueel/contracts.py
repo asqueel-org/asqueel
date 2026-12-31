@@ -47,6 +47,15 @@ class ResultColumn:
     encrypted: str | None = None
     origin: Any = field(default=None, compare=False, repr=False)
 
+    @property
+    def computed(self):
+        return None
+
+
+@dataclass(frozen=True)
+class ComputedResultColumn(ResultColumn):
+    computed: dict | None = field(default=None, repr=False)
+
 
 @dataclass(frozen=True)
 class CompiledQuery:

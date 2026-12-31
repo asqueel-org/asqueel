@@ -43,7 +43,7 @@ db(name="sales") {
 }
 ```
 
-This notation describes a normalized declaration tree. Use the Python calls above in applications. A builder can reopen a singleton, take positional arguments and interleave declarations. To compare it with the grammar, combine reopened containers, name the arguments and group children in production order. Preserve order within each group. This view describes structure only. Keep the original order when applying contributions, overrides and resets.
+This notation describes a normalized declaration tree. Use the Python calls above in applications. A builder can reopen a singleton, take positional arguments and interleave declarations. To compare it with the grammar, combine reopened containers, name the arguments and group children in production order. Preserve order within each group. This view describes structure only. Keep the original order when applying contributions and overrides.
 
 ## Read model.ebnf
 
@@ -74,9 +74,9 @@ table.options() { numbering(field="code") attachments() }
 | Package | `requires` | The dependency applies to the package. |
 | Table | `numbering`, `attachments` | Each behavior belongs to a particular table. |
 
-The file lists every built-in option at its allowed level. A table cannot declare a database profile and a database cannot declare table numbering. The `df` declaration can also appear directly under a column. It then requires a source when enabled.
+The file lists every built-in option at its allowed level. A table cannot declare a database profile and a database cannot declare table numbering.
 
-The grammar describes the arguments of `reset(name=...)`. The builder checks whether the named option belongs to that owner. Repeated declarations may merge by identity. For example, two numbering declarations can target different fields. An enabled option may impose further requirements, such as the field and number of days for retention.
+Repeated declarations may merge by identity. For example, two numbering declarations can target different fields.
 
 ## Regenerate and verify
 

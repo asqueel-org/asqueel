@@ -113,19 +113,6 @@ def test_field_dicts_merge_per_key_and_conflicts_leave_the_source_unchanged():
     assert fields.get_attr('id') == {'type': 'uuid', 'name_long': 'Codice'}
 
 
-def test_reset_removes_accumulated_configuration_without_creating_a_runtime_node():
-    builder, _, pkg = source()
-    opts = pkg.table('customer').options()
-    opts.sysFields(id=False)
-    with builder.contribution('custom'):
-        opts.reset('sysFields')
-        option = opts.sysFields(draft=True)
-    assert 'id' not in option.attr
-    assert not any(node.node_tag == 'reset' for _, node in builder.source.query('#p,#n', deep=True))
-    with pytest.raises(ValueError, match='unknown option'):
-        opts.reset('typo')
-
-
 def test_package_source_exports_the_declared_table():
     builder, _, pkg = source()
     pkg.table('customer').column('id', dtype='L')

@@ -371,7 +371,7 @@ def test_direct_migration_validates_once_and_reads_only_as_needed(tmp_path):
     from asqueel_migration import StructureValidator
     from asqueel_migration.migrator import SqlMigrator
 
-    db = AsqueelDb(_sqlite_recipe(tmp_path / 'direct.db'))
+    db = AsqueelDb(_sqlite_recipe(tmp_path / 'direct.db', migration_engine='python'))
     try:
         with patch.object(StructureValidator, 'validate', autospec=True,
                           side_effect=StructureValidator.validate) as validate, patch.object(

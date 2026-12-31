@@ -57,8 +57,8 @@ def direct_model(backend):
 
 @pytest.mark.parametrize('aggregate', [
     'count()', 'sum($total)', 'avg($total)', 'min($total)', 'max($total)',
-    'sum($total AS amount, $qty AS quantity)', 'sum($adjusted)', 'sum(@vat_id.rate)',
-    "join($code, ',', '-')",
+    'sum($total) AS amount, sum($qty) AS quantity', 'sum($adjusted)', 'sum(@vat_id.rate)',
+    "sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes",
 ])
 def test_direct_and_ordinary_relations_have_same_results(direct_model, connection, aggregate):
     table = direct_model.table('app.customer')
@@ -120,11 +120,11 @@ def test_to_one_prefix_preserves_direct_source_context(direct_model, connection)
 
 @pytest.mark.parametrize('ordering, expected_ids, expected_codes', [
     ('', [1, 2, 3, 4], 'xx,-,zz,-'),
-    (".order_by('$id DESC')", [4, 3, 2, 1], '-,zz,-,xx'),
+    ("order_by='$id DESC', ", [4, 3, 2, 1], '-,zz,-,xx'),
 ])
 def test_direct_join_and_json_keep_order_and_empty_set(direct_model, connection, ordering, expected_ids, expected_codes):
     q = direct_model.table('app.customer').query(
-        f"$id,@direct{ordering}.aggregate(join($code, ',', '-') AS codes, "
+        f"$id,@direct.aggregate({ordering}sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes, "
         'to_json($id, $adjusted, @vat_id.rate AS rate) AS invoices)', order_by='$id')
     rows = execute(connection, q)[1]
     assert rows[0][1] == expected_codes
@@ -138,7 +138,7 @@ def test_direct_join_and_json_keep_order_and_empty_set(direct_model, connection,
 
 def test_direct_xml_order_and_empty_bag(direct_model, connection, xml_backend):
     q = direct_model.table('app.customer').query(
-        "$id,@direct.order_by('$id DESC').aggregate(to_xml($id, $adjusted) AS invoices)", order_by='$id')
+        "$id,@direct.aggregate(order_by='$id DESC', to_xml($id, $adjusted) AS invoices)", order_by='$id')
     rows = execute(connection, q)[1]
     root = ET.fromstring(rows[0][1])
     assert [row.find('id').text for row in root] == ['4', '3', '2', '1']

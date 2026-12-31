@@ -137,7 +137,7 @@ def _numbered_select(query, compiled):
     adapter = query.db.adapter
     model = query.table.model
     options = query._options
-    grouped = options.get('group_by')
+    grouped = any(options.get(k) is not None for k in ('group_by', 'rollup', 'cube', 'grouping_sets'))
     distinct = options.get('distinct')
     order = options.get('order_by')
     if order is None and not (grouped or distinct or query._source is not None):
@@ -279,7 +279,12 @@ class CachedFetch:
     @property
     def metadata(self):
         from copy import deepcopy
-        return tuple(deepcopy(self._projection))
+        hidden = self._internal()
+        return tuple(deepcopy({k: v for k, v in col.items() if k != 'computed'})
+                     for col in self._projection if col['name'] not in hidden)
+
+    def _internal(self):
+        return {key for field in self._projection for key in field.get('computed', {}).get('hidden', [])}
 
     def sort(self, order_by):
         """Order the pages by ``order_by`` (plain SQL over the result columns), ties by ``_rowidx``.
@@ -291,6 +296,11 @@ class CachedFetch:
         """
         if order_by is not None and (not isinstance(order_by, str) or not order_by.strip()):
             raise ValueError(f'sort needs SQL text, not {order_by!r}; sort(None) drops the sort')
+        for field in self._projection:
+            for step in field.get('computed', {}).get('steps', ()):
+                for alias in step['outputs']:
+                    if order_by and re.search(r'\b' + re.escape(alias) + r'\b', order_by, re.I):
+                        raise ValueError(f'computedColumn {alias} cannot be used in ORDER BY')
         self._rebuild(sort_order_by=order_by)
 
     def search(self, seed):
@@ -306,7 +316,7 @@ class CachedFetch:
 
     def _search_clause(self, session, seed):
         """``(where, params)`` matching every token of ``seed`` on the text columns joined by a space."""
-        columns = [name for name, is_text in self.columns if is_text]
+        columns = [name for name, is_text in self.columns if is_text and name not in self._internal()]
         if not columns:
             raise ValueError(f'cached fetch {self.key!r} has no text column to search')
         adapter = session.adapter
@@ -412,6 +422,8 @@ def _projection(query, compiled, physical):
             kind = 'aggregate'
         columns.append(dict(name=name, dtype=field.dtype, source=field.source, ui=dict(field.ui),
                             origin=asdict(field.origin) if field.origin else None, kind=kind))
+        if field.computed:
+            columns[-1]['computed'] = field.computed
     for column, relation in zip(columns, _relations(query.table, columns)):
         column['relation'] = relation
     return dict(version=1, columns=columns)
@@ -468,9 +480,10 @@ class CachedQuery:
         opts = self.options.copy()
         columns = opts['columns']
         if columns.strip() == '*':
-            opts['columns'] = ', '.join('$' + n for n, _ in self.cached.columns)
+            opts['columns'] = ', '.join('$' + n for n, _ in self.cached.columns if n not in self.cached._internal())
         if not counted:
-            grouped = opts['group_by'] or opts['having'] or opts['distinct'] or _AGGREGATE.search(columns)
+            grouped = (any(opts.get(k) is not None for k in ('group_by', 'rollup', 'cube', 'grouping_sets'))
+                       or opts['having'] or opts['distinct'] or _AGGREGATE.search(columns))
             index = '_sortidx' if sort else '_rowidx'
             if not grouped and not opts['order_by']:
                 opts['order_by'] = index
@@ -513,6 +526,7 @@ class CachedQuery:
             if not row or any(row[k] != self.row[k] for k in ('created', 'sort_order_by', 'search_seed')):
                 raise ValueError(f'cached fetch {self.cached.key!r} was removed or replaced; call cached() again')
             q = self._query(session, counted=counted)
+            q._read_table = self.cached.table
             return q.count(**kwargs) if counted else q.fetch(**kwargs)
 
     def fetch(self, **kwargs):

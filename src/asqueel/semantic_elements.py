@@ -4,7 +4,21 @@ from __future__ import annotations
 from genro_builders.builder import element
 
 
+def validate_recursive_relation(attrs):
+    for key in ('relation', 'through'):
+        path = attrs.get(key)
+        if key == 'through' and path is None:
+            continue
+        if not isinstance(path, str) or not path.strip().startswith('@'):
+            raise ValueError(f'recursiveRelation: {key} requires a relation path')
+
+
 class SemanticElements:
+    @element(parent_tags='table', sub_tags='')
+    def recursiveRelation(self, name: str, relation: str, through: str | None = None):
+        """Follow relation at each level, optionally returning to the owner via through."""
+        ...
+
     @element(parent_tags='virtual_columns', sub_tags='relation')
     def bagItemColumn(self, name: str, bagcolumn: str, itempath: str,
                       dtype: str | None = None, group: str | None = None,

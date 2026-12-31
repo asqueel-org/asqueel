@@ -32,6 +32,9 @@ const OPTIONS: &[&str] = &[
     "limit",
     "offset",
     "group_by",
+    "rollup",
+    "cube",
+    "grouping_sets",
     "having",
     "distinct",
     "bagFields",
@@ -196,6 +199,7 @@ impl RawCompiler {
             true,
         )
         .map_err(|e| Error::InvalidModel(e.to_string()))?;
+        crate::declaration::validate_source(&source).map_err(Error::InvalidModel)?;
         let dialect = match crate::source_dialect(&source)?.0 {
             Dialect::Postgres => "postgres",
             Dialect::Sqlite => "sqlite",
@@ -255,7 +259,8 @@ impl RawCompiler {
                     match self.tables.entry(table.clone()) {
                         std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::btree_map::Entry::Vacant(e) => {
-                            let mut t = Table::from_source(&self.source, e.key())?.into_raw_sql();
+                            let mut t =
+                                Table::from_checked_source(&self.source, e.key())?.into_raw_sql();
                             if let Some(edits) = self.source.get_node("db").and_then(|db| {
                                 crate::declaration::attr(db, "_asql_live_conditions")
                             }) {
@@ -347,14 +352,52 @@ impl RawCompiler {
 
     /// Return a named plan for adapter preparation in the embedding language.
     pub fn compile(&mut self, request: Value) -> Result<Value, Error> {
-        // A trusted host supplies lifecycle data separately from user query options.
-        if let Some(record) = request.get("record_plan") {
-            if self.dialect != "sqlite" || request.as_object().unwrap().len() != 1 {
+        if let Some(args) = request.get("embedding_task") {
+            if self.dialect != "postgres" || request.as_object().unwrap().len() != 1 {
                 return Err(Error::Query(
-                    "Expected an isolated SQLite record plan".into(),
+                    "Expected an isolated PostgreSQL embedding task".into(),
                 ));
             }
-            return crate::record_plan::compile(record.clone());
+            let table = Table::from_source(
+                &self.source,
+                args["table"]
+                    .as_str()
+                    .ok_or_else(|| Error::Query("Missing table".into()))?,
+            )?;
+            let result = table.embedding_task(args)?;
+            return Ok(json!({"embedding_task":result}));
+        }
+        // A trusted host supplies lifecycle data separately from user query options.
+        if let Some(record) = request.get("record_plan") {
+            if !matches!(self.dialect, "sqlite" | "postgres")
+                || request.as_object().unwrap().len() != 1
+            {
+                return Err(Error::Query(
+                    "Expected an isolated SQLite or PostgreSQL record plan".into(),
+                ));
+            }
+            let mut payload = record.clone();
+            let selection = payload.as_object_mut().and_then(|o| o.remove("selection"));
+            let mut out = if let Some(request) = selection {
+                let (query, count) = self.resolve(request)?;
+                if count {
+                    return Err(Error::Query("Expected selected keys".into()));
+                }
+                crate::record_plan::compile_selected(payload, Some(query.selection_keys()?))?
+            } else {
+                crate::record_plan::compile(payload)?
+            };
+            if self.dialect == "postgres"
+                && record["operation"] == "delete"
+                && record.get("selection").is_none()
+            {
+                out["sql"] = json!(format!(
+                    "{} RETURNING 1",
+                    out["sql"].as_str().expect("record SQL")
+                ));
+            }
+            out["dialect"] = json!(self.dialect);
+            return Ok(out);
         }
         if let Some(inputs) = request.get("application_inputs") {
             let mut req = request.clone();
@@ -383,7 +426,24 @@ impl RawCompiler {
                 result => result,
             };
         }
+        let mut request = request;
+        let description = request
+            .as_object_mut()
+            .and_then(|o| o.remove("describe_language"));
         let (query, count) = self.resolve(request)?;
+        if let Some(language) = description {
+            if count {
+                return Err(Error::Query("Expected a query to describe".into()));
+            }
+            let d = query.describe(
+                language
+                    .as_str()
+                    .ok_or_else(|| Error::Query("Expected a language".into()))?,
+            )?;
+            return Ok(
+                json!({"description":{"text":d.text,"complete":d.complete,"diagnostics":d.diagnostics}}),
+            );
+        }
         let p = query.read_plan(count)?;
         let origins = query.cache_origins(&p.columns);
         let scopes = p
@@ -434,6 +494,7 @@ impl RawCompiler {
         }
         let (dialect, schema) = crate::source_dialect(&self.source)?;
         let prepared = declaration::prepare(&self.source, dialect)?;
+        declaration::validate_prepared(prepared.as_ref()).map_err(Error::InvalidModel)?;
         let mut keys = BTreeMap::new();
         for pkg in declaration::packages(prepared.as_ref()) {
             for table in declaration::members(pkg, "tables") {
