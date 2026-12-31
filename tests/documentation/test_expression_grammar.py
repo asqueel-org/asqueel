@@ -18,7 +18,7 @@ def test_reference_covers_all_productions():
     sections = re.findall(r"^/\* (.+) \*/$", GRAMMAR, re.M)
     assert re.findall(r"^:start-after: /\* (.+) \*/$", PAGE, re.M) == sections
     assert re.findall(r"^:end-before: /\* (.+) \*/$", PAGE, re.M) == sections[1:]
-    rules = re.sub(r"/\*.*?\*/", "", GRAMMAR)
+    rules = re.sub(r"/\*.*?\*/", "", GRAMMAR, flags=re.S)
     names = re.findall(r"^(\w+)\s*::=", rules, re.M)
     assert len(names) == len(set(names))
     identifiers = re.findall(r"\b\w+\b", re.sub(r'"[^"]*"', "", rules))
