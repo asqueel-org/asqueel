@@ -48,7 +48,7 @@ def test_full_vocabulary_mounts():
     virtual_columns.formulaColumn(name="up", sql_formula="upper($title)")
     virtual_columns.aliasColumn(name="an", relation_path="@author_id.name")
     virtual_columns.subQueryColumn(name="cnt", query="...", mode="json")
-    virtual_columns.pyColumn(name="calc")
+    virtual_columns.computedColumn(name="calc")
     cc = t.composites().compositeColumn(name="k2", columns="id,author_id")
     cc.relation(related_column="public.other.k2", foreign_key=True)
     t.constraints().constraint(

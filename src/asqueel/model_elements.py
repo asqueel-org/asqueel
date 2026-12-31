@@ -72,11 +72,6 @@ class ModelElements:
         """Singleton section of typed functions, validated for its owning level."""
         ...
 
-    @element(parent_tags='options', sub_tags='')
-    def reset(self, name: str):
-        """Remove an accumulated option before subsequent declarations rebuild it."""
-        ...
-
     @element(parent_tags='options', sub_tags='', node_label='driver')
     def driver(self, connect_timeout: NON_NEGATIVE_INT | None = None,
                application_name: str | None = None, sslmode: str | None = None,

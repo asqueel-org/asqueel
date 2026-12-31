@@ -78,10 +78,9 @@ def test_the_refused_options_are_named_in_declaration_order(tmp_path):
     def declare(package):
         table = package.table('hashed', name_long='Hashed')
         table.options().sysFields()
-        table.options().fullUpd()
-        table.options().archive()
-        table.column('title')
+        table.column('title', default_from='code')
+        table.column('caption', default_from='title')
 
     with migrated_db('sqlite', tmp_path, declare) as db:
-        with pytest.raises(UnsupportedFeatureError, match='option fullUpd, option archive'):
+        with pytest.raises(UnsupportedFeatureError, match='title.default_from, caption.default_from'):
             db.table('app.hashed').insert({'title': 'x'})

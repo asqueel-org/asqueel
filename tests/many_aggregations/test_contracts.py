@@ -30,14 +30,14 @@ VALUE_CASES = [
     ('count() AS n', ['n'], [4]),
     ('sum($total), avg($total), min($total), max($total)',
      ['_at_invoices_total_sum', '_at_invoices_total_avg', '_at_invoices_total_min', '_at_invoices_total_max'], [100, 25, 10, 40]),
-    ('sum($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [100, 7]),
-    ('sum($total, $qty)', ['_at_invoices_total_sum', '_at_invoices_qty_sum'], [100, 7]),
-    ('avg($total, $qty)', ['_at_invoices_total_avg', '_at_invoices_qty_avg'], [25, 1.75]),
-    ('min($total, $qty)', ['_at_invoices_total_min', '_at_invoices_qty_min'], [10, 1]),
-    ('max($total, $qty)', ['_at_invoices_total_max', '_at_invoices_qty_max'], [40, 3]),
-    ('avg($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [25, 1.75]),
-    ('min($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [10, 1]),
-    ('max($total AS amount, $qty AS quantity)', ['amount', 'quantity'], [40, 3]),
+    ('sum($total) AS amount, sum($qty) AS quantity', ['amount', 'quantity'], [100, 7]),
+    ('sum($total), sum($qty)', ['_at_invoices_total_sum', '_at_invoices_qty_sum'], [100, 7]),
+    ('avg($total), avg($qty)', ['_at_invoices_total_avg', '_at_invoices_qty_avg'], [25, 1.75]),
+    ('min($total), min($qty)', ['_at_invoices_total_min', '_at_invoices_qty_min'], [10, 1]),
+    ('max($total), max($qty)', ['_at_invoices_total_max', '_at_invoices_qty_max'], [40, 3]),
+    ('avg($total) AS amount, avg($qty) AS quantity', ['amount', 'quantity'], [25, 1.75]),
+    ('min($total) AS amount, min($qty) AS quantity', ['amount', 'quantity'], [10, 1]),
+    ('max($total) AS amount, max($qty) AS quantity', ['amount', 'quantity'], [40, 3]),
     ('sum($total * $qty) AS amount', ['amount'], [150]),
     ('sum(CASE WHEN $qty>1 THEN $total ELSE 0 END) AS amount', ['amount'], [30]),
     ('sum($double_total) AS doubled', ['doubled'], [200]),
@@ -45,11 +45,11 @@ VALUE_CASES = [
     ('sum(@vat_id.rate) AS taxes', ['taxes'], [60]),
     ('sum($tax_rate) AS taxes', ['taxes'], [60]),
     ('min(total), avg(qty)', ['_at_invoices_total_min', '_at_invoices_qty_avg'], [10, 1.75]),
-    ("join($code, ',')", ['_at_invoices_code_join'], ['xx,,zz,']),
-    ("join($code, ',', '-empty-') AS codes", ['codes'], ['xx,-empty-,zz,-empty-']),
-    ("join($code, ',', 'null') AS codes", ['codes'], ['xx,null,zz,null']),
-    ("join($code, ',', '') AS codes", ['codes'], ['xx,,zz,']),
-    ("join($code, ';', '-empty-')", ['_at_invoices_code_join'], ['xx;-empty-;zz;-empty-']),
+    ("sum($code, ',')", ['_at_invoices_code_sum'], ['xx,,zz,']),
+    ("sum(COALESCE(NULLIF($code, ''), '-empty-'), ',') AS codes", ['codes'], ['xx,-empty-,zz,-empty-']),
+    ("sum(COALESCE(NULLIF($code, ''), 'null'), ',') AS codes", ['codes'], ['xx,null,zz,null']),
+    ("sum($code, ',') AS codes", ['codes'], ['xx,,zz,']),
+    ("sum(COALESCE(NULLIF($code, ''), '-empty-'), ';') AS _at_invoices_code_sum", ['_at_invoices_code_sum'], ['xx;-empty-;zz;-empty-']),
     ('count() AS result, sum($total) AS result', ['result'], [100]),
     ('sum($total) AS amount, avg($qty)', ['amount', '_at_invoices_qty_avg'], [100, 1.75]),
 ]
@@ -65,7 +65,7 @@ def test_approved_values_and_aliases(model, connection, expression, names, expec
 @pytest.mark.parametrize('aggregate, expected', [
     ('count()', 0), ('sum($total)', None), ('avg($total)', None),
     ('min($total)', None), ('max($total)', None),
-    ("join($code, ',', '-empty-')", ''),
+    ("sum(COALESCE(NULLIF($code, ''), '-empty-'), ',')", ''),
 ])
 def test_no_correlated_rows(model, connection, aggregate, expected):
     names, rows = execute(connection, query(model, f'@invoices.aggregate({aggregate} AS result)', customer=2))
@@ -75,7 +75,7 @@ def test_no_correlated_rows(model, connection, aggregate, expected):
 
 def test_null_code_in_existing_row_is_not_an_empty_set(model, connection):
     names, rows = execute(connection, query(
-        model, "@invoices.aggregate(count() AS n, join($code, ',', '-empty-') AS codes)", customer=3))
+        model, "@invoices.aggregate(count() AS n, sum(COALESCE(NULLIF($code, ''), '-empty-'), ',') AS codes)", customer=3))
     assert names == ['n', 'codes']
     assert rows == [(1, '-empty-')]
 
@@ -89,7 +89,7 @@ def test_many_rows_never_multiply_outer_rows(model, connection):
 
 def test_order_override_applies_to_join(model, connection):
     names, rows = execute(connection, query(model,
-        "@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)"))
+        "@invoices.aggregate(order_by='$id DESC', sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes)"))
     assert names == ['codes']
     assert rows == [('-,zz,-,xx',)]
 
@@ -97,8 +97,8 @@ def test_order_override_applies_to_join(model, connection):
 def test_two_calls_keep_local_order_and_bindings(model, connection):
     q = model.table('app.customer').query(
         "$id + :offset AS outer_value,"
-        "@invoices.aggregate(sum($adjusted) AS amount, join($code, ',') AS ascending),"
-        "@invoices.order_by('$id DESC').aggregate(join($code, ',') AS descending)",
+        "@invoices.aggregate(sum($adjusted) AS amount, sum($code, ',') AS ascending),"
+        "@invoices.aggregate(order_by='$id DESC', sum($code, ',') AS descending)",
         where='$id=:customer', sqlparams={'offset': 99, 'customer': 1})
     names, rows = execute(connection, q)
     assert names == ['outer_value', 'amount', 'ascending', 'descending']
@@ -112,10 +112,10 @@ def json_value(value):
     return json.loads(value) if isinstance(value, str) else value
 
 
-@pytest.mark.parametrize('order, expected_ids', [('', [1, 2, 3, 4]), (".order_by('$id DESC')", [4, 3, 2, 1])])
+@pytest.mark.parametrize('order, expected_ids', [('', [1, 2, 3, 4]), ("order_by='$id DESC', ", [4, 3, 2, 1])])
 def test_json_selected_columns_alias_formula_relation_and_order(model, connection, order, expected_ids):
     names, rows = execute(connection, query(model,
-        f'@invoices{order}.aggregate(to_json($id AS number, $double_total, @vat_id.rate AS rate) AS invoices)'))
+        f'@invoices.aggregate({order}to_json($id AS number, $double_total, @vat_id.rate AS rate) AS invoices)'))
     assert names == ['invoices']
     assert json_value(rows[0][0]) == [
         {'number': id, 'double_total': id * 20, 'rate': 10 if id < 3 else 20}
@@ -139,10 +139,10 @@ def test_json_without_rows_is_empty_array(model, connection):
 
 
 @pytest.mark.parametrize('order, codes', [('', ['xx', None, 'zz', '']),
-                                         (".order_by('$id DESC')", ['', 'zz', None, 'xx'])])
+                                         ("order_by='$id DESC', ", ['', 'zz', None, 'xx'])])
 def test_xml_labels_follow_order_without_selecting_primary_key(model, connection, xml_backend, order, codes):
     names, rows = execute(connection, query(model,
-        f'@invoices{order}.aggregate(to_xml($code) AS invoices)'))
+        f'@invoices.aggregate({order}to_xml($code) AS invoices)'))
     assert names == ['invoices']
     root = ET.fromstring(rows[0][0])
     assert root.tag == 'GenRoBag'
@@ -191,8 +191,8 @@ def test_bare_many_paths_remain_rejected(model, expression):
 
 def test_shared_order_for_join_and_json_with_unselected_sort_field(model, connection):
     names, rows = execute(connection, query(model,
-        "@invoices.order_by('$qty DESC, $id').aggregate("
-        "join($code, ',', '-') AS codes, to_json($code) AS invoices)"))
+        "@invoices.aggregate(order_by='$qty DESC, $id', "
+        "sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes, to_json($code) AS invoices)"))
     assert names == ['codes', 'invoices']
     assert rows[0][0] == '-,xx,zz,-'
     assert json_value(rows[0][1]) == [dict(code=value) for value in [None, 'xx', 'zz', '']]
@@ -277,4 +277,4 @@ def test_scalar_aggregate_in_filter_and_order(model, connection):
 
 def test_repeated_generated_names_require_explicit_aliases(model):
     with pytest.raises(ValueError, match="explicit AS"):
-        query(model, "@invoices.aggregate(join($code, ','), join($code, ';'))").compiled
+        query(model, "@invoices.aggregate(sum($code, ','), sum($code, ';'))").compiled

@@ -172,7 +172,7 @@ def test_ordered_collections(db):
     db.table('sales.item').sql_insert([{'id': 1, 'amount': 23, 'customer_id': 1},
                                       {'id': 2, 'amount': 29, 'customer_id': 1}])
     rows = db.table('sales.customer').query(
-        "@items.order_by('$amount DESC').aggregate(join($id, ',') AS ids, to_json($id) AS entries)",
+        "@items.aggregate(order_by='$amount DESC', sum($id, ',') AS ids, to_json($id) AS entries)",
         order_by='$id').fetch()
     assert rows[0]['ids'] == '2,1' and json.loads(rows[0]['entries']) == [{'id': 2}, {'id': 1}]
     assert rows[1]['ids'] == '' and json.loads(rows[1]['entries']) == []

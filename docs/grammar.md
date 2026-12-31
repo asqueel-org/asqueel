@@ -80,8 +80,8 @@ The explicit collection of a package's tables.
 
 A table.
 
-- Contains: columns[:1], virtual_columns[:1], composites[:1], constraints[:1], indexes[:1], options[:1], colgroup, virtualRelation
-- Child addressing: ordered internal labels for columns, virtual_columns, composites, constraints, indexes, options, colgroup, virtualRelation
+- Contains: columns[:1], virtual_columns[:1], composites[:1], constraints[:1], indexes[:1], options[:1], colgroup, virtualRelation, recursiveRelation
+- Child addressing: ordered internal labels for columns, virtual_columns, composites, constraints, indexes, options, colgroup, virtualRelation, recursiveRelation
 - Projection flags: none declared
 - Extra keys: `partition_*`
 
@@ -126,8 +126,8 @@ The explicit collection of physical columns.
 
 The explicit collection of non-physical columns.
 
-- Contains: aliasColumn, formulaColumn, subQueryColumn, pyColumn, bagItemColumn
-- Child addressing: SQL-name labels for aliasColumn, formulaColumn, subQueryColumn, pyColumn, bagItemColumn
+- Contains: aliasColumn, formulaColumn, subQueryColumn, computedColumn, bagItemColumn
+- Child addressing: SQL-name labels for aliasColumn, formulaColumn, subQueryColumn, computedColumn, bagItemColumn
 - Projection flags: none declared
 - Extra keys: not accepted
 
@@ -174,8 +174,8 @@ The explicit collection of table indexes.
 
 A physical column — the only element that projects as a column.
 
-- Contains: relation, df[:1]
-- Child addressing: ordered internal labels for relation, df
+- Contains: relation
+- Child addressing: ordered internal labels for relation
 - Projection flags: `projects_column`, `projects_relation`
 - Extra keys: `validate_*`
 
@@ -284,9 +284,9 @@ A virtual column defined by a sub-query. Never physical.
 | name_short | `str \| None` | `None` | physical |  |
 | comment | `str \| None` | `None` | physical |  |
 
-### `pyColumn`
+### `computedColumn`
 
-A virtual column computed in Python. Never physical.
+A virtual column computed after the SQL read. Never physical.
 
 - Contains: relation
 - Child addressing: ordered internal labels for relation
@@ -296,9 +296,8 @@ A virtual column computed in Python. Never physical.
 | parameter | type | default | plane | description |
 | --- | --- | --- | --- | --- |
 | name | `str` | *required* | physical | the column name. |
-| py_method | `str \| None` | `None` | physical | the method computing it; defaults to `pyColumn_<name>` on the table class. |
-| method | `str \| None` | `None` | physical |  |
-| required_columns | `str \| tuple \| list \| None` | `None` | physical |  |
+| method | `str \| None` | `None` | physical | the method computing it; defaults to `computedColumn_<name>` on the table class. |
+| depends_on | `str \| tuple \| list \| None` | `None` | physical |  |
 | static | `bool` | `False` | physical |  |
 | dtype | `str \| None` | `None` | physical | the resulting type code. |
 | name_long | `str \| None` | `None` | semantic | human label. |
@@ -474,19 +473,6 @@ Singleton section of typed functions, validated for its owning level.
 | parameter | type | default | plane | description |
 | --- | --- | --- | --- | --- |
 
-### `reset`
-
-Remove an accumulated option before subsequent declarations rebuild it.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| name | `str` | *required* | physical |  |
-
 ### `driver`
 
 Driver options, checked against the connection's configured dialect.
@@ -605,6 +591,21 @@ Declare a PostgreSQL embedding space, shared by tables in any package.
 | dimensions | `int` | *required* | physical |  |
 | version | `str` | `''` | physical |  |
 
+### `recursiveRelation`
+
+Follow relation at each level, optionally returning to the owner via through.
+
+- Contains: *nothing*
+- Child addressing: no children
+- Projection flags: none declared
+- Extra keys: not accepted
+
+| parameter | type | default | plane | description |
+| --- | --- | --- | --- | --- |
+| name | `str` | *required* | physical |  |
+| relation | `str` | *required* | physical |  |
+| through | `str \| None` | `None` | physical |  |
+
 ### `bagItemColumn`
 
 
@@ -701,121 +702,6 @@ Declare a relative index; relation required when enabled.
 | --- | --- | --- | --- | --- |
 | relation | `str \| None` | `None` | semantic |  |
 | field | `str` | `'_relidx'` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `df`
-
-Table option uses templates; column declaration requires source.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| templates | `dict \| str \| None` | `None` | semantic |  |
-| source | `str \| None` | `None` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `fullUpd`
-
-Declare the timestamp for updates including related content.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| field | `str` | `'__full_mod_ts'` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `sysrecords`
-
-Declare system records or symbolic factories; never insert data at build time.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| records | `dict \| None` | `None` | semantic |  |
-| masterfield | `str \| None` | `None` | semantic |  |
-| tag | `str` | `'superadmin'` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `release`
-
-Declare version-to-handler references; no transformations run at build time.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| handlers | `dict \| None` | `None` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `retention`
-
-Declare retention by field and nonnegative days.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| field | `str \| None` | `None` | semantic |  |
-| days | `NON_NEGATIVE_INT \| None` | `None` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `broadcast`
-
-Declare change events; no events emitted at build time.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| columns | `str \| list \| tuple \| None` | `None` | semantic |  |
-| enabled | `bool` | `True` | semantic |  |
-
-### `archive`
-
-Declare the legacy archivable flag.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| enabled | `bool` | `True` | semantic |  |
-
-### `enabled_when`
-
-Declare a preference condition without evaluating it.
-
-- Contains: *nothing*
-- Child addressing: no children
-- Projection flags: none declared
-- Extra keys: not accepted
-
-| parameter | type | default | plane | description |
-| --- | --- | --- | --- | --- |
-| preference | `str \| None` | `None` | semantic |  |
 | enabled | `bool` | `True` | semantic |  |
 
 ### `numbering`

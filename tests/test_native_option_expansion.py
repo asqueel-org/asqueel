@@ -49,14 +49,14 @@ def assert_legacy_columns(table, names, key):
             assert column.attributes.get(field) == attrs.get(field), (key, name, field)
 
 
-@pytest.mark.parametrize('key,fields,counter,dynamic', [
-    ('invc.product_type', ['description'], True, True),
-    ('invc.product_group', ['code', '_row_count'], True, False),
-    ('sys.widget', ['name'], False, True),
-    ('adm.htag', ['code', 'description'], True, False),
-    ('adm.menu', ['label'], True, False),
+@pytest.mark.parametrize('key,fields,counter', [
+    ('invc.product_type', ['description'], True),
+    ('invc.product_group', ['code', '_row_count'], True),
+    ('sys.widget', ['name'], False),
+    ('adm.htag', ['code', 'description'], True),
+    ('adm.menu', ['label'], True),
 ])
-def test_hierarchy_families_match_independent_legacy(key, fields, counter, dynamic):
+def test_hierarchy_families_match_independent_legacy(key, fields, counter):
     builder, packages = source()
     pkg, name = key.split('.')
     table = packages.package(pkg).table(name)
@@ -65,8 +65,6 @@ def test_hierarchy_families_match_independent_legacy(key, fields, counter, dynam
     opts.hierarchical(fields)
     if counter:
         opts.counter()
-    if dynamic:
-        opts.df()
     for field in fields:
         if field != '_row_count':
             table.column(field, name_long='!!' + field.title())
@@ -80,8 +78,6 @@ def test_hierarchy_families_match_independent_legacy(key, fields, counter, dynam
         names |= {'hierarchical_' + field, '_parent_h_' + field}
     if counter:
         names |= {'_row_count', '_h_count', '_parent_h_count', '_h_sortcol'}
-    if dynamic:
-        names |= {'df_fields', 'df_fbcolumns', 'df_custom_templates', 'df_colswidth'}
     if name == 'htag':
         names |= {'__syscode'}
         assert '__protected_by_syscode' not in resolved.columns
@@ -97,24 +93,18 @@ def test_hierarchy_families_match_independent_legacy(key, fields, counter, dynam
     assert physical(AsqueelDb(builder).model) == physical(model)
 
 
-def test_counter_full_update_and_dynamic_column_are_structure_only():
+def test_counter_and_system_fields_are_structure_only():
     builder, packages = source()
     pkg = packages.package('app')
     table = pkg.table('item', pkey='code')
     table.column('code', dtype='L')
     table.column('parent_id', dtype='L')
-    table.column('details', dtype='X').df(source='parent_id')
+    table.column('details', dtype='X')
     opts = table.options()
     opts.sysFields(id=False)
     opts.counter('parent_id')
-    opts.fullUpd()
-    opts.df(templates='compact')
     model = AsqueelDb(builder).model.table('app.item')
-    assert model.columns['__full_mod_ts'].dtype == 'DHZ'
-    assert model.columns['__full_mod_ts'].attributes['indexed'] is True
     assert model.columns['_row_count'].dtype == 'L'
-    assert model.columns['details']['df'].attributes['source'] == 'parent_id'
-    assert model.columns['df_custom_templates'].dtype == 'X'
     assert model.virtual_columns['__record_pointer'].attributes['sql_formula'] == " 'app.item.' || $code "
     assert 'id' not in model.columns
 
@@ -125,27 +115,20 @@ def test_declarative_options_are_preserved_without_new_columns_or_runtime_effect
     table.column('id', dtype='L')
     table.column('state')
     opts = table.options()
-    opts.retention(field='id', days=60)
-    opts.broadcast('state')
-    opts.archive()
-    opts.enabled_when(preference='adm.dev.connection_log_enabled')
     opts.numbering('id', enabled=False, parameters={'format': '$YYYY$NNNNN', 'starting_value': 1})
     db = AsqueelDb(builder)
     try:
         item = db.table('invc.customer')
         assert set(item.columns) == {'id', 'state'}
-        assert set(item.model.options) == {'retention', 'broadcast', 'archive', 'enabled_when', 'numbering_id'}
+        assert set(item.model.options) == {'numbering_id'}
         assert item.model.options['numbering_id'].attributes['parameters']['format'] == '$YYYY$NNNNN'
-        assert item.model.options['retention'].attributes['days'] == 60
-        with pytest.raises(UnsupportedFeatureError):
-            item.insert({'id': 1})
+
     finally:
         db.closeConnection()
 
 
 @pytest.mark.parametrize('name,kwargs', [
     ('hierarchical', {}), ('counter', {}), ('relidx', {}),
-    ('df', {}), ('fullUpd', {}), ('release', {}), ('sysrecords', {}),
 ])
 def test_disabled_options_remain_data_and_generate_nothing(name, kwargs):
     builder, packages = source()
@@ -292,14 +275,6 @@ def test_sysfield_index_override_survives_other_columns(field, indexed, extra_po
     if extra_position == 'after':
         table.column('name')
     check()
-
-
-@pytest.mark.parametrize('name,kwargs', [('sysrecords', {'records': {'x': {}}}), ('release', {'handlers': {'1': 'upgrade'}})])
-def test_deferred_families_stay_out_of_object_creation(name, kwargs):
-    builder, packages = source()
-    getattr(packages.package('app').table('item').options(), name)(**kwargs)
-    with pytest.raises(UnsupportedFeatureError, match='deferred'):
-        AsqueelDb(builder).model
 
 
 def test_option_columns_indexes_and_foreign_keys_reach_physical_projection():

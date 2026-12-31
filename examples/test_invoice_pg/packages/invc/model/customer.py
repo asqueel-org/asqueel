@@ -34,7 +34,7 @@ class Table:
         tbl.formulaColumn('account_code', sql_formula="LPAD(CAST($id AS TEXT), 8, '0')", dtype='T', name_long='Account Code', group='004')
         tbl.formulaColumn('is_active_valuable', sql_formula='$has_invoices AND $n_invoices >= 3', dtype='B', name_long='Active Valuable Customer', group='e_activity.08')
         tbl.formulaColumn('contact_info', sql_formula="CONCAT(COALESCE($email, 'no-email'), ' | ', COALESCE($phone, 'no-phone'))", dtype='T', name_long='Contact Info', group='c_contacts.03')
-        tbl.pyColumn('customer_score', dtype='N', required_columns='$account_name,$email', name_long='Customer Score', group='e_activity.09', method='pyColumn_customer_score')
+        tbl.computedColumn('customer_score', dtype='N', depends_on='$account_name,$email', name_long='Customer Score', group='e_activity.09', method='computedColumn_customer_score')
         tbl.formulaColumn('invoice_numbers', sql_formula="array_to_string(ARRAY(#inv_nums), ', ')", select_inv_nums=dict(table='invc.invoice', columns='$inv_number', where='$customer_id=#THIS.id', order_by='$date DESC', limit=5), dtype='T', name_long='Invoice Numbers', group='e_activity.05')
         tbl.formulaColumn('avg_invoice_value', sql_formula='$invoiced_total / NULLIF($n_invoices, 0)', dtype='N', name_long='Avg Invoice Value', group='e_activity.03')
         tbl.formulaColumn('has_activity', sql_formula='$has_invoices OR EXISTS(SELECT 1 FROM invc.invc_invoice_note AS n INNER JOIN invc.invc_invoice AS i ON n.invoice_id = i.id WHERE i.customer_id = #THIS.id)', dtype='B', name_long='Has Activity', group='e_activity.07')

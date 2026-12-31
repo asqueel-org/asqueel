@@ -24,7 +24,7 @@ class Table:
         tbl.formulaColumn('adapted_url', """CASE WHEN position('\\:' in $filepath)>0 THEN '/'||$filepath
              ELSE '/_vol/' || $filepath
             END""", group='_')
-        tbl.pyColumn('fileurl', dtype='T', method='filepath_endpoint_url', name_long='Fileurl',
-                     required_columns='$external_url,$filepath', static=True)
-        tbl.pyColumn('missing_file', dtype='B', method='pyColumn_missing_file', name_long='Missing file')
-        tbl.pyColumn('full_external_url', dtype='T', method='pyColumn_full_external_url', name_long='Full external url')
+        tbl.computedColumn('fileurl', dtype='T', method='filepath_endpoint_url', name_long='Fileurl',
+                     depends_on='$external_url,$filepath', static=True)
+        tbl.computedColumn('missing_file', dtype='B', method='computedColumn_missing_file', name_long='Missing file')
+        tbl.computedColumn('full_external_url', dtype='T', method='computedColumn_full_external_url', name_long='Full external url')

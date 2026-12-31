@@ -156,7 +156,7 @@ def test_virtual_columns_do_not_project():
             virtual_columns = t.virtual_columns()
             virtual_columns.aliasColumn(name="al", relation_path="@rel.name")
             virtual_columns.formulaColumn(name="fx", sql_formula="1+1")
-            virtual_columns.pyColumn(name="py", py_method="calc")
+            virtual_columns.computedColumn(name="py", method="calc")
             virtual_columns.subQueryColumn(name="sq", query="select 1")
 
     model = WithVirtuals()

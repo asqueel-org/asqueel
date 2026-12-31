@@ -1,5 +1,6 @@
 """An application creates and evolves its tables from Python, without the CLI."""
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -167,13 +168,25 @@ def test_the_cli_refuses_a_skipped_change_and_names_it(tmp_path, capsys):
     ('asqueel_migration', 'sqlite', 'Install asqueel[migration]'),
     ('psycopg', 'postgres', 'Install asqueel[postgresql]'),
 ])
-def test_the_cli_names_the_missing_extra(tmp_path, monkeypatch, capsys, module, implementation, hint):
-    from asqueel.cli import main
+def test_the_cli_names_the_missing_extra(tmp_path, module, implementation, hint):
     recipe_file = tmp_path / 'configure.py'
     recipe_file.write_text(CONFIGURE.format(path=str(tmp_path / 'sample.db'), dtype='T').replace(
         "implementation='sqlite'", f"implementation={implementation!r}"))
-    # The extra is not installed: Python finds None in sys.modules and refuses the import.
-    monkeypatch.delitem(sys.modules, 'asqueel.migration', raising=False)
-    monkeypatch.setitem(sys.modules, module, None)
-    assert main(['db', 'plan', '--config', str(recipe_file)]) == 1
-    assert hint in capsys.readouterr().err
+    # A previous test may have imported a driver submodule. Start with a clean
+    # import cache and simulate an absent distribution before loading the CLI.
+    program = """
+import sys
+sys.path[:] = %r
+class MissingExtra:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == sys.argv[1]:
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+
+sys.meta_path.insert(0, MissingExtra())
+from asqueel.cli import main
+sys.exit(main(['db', 'plan', '--config', sys.argv[2]]))
+""" % sys.path
+    result = subprocess.run([sys.executable, '-c', program, module, str(recipe_file)],
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 1, result.stderr
+    assert hint in result.stderr

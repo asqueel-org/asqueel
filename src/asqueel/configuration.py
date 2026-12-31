@@ -23,7 +23,7 @@ class SqlDatabaseElements:
     def db(self, name: str = 'db', implementation: str = 'sqlite', conninfo: str = '',
            connect_kwargs: dict | None = None, name_long: str | None = None,
            name_short: str | None = None, comment: str | None = None,
-           migration_engine: str = 'python'):
+           migration_engine: str = 'rust'):
         """``migration_engine`` goes to ``asqueel_migration.database_for(..., engine=)``."""
 
     @element(parent_tags='db', sub_tags='options[:1]')
@@ -70,9 +70,15 @@ def compose_recipe(source, parents=None):
         return recipe
 
 
+def _reject_removed_metadata(node):
+    if node.node_tag == 'options' and 'option_resets' in (node.attr.get('_meta') or {}):
+        raise ValueError('Unsupported option reset metadata')
+
+
 def _validate_source_shape(builder):
     """Validate composition without resolving defaults, references or secrets."""
     for _, node in builder.source.query('#p,#n', deep=True):
+        _reject_removed_metadata(node)
         # Attributes written after the call (layout hooks, set_attr) meet the same signature.
         owner = node._resolve_builder()
         try:
@@ -85,6 +91,9 @@ def _validate_source_shape(builder):
                                  {key: value for key, value in node.attr.items()
                                   if key != '_meta' and key not in inherited},
                                  node.node_tag)
+        if node.node_tag == 'recursiveRelation':
+            from .semantic_elements import validate_recursive_relation
+            validate_recursive_relation(node.attr)
         if node.node_tag == 'virtualRelation':
             if node.attr.get('query') is not None:
                 from ._row_choice import validate_query
@@ -135,12 +144,13 @@ class SqlConfigHandler(ConfigHandler):
 
 
 def _compose_source(builder, target, incoming):
-    """Fold explicit attributes, retaining reset directives until layers meet.
+    """Fold explicit attributes in layer order.
 
     Work on owned sources only. Walking static values avoids resolving secrets
     or importing a provider as a side effect of the merge.
     """
     for node in incoming:
+        _reject_removed_metadata(node)
         existing = target.get_node(node.label)
         if node.node_tag == 'connection' and not {'database', 'dsn'}.intersection(node.attr):
             name = node.get_attr('name')
@@ -169,15 +179,6 @@ def _compose_source(builder, target, incoming):
         builder._compose_attributes(existing, attributes, node_tag=node.node_tag)
         value = node.get_value(static=True)
         previous = existing.get_value(static=True)
-        if node.node_tag == 'options' and isinstance(previous, Bag):
-            resets = (node.attr.get('_meta') or {}).get('option_resets', ())
-            for child in list(previous):
-                if child.node_tag in resets:
-                    previous.pop(child.label)
-            if resets:
-                meta = deepcopy(existing.attr.get('_meta') or {})
-                meta['option_resets'] = sorted(set(meta.get('option_resets', ())) | set(resets))
-                existing.attr['_meta'] = meta
         if isinstance(value, Bag):
             if previous is None:
                 existing.value = type(value)(builder=builder)
@@ -232,14 +233,12 @@ def _recipe_from_tytx(path):
 
 def _replay_node(node, target):
     """Call the element of ``node`` on ``target`` with its attributes, then its children."""
+    _reject_removed_metadata(node)
     attributes = {key: value for key, value in node.attr.items() if key != '_meta'}
     value = node.value
     if value is not None and not isinstance(value, Bag):
         raise TypeError(f"{node.node_tag!r} carries a value: only attributes and children can be replayed")
     child = getattr(target, node.node_tag)(**attributes)
-    if node.node_tag == 'options':
-        for name in (node.attr.get('_meta') or {}).get('option_resets', ()):
-            child.reset(name)
     if isinstance(value, Bag):
         for subnode in value:
             _replay_node(subnode, child)

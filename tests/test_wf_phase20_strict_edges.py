@@ -91,16 +91,16 @@ def test_emitter_handles_empty_tuples_and_rejects_invalid_class_names():
     model.create()
     table = model.source.db("d").packages().package("s", sqlschema="s", sqlprefix=False).tables().table("t", pkey="id")
     table.columns().column("id", dtype="L")
-    table.virtual_columns().pyColumn("p", method="compute", required_columns=())
+    table.virtual_columns().computedColumn("p", method="compute", depends_on=())
     model.validate_model()
 
     emitted = model.render(mode='python', class_name="TupleRecipe")
-    assert "required_columns=()" in emitted
+    assert "depends_on=()" in emitted
     namespace = {}
     exec(compile(emitted, "<phase20>", "exec"), namespace)  # noqa: S102
     rebuilt = namespace["TupleRecipe"]()
     rebuilt.create()
-    assert rebuilt.source["db.packages.s.tables.t.virtual_columns.p"].get_attr("required_columns") == ()
+    assert rebuilt.source["db.packages.s.tables.t.virtual_columns.p"].get_attr("depends_on") == ()
 
     for invalid in ("123Bad", "bad-name", "class"):
         with pytest.raises(ValueError, match="class name"):

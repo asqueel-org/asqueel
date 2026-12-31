@@ -5,7 +5,6 @@
 class Table:
     def config_db(self, pkg):
         tbl = pkg.table('task_execution', pkey='id', name_long='!!Task execution', name_plural='!!Task executions')
-        tbl.options().retention(field='__ins_ts', days=180)
         tbl.options().sysFields(user_upd=False, group_name='!![en]System')
         tbl.column('task_id', size='22', name_long='!!Task ID').relation('sys.task.id', relation_name='executions', onDelete='cascade', foreign_key=True)
         tbl.column('result', 'X', name_long='!!result')

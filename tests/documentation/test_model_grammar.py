@@ -45,7 +45,7 @@ def test_exported_names_signatures_and_scopes(document):
     assert model['model'] == 'db'
     assert 'driver' not in model and 'connection_options' not in model
     assert 'connection_options' in options and 'driver' in options
-    assert 'df?' in model['column']
+    assert 'df?' not in model['column']
     for name, node in document['elements'].items():
         meta = node['_meta'] or {}
         if meta.get('data_element'):
@@ -66,7 +66,7 @@ def test_exported_names_signatures_and_scopes(document):
             for owner in ('db', 'package', 'table', 'connection'):
                 scope = owner + '_options'
                 names = re.findall(r'\w+', options[scope])
-                assert (name in names) == (name == 'reset' or owner in builder.option_levels(name))
+                assert (name in names) == (owner in builder.option_levels(name))
                 if owner != 'connection':
                     assert options[scope] == model[scope]
 

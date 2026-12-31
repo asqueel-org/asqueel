@@ -60,7 +60,6 @@ def source():
     product_type.options().sysFields(user_upd=False)
     product_type.options().hierarchical('description')
     product_type.options().counter()
-    product_type.options().df()
     product_type.column('description', size=':50')
 
     invoice = invc.table('invoice', pkey='id', name_long='Fattura',

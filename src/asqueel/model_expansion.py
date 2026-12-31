@@ -172,16 +172,6 @@ class _TableExpansion:
             self.formula(name, expression, position='first', group=self.group, name_long='!![en]' + label)
 
     def local(self):
-        spec = self.spec('fullUpd')
-        if spec is not None:
-            self.add(spec['field'], 'DHZ', position='first', indexed=True, group=self.group,
-                     name_long='!![en]Full Update TS')
-        spec = self.spec('df')
-        if spec is not None:
-            self.add('df_fields', 'X', position='first', group='_')
-            self.add('df_fbcolumns', 'L', position='first', group='_')
-            self.add('df_custom_templates', 'X', position='first', group='_')
-            self.add('df_colswidth', position='first', group='_')
         spec = self.spec('counter')
         if spec is not None:
             counter_attrs = {}
@@ -328,9 +318,6 @@ def expand_options(builder):
             from .attachments import declare_attachments, expand_attachments
             links = declare_attachments(database, initial.tables)
     catalog = SqlModelCatalog(builder)
-    for path, node in catalog.nodes:
-        if node.node_tag in ('sysrecords', 'release') and node.get_attr('enabled', True):
-            raise UnsupportedFeatureError(f'{path}: {node.node_tag} is deferred; no expansion in this release')
     expansions = {'.'.join(key): _TableExpansion(builder, key, entry['node'])
                   for key, entry in catalog.tables.items()}
     with builder.contribution('@options'):

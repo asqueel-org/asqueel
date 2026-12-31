@@ -64,6 +64,7 @@ The first three arguments are `columns`, `where` and `sqlparams`. Positional arg
 | Token | Meaning |
 | --- | --- |
 | `COLUMNS` | A projection string or a sequence of projection strings. Omission selects `*`. |
+| `GROUPING_SETS` | List of grouping expressions, one string per set. An empty string requests the grand total. For example, `grouping_sets=["$region, $city", "$region", ""]` produces the same levels as `.rollup("$region, $city")`. Choose only one of `group_by`, `rollup`, `cube` and `grouping_sets` per SELECT. |
 | `WHERE`, `GROUP_BY`, `HAVING`, `ORDER_BY` | Strings interpreted by the corresponding rules in the [expression grammar](expressions.md). |
 | `FILTER_MAP`, `FILTER_KEY` | A nonempty filter mapping or a string naming a physical column in one. |
 | `PARAM_MAP`, `PARAM_KEY` | A parameter mapping or a string key in one. Keys omit the colon. |

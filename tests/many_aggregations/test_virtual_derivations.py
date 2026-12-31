@@ -114,8 +114,8 @@ def test_each_level_resolves_vars_on_its_source_row(derived_model, connection, r
 
 def test_ordered_join_and_json_share_derived_filters(derived_model, connection):
     q = derived_model.table('app.customer').query(
-        "$id,@window.order_by('$id DESC').aggregate("
-        "join($code, ',', '-') AS codes, to_json($id, $adjusted) AS invoices)", order_by='$id')
+        "$id,@window.aggregate(order_by='$id DESC', "
+        "sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes, to_json($id, $adjusted) AS invoices)", order_by='$id')
     names, rows = execute(connection, q)
     assert names == ['id', 'codes', 'invoices']
     assert rows[0][:2] == (1, 'zz,-')
@@ -125,7 +125,7 @@ def test_ordered_join_and_json_share_derived_filters(derived_model, connection):
 
 def test_xml_uses_derived_filters(derived_model, connection, xml_backend):
     q = derived_model.table('app.customer').query(
-        "@window.order_by('$id DESC').aggregate(to_xml($id) AS invoices)", where='$id=1')
+        "@window.aggregate(order_by='$id DESC', to_xml($id) AS invoices)", where='$id=1')
     root = ET.fromstring(execute(connection, q)[1][0][0])
     assert [row.find('id').text for row in root] == ['3', '2']
 

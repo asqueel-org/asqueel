@@ -71,15 +71,17 @@ The grammar describes Asqueel extensions around SQL. Parse reserved constructs b
 
 A relation operation needs a collection at the last edge. Earlier edges must be to-one. Use nesting for successive collections, for example `@invoices.avg(@lines.sum($amount))`. The operand of a scalar call is one expression without an alias. Use `count()` to count rows and `count($code)` to count non-null values. Use `count(DISTINCT $code)` to count different codes. On an empty collection, count returns zero and the other scalar aggregates return SQL NULL.
 
+The operation after `@(...)` determines how many rows the query uses. For example, `@invoices.@($total > :minimum).sum($total)` sums every invoice above the threshold for each customer. With `@invoices.@(order_by=$date DESC, limit=5).aggregate(sum($total) AS recent)`, the database first selects the five most recent invoices and then sums their totals. An ordering inside `aggregate()` controls the order of the selected values.
+
 A selector needs a result after the closing parenthesis. For example, `@invoices.@($total > :minimum, order_by=$id DESC).code` selects a code. A second selector or a scalar call may follow the selected row. A named virtual relation with a single row can expose a field directly.
 
 - Each selector ordering term must contain a field or related reference. The default is descending for `@max` and ascending for `@min` and `@()`. Missing primary-key terms break ties. NULLs sort last. No match yields NULL.
-- The positional condition must come first. Named options occur at most once. Only `limit=1` is allowed. A quoted condition or ordering is unwrapped before compilation.
+- The positional condition must come first. Named options occur at most once. When selecting one row, only `limit=1` is allowed. A quoted condition or ordering is unwrapped before compilation.
 - Use `@min($date).id` and `@max($date).id` after a relation when migrating from `first($date).id` and `last($date).id`.
 
 ## Multi-column projections and pivots
 
-Use `aggregate()` directly on a collection or after `order_by()`.
+Use `aggregate()` on a collection. Put the ordering of its results inside the call.
 When upgrading from an earlier release, replace `.aggr(` with `.aggregate(`.
 The model keyword `subQueryColumn(..., aggr=...)` stays the same.
 
@@ -89,14 +91,14 @@ The model keyword `subQueryColumn(..., aggr=...)` stays the same.
 :end-before: /* Macros */
 ```
 
-Use `aggregate()` in the projection only. Give it at least one measure. Name the results inside the call. A numeric measure with several arguments takes aliases on the individual arguments. For one argument, choose either the argument alias or the measure alias. Inside this call, `count()` accepts no argument. A simple bare column in a numeric measure is shorthand for a local field.
+Use `aggregate()` in the projection only. Give it at least one measure. Name the results inside the call. Each measure produces one result. Write the alias after the closing parenthesis, as in `sum($net) AS net, sum($tax) AS tax`. Inside this call, `count()` accepts no argument. A simple bare column in a numeric measure is shorthand for a local field.
 
 ```text
-@invoices.order_by('$id DESC').aggregate(join($code, ',', '-') AS codes)
+@invoices.aggregate(order_by='$id DESC', sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes)
 @invoices.aggregate(count() AS n, pivot=(EXTRACT(YEAR FROM $date), [2022:2026]))
 ```
 
-The quoted ordering belongs to the collection. The third argument to `join` supplies a replacement for empty or null values. Empty `to_json()` and `to_xml()` select all fields. Check adapter support for ordered and structured aggregates.
+The second argument of `sum($code, ',')` is the text separator. The example uses `NULLIF` and `COALESCE` to replace both empty strings and NULL with a dash. Empty `to_json()` and `to_xml()` select all fields. Check adapter support for ordered and structured aggregates.
 
 One optional pivot expands scalar measures only. The example produces `n_2022` through `n_2025`. The end of a range is exclusive. Use an increasing range or a nonempty list of one type. Extracted parts require integers. Generated names must be distinct ignoring case. The expansion is limited to 1,024 columns.
 

@@ -30,7 +30,7 @@ SQL_TOKEN: /(?!(?:AS|ASC|DESC|NULLS|FIRST|LAST)\b)[A-Za-z_]\w*|[0-9]+|[+*=<>!\/-
 
 def main():
     source = (GUIDE / "expressions.ebnf").read_text()
-    rules = re.sub(r"/\*.*?\*/", "", source).replace("::=", ":")
+    rules = re.sub(r"/\*.*?\*/", "", source, flags=re.S).replace("::=", ":")
     page = (GUIDE / "expressions.md").read_text()
     good, bad = page.split("## Check the boundary")
     opening = re.findall(r"^\| [^`\n]*`(@invoices[^`]+)`", good, re.M)
@@ -46,9 +46,9 @@ def main():
             "#TSRANK_a([0.1,0.2,0.4,1],8)",
             "#TSHEADLINE_a($text)",
             "#VECRANK",
-            "@invoices.aggregate(sum($total AS t, $qty AS q))",
+            "@invoices.aggregate(sum($total) AS t, sum($qty) AS q)",
             "@invoices.aggregate(to_json($id AS num, $total))",
-            "@invoices.order_by('$id').aggregate(count() AS n)",
+            "@invoices.aggregate(count() AS n, order_by='$id')",
         ],
         "where": [
             "@invoices.exists($total > :minimum)",
@@ -75,7 +75,9 @@ def main():
     rejected = re.findall(r"^\| `(@invoices[^`]+)`", bad, re.M)
     if len(rejected) != 5:
         raise ValueError("Review the negative examples in the reference")
-    rejected.extend(["@invoices.aggr(count())", "@invoices.order_by('$id').aggr(count())"])
+    rejected.extend(["@invoices.aggregate(sum($total AS t, $qty AS q))",
+                     "@invoices.order_by('$id').aggregate(count() AS n)",
+                     "@invoices.aggr(count())", "@invoices.order_by('$id').aggr(count())"])
     for text in rejected:
         # Empty ranges are syntactically valid. Check their bounds in the compiler.
         if "[3:3]" in text:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from genro_builders.builder import element
 
-from .elements import NON_NEGATIVE_INT, POSITIVE_INT
+from .elements import POSITIVE_INT
 
 NAMED_OPTIONS = {'numbering': 'field', 'fullText': 'field', 'embedding': 'field'}
 
@@ -29,49 +29,6 @@ class BehaviorOptionElements:
     def relidx(self, relation: str | None = None, *, field: str = '_relidx',
                enabled: bool = True):
         """Declare a relative index; relation required when enabled."""
-        ...
-
-    @element(parent_tags='options, column', sub_tags='', node_label='df')
-    def df(self, *, templates: dict | str | None = None,
-           source: str | None = None, enabled: bool = True):
-        """Table option uses templates; column declaration requires source."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='fullUpd')
-    def fullUpd(self, *, field: str = '__full_mod_ts', enabled: bool = True):
-        """Declare the timestamp for updates including related content."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='sysrecords')
-    def sysrecords(self, *, records: dict | None = None, masterfield: str | None = None,
-                   tag: str = 'superadmin', enabled: bool = True):
-        """Declare system records or symbolic factories; never insert data at build time."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='release')
-    def release(self, *, handlers: dict | None = None, enabled: bool = True):
-        """Declare version-to-handler references; no transformations run at build time."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='retention')
-    def retention(self, *, field: str | None = None, days: NON_NEGATIVE_INT | None = None,
-                  enabled: bool = True):
-        """Declare retention by field and nonnegative days."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='broadcast')
-    def broadcast(self, columns: str | list | tuple | None = None, *, enabled: bool = True):
-        """Declare change events; no events emitted at build time."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='archive')
-    def archive(self, *, enabled: bool = True):
-        """Declare the legacy archivable flag."""
-        ...
-
-    @element(parent_tags='options', sub_tags='', node_label='enabled_when')
-    def enabled_when(self, *, preference: str | None = None, enabled: bool = True):
-        """Declare a preference condition without evaluating it."""
         ...
 
     @element(parent_tags='options', sub_tags='')

@@ -67,9 +67,10 @@ class RecordMultipleRowsError(LookupError):
     """A record selector matched more than one visible row."""
 
 
+_GROUPING = ('group_by', 'rollup', 'cube', 'grouping_sets')
 _SELECT_OPTIONS = frozenset({
     'order_by', 'limit', 'offset', 'exclude_draft', 'exclude_logical_deleted',
-    'ignore_partition', 'for_update', 'distinct', 'group_by', 'having', 'bagFields',
+    'ignore_partition', 'for_update', 'distinct', *_GROUPING, 'having', 'bagFields',
 })
 _ALIASES = {
     'excludeDraft': 'exclude_draft',
@@ -137,6 +138,29 @@ class SqlQuery:
         result = self.table.query(columns, where, sqlparams, **options_or_bindings)
         result._source = self
         return result
+
+    def _grouped(self, key, dimensions):
+        if self._cte or isinstance(self._source, tuple) or hasattr(self, '_cache_source'):
+            raise ValueError(f'Call query() before {key}')
+        if any(self._options.get(k) is not None for k in _GROUPING):
+            raise ValueError('Use only one of group_by, rollup, cube and grouping_sets')
+        if self._options.get('for_update'):
+            raise UnsupportedFeatureError('for_update is incompatible with grouping')
+        result = SqlQuery(self.table, {**self._options, key: dimensions}, self._params, self._keyword_bindings)
+        result._source = self._source
+        return result
+
+    def rollup(self, dimensions):
+        """Return subtotals for each prefix and the grand total."""
+        return self._grouped('rollup', dimensions)
+
+    def cube(self, dimensions):
+        """Return every combination of dimensions."""
+        return self._grouped('cube', dimensions)
+
+    def grouping_sets(self, sets):
+        """Group by the requested sets. An empty string requests the grand total."""
+        return self._grouped('grouping_sets', sets)
 
     def cte(self, name, *, materialized=None):
         """Name this SELECT for reuse in a single statement. The original query stays unchanged."""
@@ -207,7 +231,16 @@ class SqlQuery:
         """Ordered result descriptors, available without executing the SELECT."""
         return [dict(name=field.name, dtype=field.dtype, source=field.source,
                      name_long=field.ui.get('name_long'), name_short=field.ui.get('name_short'))
-                for field in self.compiled.columns]
+                for field in self.compiled.columns if field.name not in self._hidden()]
+
+    def _hidden(self):
+        fields = self.compiled.columns
+        return (fields[0].computed or {}).get('hidden', ()) if fields else ()
+
+    def _after_read(self, rows, compiled):
+        table = getattr(self, "_read_table", self.table)
+        plan = compiled.columns[0].computed if compiled.columns else None
+        return _finish_rows(table, rows, plan)
 
     def _compile(self, terminal, options=None):
         self.table.db
@@ -325,7 +358,8 @@ class SqlQuery:
         compiled = self._statement(self.compiled, sqlparams, bindings)
         if destination is not None:
             return write_rows(destination, self._chunks(compiled, _DATA_BLOCK)[1], format)
-        if compiled.evaluateBagColumns or any(c.encrypted for c in compiled.columns):
+        if (compiled.evaluateBagColumns or any(c.encrypted or c.computed for c in compiled.columns)
+                or getattr(getattr(self, '_read_table', self.table), 'onFetch', None) is not None):
             rows = self.handleBagColumns(self._fetchall(compiled), compiled)
             # #BAGCOLS can add fields on later rows. Read the shared index
             # after expansion so missing leaves also occupy a tuple position.
@@ -350,7 +384,7 @@ class SqlQuery:
     def handleBagColumns(self, rows, compiled):
         """Legacy handleBagColumns: a #BAG value becomes a Bag, #BAGCOLS spreads its leaves into columns."""
         if not compiled.evaluateBagColumns:
-            return rows
+            return self._after_read(rows, compiled)
         for row in rows:
             for field, separateCols in compiled.evaluateBagColumns:
                 value = read_bag_column(row[field])
@@ -360,7 +394,7 @@ class SqlQuery:
                     row[field] = None
                 else:
                     row[field] = value
-        return rows
+        return self._after_read(rows, compiled)
 
     def cursor(self, *, sqlparams=None, **bindings):
         """Execute the query and return its open cursor; the caller closes it."""
@@ -525,7 +559,7 @@ class SqlQuery:
         if self._source is not None:
             raise UnsupportedFeatureError('Composed queries are read-only')
         options = _copy(self._options)
-        grouping = [name for name in ('group_by', 'having') if options.get(name)]
+        grouping = [name for name in (*_GROUPING, 'having') if options.get(name) is not None]
         if grouping:
             raise UnsupportedFeatureError(f'{", ".join(grouping)} is valid only in a SELECT, not in {terminal}')
         options['columns'] = ','.join(_reference(name) for name in self.table.model.columns)
@@ -540,7 +574,7 @@ class SqlQuery:
         if self._source is not None:
             raise UnsupportedFeatureError('Composed queries are read-only')
         options = _copy(self._options)
-        grouping = [name for name in ('group_by', 'having') if options.get(name)]
+        grouping = [name for name in (*_GROUPING, 'having') if options.get(name) is not None]
         if grouping:
             raise UnsupportedFeatureError(f'{", ".join(grouping)} is valid only in a SELECT, not in sql_update or sql_delete')
         options['columns'] = ','.join(_reference(name) for name in self.db.write_compiler.pkeys(table))
@@ -559,6 +593,28 @@ class SqlQuery:
 
     def selection(self, *args, **kwargs):
         raise UnsupportedFeatureError('selection(): Selection and Bag output are not available in this release')
+
+    def describe(self, language='en'):
+        """Describe the query through Rust without executing its SQL."""
+        self.table.db
+        self.db._check_open()
+        if not isinstance(language, str):
+            raise TypeError('Expected a language')
+        if not hasattr(self.db.compiler, '_invoke'):
+            raise UnsupportedFeatureError('Query descriptions require the Rust compiler')
+        return self.db.compiler.compose_select(self, _copy(self._options), describe_language=language)
+
+    def exists(self, *, sqlparams=None, **bindings):
+        """Check for a row in the selected page, keeping its offset."""
+        options = _copy(self._options)
+        if options.get('limit') is None and self._source is None:
+            options['limit'] = 1
+        query = self._compile(self.db.compiler.select, options)
+        cursor = self.db.execute(self._statement(query, sqlparams, bindings))
+        try:
+            return cursor.fetchone() is not None
+        finally:
+            cursor.close()
 
     def count(self, *, sqlparams=None, **bindings):
         """Reuse the count statement, never the number of matching rows."""
@@ -751,8 +807,11 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors, NumberingMixin, Attachm
             where, filter_params = self._structured_where(where)
         options = {'columns': columns, 'where': where}
         options.update({key: incoming.pop(key) for key in list(incoming) if key in select_options})
-        if options.get('for_update') and (options.get('distinct') or options.get('group_by')):
-            raise UnsupportedFeatureError('for_update is incompatible with distinct or group_by')
+        groups = [k for k in _GROUPING if options.get(k) is not None]
+        if len(groups) > 1:
+            raise ValueError('Use only one of group_by, rollup, cube and grouping_sets')
+        if options.get('for_update') and (options.get('distinct') or groups):
+            raise UnsupportedFeatureError('for_update is incompatible with distinct or group_by, rollup, cube or grouping_sets')
         bindings = _bindings(sqlparams, incoming, filter_params)
         return SqlQuery(self, options, bindings, keyword_bindings=incoming)
 
@@ -888,3 +947,32 @@ class SqlTable(CrudMixin, TriggersMixin, TableBehaviors, NumberingMixin, Attachm
     def sql_delete(self, record, *, ignore_partition=False):
         """Delete without triggers or related actions (legacy raw_delete)."""
         self.db.execute(self.db.write_compiler.delete(self.model, record, self.db.environment_snapshot(), ignore_partition=ignore_partition)).close()
+
+
+def _finish_rows(table, rows, plan):
+    """Finish a SQL batch before exposing it to callers or export formats."""
+    if plan:
+        methods = []
+        for step in plan['steps']:
+            method = getattr(table, step['method'], None)
+            if not callable(method):
+                raise ValueError(f"Missing computedColumn method {table.fullname}.{step['method']}")
+            methods.append((step, method))
+        internal = set(plan['hidden'])
+        internal.update(step['field'] for step, _ in methods if step['field'] not in step['outputs'])
+        clean = []
+        for raw in rows:
+            row = dict(raw)
+            for step, method in methods:
+                field = step['field']
+                value = method(row, field=field)
+                row[field] = value
+                for alias in step['outputs']:
+                    row[alias] = value
+            public = {key: value for key, value in row.items() if key not in internal}
+            clean.append(NamedList({key: i for i, key in enumerate(public)}, list(public.values())))
+        rows = clean
+    hook = getattr(table, 'onFetch', None)
+    if rows and hook is not None:
+        hook(rows)
+    return rows

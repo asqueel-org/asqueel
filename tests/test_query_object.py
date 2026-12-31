@@ -88,3 +88,29 @@ def test_table_methods_of_absent_features_name_them(customers, name):
 def test_database_methods_of_absent_features_name_them(customers, name):
     with missing(f'db.{name}'):
         getattr(customers.db, name)
+
+
+@pytest.mark.parametrize('name,value', [
+    ('rollup', '$tenant, $code'), ('cube', '$tenant, $code'),
+    ('grouping_sets', ['$tenant', '$code', '']),
+])
+def test_reporting_options_are_not_bindings(customers, name, value):
+    base = customers.query(columns='$tenant,$code,COUNT(*) AS n', where='$id>:floor', floor=0)
+    direct = customers.query(columns='$tenant,$code,COUNT(*) AS n', where='$id>:floor',
+                             floor=0, **{name: value})
+    chained = getattr(base, name)(value)
+    assert name not in base._options
+    assert chained._options == direct._options
+    assert direct._options[name] == value
+    assert direct._params == chained._params == {'floor': 0}
+    assert getattr(base.query(), name)(value)._source is base
+    with pytest.raises(ValueError, match='only one'):
+        chained.rollup('$tenant')
+    with pytest.raises(ValueError, match='only one'):
+        customers.query(group_by='$tenant', **{name: value})
+    with pytest.raises(UnsupportedFeatureError, match='for_update'):
+        customers.query(for_update=True, **{name: value})
+    with pytest.raises(UnsupportedFeatureError, match='SELECT'):
+        direct.delete()
+    with pytest.raises(UnsupportedFeatureError, match='SELECT'):
+        direct.sql_update({'code': 'x'})

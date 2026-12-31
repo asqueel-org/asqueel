@@ -27,7 +27,7 @@ def test_query_columns():
             related = dict(name='_at_state_name', dtype='T', source='app.state.name',
                            name_long='State name', name_short='State')
             expected = [identifier, related, dict(related, name='StateName'), dict(identifier, name='City ID'),
-                        dict(name='next_id', dtype=None, source=None, name_long=None, name_short=None)]
+                        dict(name='next_id', dtype='L', source=None, name_long=None, name_short=None)]
             # No physical tables exist yet.
             assert query.columns == expected
             assert table.query('$region AS area').columns == [dict(related, name='area', name_long='Region')]

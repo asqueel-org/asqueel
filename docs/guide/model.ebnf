@@ -9,18 +9,19 @@ extension ::= "extension" "(" "name" "=" VALUE ("," extension_arg)* ")"
 extension_arg ::= ("name_long" | "name_short" | "comment") "=" VALUE
 tables ::= "tables" "(" ")" "{" table* "}"
 table ::= "table" "(" "name" "=" VALUE ("," table_arg)* ")" "{" (column* | columns) ((formulaColumn
-    | aliasColumn | subQueryColumn | pyColumn | bagItemColumn)* | virtual_columns) (compositeColumn*
-    | composites) constraints? (index* | indexes) table_options? colgroup* virtualRelation* "}"
+    | aliasColumn | subQueryColumn | computedColumn | bagItemColumn)*
+    | virtual_columns) (compositeColumn* | composites) constraints? (index*
+    | indexes) table_options? colgroup* virtualRelation* recursiveRelation* "}"
 table_arg ::= ("pkey" | "comment" | "caption_field" | "name_long" | "name_plural" | "name_short"
     | "name_full" | "rowcaption" | "newrecord_caption" | "order_by" | "lookup" | "tabletype"
     | "sqlname" | "sqlschema" | "pkey_columns" | "pkey_columns_joiner" | "deletable" | "lastTS"
     | "logicalDeletionField" | "draftField" | "protectionColumn" | "partition_" SUFFIX) "=" VALUE
 columns ::= "columns" "(" ")" "{" column* "}"
-virtual_columns ::= "virtual_columns" "(" ")" "{" aliasColumn* formulaColumn* subQueryColumn* pyColumn* bagItemColumn* "}"
+virtual_columns ::= "virtual_columns" "(" ")" "{" aliasColumn* formulaColumn* subQueryColumn* computedColumn* bagItemColumn* "}"
 composites ::= "composites" "(" ")" "{" compositeColumn* "}"
 constraints ::= "constraints" "(" ")" "{" constraint* "}"
 indexes ::= "indexes" "(" ")" "{" index* "}"
-column ::= "column" "(" "name" "=" VALUE ("," column_arg)* ")" "{" relation* df? "}"
+column ::= "column" "(" "name" "=" VALUE ("," column_arg)* ")" "{" relation* "}"
 column_arg ::= ("dtype" | "size" | "encrypted" | "notnull" | "unique" | "indexed" | "sql_default"
     | "sql_extra" | "sql_generatedExpression" | "sql_pg_default" | "sql_pg_extra"
     | "sql_pg_generatedExpression" | "sql_sqlite_default" | "sql_sqlite_extra"
@@ -38,9 +39,9 @@ formulaColumn_arg ::= ("sql_formula" | "static" | "select" | "exists" | "dtype" 
 subQueryColumn ::= "subQueryColumn" "(" "name" "=" VALUE ("," subQueryColumn_arg)* ")" "{" relation* "}"
 subQueryColumn_arg ::= ("query" | "aggr" | "mode" | "dtype" | "name_long" | "group" | "name_short"
     | "comment" | "var_" SUFFIX) "=" VALUE
-pyColumn ::= "pyColumn" "(" "name" "=" VALUE ("," pyColumn_arg)* ")" "{" relation* "}"
-pyColumn_arg ::= ("py_method" | "method" | "required_columns" | "static" | "dtype" | "name_long"
-    | "group" | "name_short" | "comment") "=" VALUE
+computedColumn ::= "computedColumn" "(" "name" "=" VALUE ("," computedColumn_arg)* ")" "{" relation* "}"
+computedColumn_arg ::= ("method" | "depends_on" | "static" | "dtype" | "name_long" | "group"
+    | "name_short" | "comment") "=" VALUE
 compositeColumn ::= "compositeColumn" "(" "name" "=" VALUE "," "columns" "=" VALUE ("," compositeColumn_arg)* ")" "{" relation* "}"
 compositeColumn_arg ::= ("unique" | "name_long" | "group" | "name_short" | "comment") "=" VALUE
 constraint ::= "constraint" "(" "name" "=" VALUE "," "constraint_type" "=" VALUE ("," constraint_arg)* ")"
@@ -63,18 +64,18 @@ package ::= "package" "(" "name" "=" VALUE ("," package_arg)* ")" "{" (table*
     | tables) package_options? "}"
 package_arg ::= ("sqlschema" | "sqlprefix" | "name_long" | "name_short" | "name_full" | "comment"
     | "path" | "storename") "=" VALUE
+recursiveRelation ::= "recursiveRelation" "(" "name" "=" VALUE "," "relation" "=" VALUE ("," recursiveRelation_arg)* ")"
+recursiveRelation_arg ::= ("through") "=" VALUE
 bagItemColumn ::= "bagItemColumn" "(" "name" "=" VALUE "," "bagcolumn" "=" VALUE "," "itempath" "=" VALUE ("," bagItemColumn_arg)* ")" "{" relation* "}"
 bagItemColumn_arg ::= ("dtype" | "group" | "name_long" | "name_short" | "comment") "=" VALUE
 virtualRelation ::= "virtualRelation" "(" "name" "=" VALUE ("," virtualRelation_arg)* ")"
 virtualRelation_arg ::= ("relation" | "table" | "condition" | "ask" | "name_long" | "name_short"
     | "comment" | "order_by" | "limit" | "one_one" | "query" | "var_" SUFFIX) "=" VALUE
 
-db_options ::= "options" "(" ")" "{" (reset | cachedFetch | fullTextCatalog | embeddingProfile)* "}"
-package_options ::= "options" "(" ")" "{" (reset | requires | type)* "}"
-table_options ::= "options" "(" ")" "{" (reset | sysFields | hierarchical | counter | relidx | df
-    | fullUpd | sysrecords | release | retention | broadcast | archive | enabled_when | numbering
+db_options ::= "options" "(" ")" "{" (cachedFetch | fullTextCatalog | embeddingProfile)* "}"
+package_options ::= "options" "(" ")" "{" (requires | type)* "}"
+table_options ::= "options" "(" ")" "{" (sysFields | hierarchical | counter | relidx | numbering
     | fullText | embedding | attachments)* "}"
-reset ::= "reset" "(" "name" "=" VALUE ")"
 requires ::= "requires" "(" "packages" "=" VALUE ")"
 type ::= "type" "(" "name" "=" VALUE "," "dtype" "=" VALUE ("," type_arg)* ")"
 type_arg ::= ("size" | "name_long" | "name_short") "=" VALUE
@@ -93,22 +94,6 @@ counter ::= "counter" "(" (counter_arg ("," counter_arg)*)? ")"
 counter_arg ::= ("scope" | "field" | "enabled") "=" VALUE
 relidx ::= "relidx" "(" (relidx_arg ("," relidx_arg)*)? ")"
 relidx_arg ::= ("relation" | "field" | "enabled") "=" VALUE
-df ::= "df" "(" (df_arg ("," df_arg)*)? ")"
-df_arg ::= ("templates" | "source" | "enabled") "=" VALUE
-fullUpd ::= "fullUpd" "(" (fullUpd_arg ("," fullUpd_arg)*)? ")"
-fullUpd_arg ::= ("field" | "enabled") "=" VALUE
-sysrecords ::= "sysrecords" "(" (sysrecords_arg ("," sysrecords_arg)*)? ")"
-sysrecords_arg ::= ("records" | "masterfield" | "tag" | "enabled") "=" VALUE
-release ::= "release" "(" (release_arg ("," release_arg)*)? ")"
-release_arg ::= ("handlers" | "enabled") "=" VALUE
-retention ::= "retention" "(" (retention_arg ("," retention_arg)*)? ")"
-retention_arg ::= ("field" | "days" | "enabled") "=" VALUE
-broadcast ::= "broadcast" "(" (broadcast_arg ("," broadcast_arg)*)? ")"
-broadcast_arg ::= ("columns" | "enabled") "=" VALUE
-archive ::= "archive" "(" (archive_arg ("," archive_arg)*)? ")"
-archive_arg ::= ("enabled") "=" VALUE
-enabled_when ::= "enabled_when" "(" (enabled_when_arg ("," enabled_when_arg)*)? ")"
-enabled_when_arg ::= ("preference" | "enabled") "=" VALUE
 numbering ::= "numbering" "(" "field" "=" VALUE ("," numbering_arg)* ")"
 numbering_arg ::= ("format" | "code" | "code_field" | "date_field" | "order_field"
     | "starting_value" | "date_tolerant" | "recycle" | "assignIfDraft" | "releaseOnDraft"

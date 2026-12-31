@@ -42,31 +42,6 @@ def test_owned_layers_merge_dictionary_keys_and_preserve_explicit_none():
     assert 'draft' not in overlay.source['db.' + PATH + '.options.sysFields'].attr
 
 
-def test_reset_in_a_later_recipe_erases_only_its_option_before_defaults():
-    class Reset(SqlDatabaseConfig):
-        def main(self, root):
-            opts = root.db('invoice').packages().package('invc').table('customer').options()
-            opts.reset('sysFields')
-            opts.sysFields(id=False)
-
-    config = SqlConfigHandler(compose_recipe(Reset, [Base, Overlay]))
-    assert config(PATH + '.options.sysFields.id') is False
-    assert config(PATH + '.options.sysFields.draft') is False
-    assert config(PATH + '.comment') == 'green'
-
-
-def test_reset_without_reactivation_keeps_the_option_absent():
-    class Reset(SqlDatabaseConfig):
-        def main(self, root):
-            opts = root.db('invoice').packages().package('invc').table('customer').options()
-            opts.reset('sysFields')
-
-    config = SqlConfigHandler(compose_recipe(Reset, [Base]))
-    assert config.builder.source.get_node('db.' + PATH + '.options.sysFields') is None
-    recomposed = SqlConfigHandler(compose_recipe(config.builder, [Base]))
-    assert recomposed.builder.source.get_node('db.' + PATH + '.options.sysFields') is None
-
-
 def test_copying_a_source_does_not_lose_same_contribution_conflict_detection():
     source = Base()
     source.create()
@@ -135,7 +110,7 @@ def test_declared_attributes_compose_by_attribute():
     assert pkg.get_attr('name_short') == 'P'
 
 
-def test_field_disable_and_reenable_preserves_configuration_until_reset():
+def test_field_disable_and_reenable_preserves_configuration():
     source = Base()
     source.create()
     opts = source.source['db.' + PATH].options()
@@ -144,9 +119,6 @@ def test_field_disable_and_reenable_preserves_configuration_until_reset():
     with source.contribution('enable'):
         fields = opts.sysFields(id=True, enabled=True)
     assert fields.get_attr('id') == {'type': 'uuid', 'indexed': True}
-    with source.contribution('restart'):
-        opts.reset('sysFields')
-        assert opts.sysFields(id=True).get_attr('id') is True
 
 
 def test_layered_change_of_column_kind_is_rejected_before_model_resolution():
@@ -176,3 +148,14 @@ def test_common_metadata_is_declared_on_db_package_table_and_column():
     pkg = db.packages().package('p', **meta)
     pkg.table('t', **meta).column('id', dtype='L', **meta)
     builder.validate_model()
+
+
+def test_removed_option_metadata_cannot_silently_change_composition(tmp_path):
+    config = Base()
+    config.create()
+    config.source['db.' + PATH + '.options'].attr['_meta'] = {'option_resets': ['sysFields']}
+    path = tmp_path / 'legacy.tytx'
+    path.write_text(config.source.to_tytx())
+    for source, parents in [(config, []), (config, [Base]), (path, [])]:
+        with pytest.raises(ValueError, match='Unsupported option reset metadata'):
+            compose_recipe(source, parents)

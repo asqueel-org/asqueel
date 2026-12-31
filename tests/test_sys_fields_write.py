@@ -64,9 +64,8 @@ def test_options_not_executed_still_refuse_the_write(tmp_path):
     def hashed(package):
         table = package.table('hashed', name_long='Hashed')
         table.options().sysFields()
-        table.options().fullUpd()
-        table.column('title')
+        table.column('title', default_from='code')
 
     with migrated_db('sqlite', tmp_path, hashed) as db:
-        with pytest.raises(UnsupportedFeatureError, match='option fullUpd'):
+        with pytest.raises(UnsupportedFeatureError, match='title.default_from'):
             db.table('app.hashed').insert({'title': 'x'})

@@ -18,7 +18,7 @@ DOC_PATH = REPO_ROOT / "docs" / "grammar.md"
 ELEMENTS = (
     "db", "package", "table",
     "column", "aliasColumn", "formulaColumn", "subQueryColumn",
-    "pyColumn", "compositeColumn",
+    "computedColumn", "compositeColumn",
     "relation", "constraint", "index", "extension",
 )
 

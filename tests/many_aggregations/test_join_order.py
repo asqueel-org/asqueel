@@ -13,19 +13,19 @@ from .test_contracts import execute, query
 ])
 def test_order_uses_unselected_columns_relations_and_formulas(model, connection, order, expected):
     names, rows = execute(connection, query(model,
-        f"@invoices.order_by('{order}').aggregate("
-        "join($code, ',', '-') AS codes, count() AS n, sum($total) AS total)"))
+        f"@invoices.aggregate(order_by='{order}', "
+        "sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes, count() AS n, sum($total) AS total)"))
     assert names == ['codes', 'n', 'total']
     assert rows == [(expected, 4, 100)]
 
 
 @pytest.mark.parametrize('expression, expected', [
-    ("join(upper($code), ';', '-') AS codes", 'XX;-;ZZ;-'),
-    ("join(code, ',') AS codes", 'xx,,zz,'),
-    ("join($adjusted, ',') AS codes", '25,45,65,85'),
-    ("join(@vat_id.rate, ',') AS codes", '10,10,20,20'),
-    ("join(CASE WHEN $id=1 THEN ' ' ELSE $code END, ',', '-') AS codes", ' ,-,zz,-'),
-    ("join($code, ',', 'it''s empty') AS codes", "xx,it's empty,zz,it's empty"),
+    ("sum(COALESCE(NULLIF(upper($code), ''), '-'), ';') AS codes", 'XX;-;ZZ;-'),
+    ("sum(code, ',') AS codes", 'xx,,zz,'),
+    ("sum($adjusted, ',') AS codes", '25,45,65,85'),
+    ("sum(@vat_id.rate, ',') AS codes", '10,10,20,20'),
+    ("sum(COALESCE(NULLIF(CASE WHEN $id=1 THEN ' ' ELSE $code END, ''), '-'), ',') AS codes", ' ,-,zz,-'),
+    ("sum(COALESCE(NULLIF($code, ''), 'it''s empty'), ',') AS codes", "xx,it's empty,zz,it's empty"),
 ])
 def test_join_expressions_and_placeholder(model, connection, expression, expected):
     names, rows = execute(connection, query(model, f'@invoices.aggregate({expression})'))
@@ -37,8 +37,8 @@ def test_join_child_bindings_do_not_mix_with_outer_or_order_formulas(model, conn
     params = {'offset': 99, 'customer': 1}
     q = model.table('app.customer').query(
         "$id+:offset AS outer_value,"
-        "@invoices.order_by('$adjusted_again DESC').aggregate(join($adjusted, ',') AS amounts),"
-        "@invoices.aggregate(join($total+:offset, ',') AS external)",
+        "@invoices.aggregate(order_by='$adjusted_again DESC', sum($adjusted, ',') AS amounts),"
+        "@invoices.aggregate(sum($total+:offset, ',') AS external)",
         where='$id=:customer', sqlparams=params)
     compiled = q.compiled
     names, rows = execute(connection, q)
@@ -53,8 +53,8 @@ def test_join_child_bindings_do_not_mix_with_outer_or_order_formulas(model, conn
 @pytest.mark.parametrize('relation', ['large_invoices', 'above_customer'])
 def test_virtual_join_base_order_and_override(model, connection, relation):
     names, rows = execute(connection, model.table('app.customer').query(
-        f"$id,@{relation}.aggregate(join($total, ',') AS ascending),"
-        f"@{relation}.order_by('$id DESC').aggregate(join($total, ',') AS descending)",
+        f"$id,@{relation}.aggregate(sum($total, ',') AS ascending),"
+        f"@{relation}.aggregate(order_by='$id DESC', sum($total, ',') AS descending)",
         order_by='$id DESC'))
     assert names == ['id', 'ascending', 'descending']
     assert rows == [(3, '', ''), (2, '', ''), (1, '20,30,40', '40,30,20')]
@@ -62,7 +62,7 @@ def test_virtual_join_base_order_and_override(model, connection, relation):
 
 def test_to_one_prefix_then_many_join(model, connection):
     names, rows = execute(connection, model.table('app.invoice').query(
-        "$id,@customer_id.@invoices.order_by('$id DESC').aggregate(join($code, ',') AS codes)",
+        "$id,@customer_id.@invoices.aggregate(order_by='$id DESC', sum($code, ',') AS codes)",
         order_by='$id'))
     assert names == ['id', 'codes']
     assert rows == [(1, ',zz,,xx'), (2, ',zz,,xx'), (3, ',zz,,xx'), (4, ',zz,,xx'), (5, '')]
@@ -72,7 +72,7 @@ def test_no_table_order_does_not_invent_a_fallback(backend, connection):
     config = source(backend, order_by=None)
     model = AsqueelDb(config)
     try:
-        q = query(model, "@invoices.aggregate(join($code, ',', '-') AS codes)")
+        q = query(model, "@invoices.aggregate(sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes)")
         assert 'ORDER BY' not in q.compiled.sql
         names, rows = execute(connection, q)
     finally:

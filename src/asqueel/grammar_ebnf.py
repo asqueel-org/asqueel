@@ -86,7 +86,7 @@ def generate_ebnf(document: Form, builder: SqlBuilder) -> dict[str, str]:
         if 'options' not in parents:
             continue
         options[tag] = form
-        allowed = set(owners) if tag == 'reset' else builder.option_levels(tag)
+        allowed = builder.option_levels(tag)
         if not allowed or not set(allowed).issubset(owners):
             raise ValueError(f'{tag}: missing or invalid option owner')
         for owner in owners:
@@ -107,7 +107,7 @@ def generate_ebnf(document: Form, builder: SqlBuilder) -> dict[str, str]:
         model.extend(_rules(tag, form, routes if tag in ('table', 'package') else {}))
 
     # The model has no connection node. The separate options file also covers
-    # the connection added by SqlDatabaseConfig. df is shared with column.
+    # the connection added by SqlDatabaseConfig.
     used = set()
     signature, _ = _signature('options', container)
     model.append('')

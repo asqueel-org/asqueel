@@ -99,7 +99,7 @@ def test_xml_order_binding_scopes_and_reuse(model, connection):
     params = {'offset': 99, 'customer': 1}
     q = model.table('app.customer').query(
         '$id+:offset AS outer_value,'
-        "@invoices.order_by('$adjusted_again DESC').aggregate(to_xml($adjusted AS value) AS local),"
+        "@invoices.aggregate(order_by='$adjusted_again DESC', to_xml($adjusted AS value) AS local),"
         '@invoices.aggregate(to_xml($total+:offset AS value) AS external)',
         where='$id=:customer', sqlparams=params)
     compiled = q.compiled
@@ -120,8 +120,8 @@ def test_xml_order_binding_scopes_and_reuse(model, connection):
 
 def test_xml_shares_order_with_join_and_json(model, connection):
     _, rows = execute(connection, query(model,
-        "@invoices.order_by('@vat_id.rate DESC, $id DESC').aggregate("
-        "join($code, ',', '-') AS codes, to_json($code) AS json_rows, to_xml($code) AS xml_rows)"))
+        "@invoices.aggregate(order_by='@vat_id.rate DESC, $id DESC', "
+        "sum(COALESCE(NULLIF($code, ''), '-'), ',') AS codes, to_json($code) AS json_rows, to_xml($code) AS xml_rows)"))
     assert rows[0][0] == '-,zz,-,xx'
     assert rows[0][1] == [{'code': code} for code in ('', 'zz', None, 'xx')]
     root = ET.fromstring(rows[0][2])
@@ -132,7 +132,7 @@ def test_xml_shares_order_with_join_and_json(model, connection):
 @pytest.mark.parametrize('relation', ['large_invoices', 'above_customer'])
 def test_virtual_xml_filters_preserve_outer_rows(model, connection, relation):
     names, rows = execute(connection, model.table('app.customer').query(
-        f"$id,@{relation}.order_by('$id DESC').aggregate(to_xml($id) AS invoices)", order_by='$id DESC'))
+        f"$id,@{relation}.aggregate(order_by='$id DESC', to_xml($id) AS invoices)", order_by='$id DESC'))
     assert names == ['id', 'invoices']
     assert [(id, [int(node[0].text) for node in ET.fromstring(xml)]) for id, xml in rows] == [
         (3, []), (2, []), (1, [4, 3, 2])]

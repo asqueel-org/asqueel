@@ -3,14 +3,12 @@
 options ::= "db" "." db_options | "connection" "." connection_options
     | "package" "." package_options | "table" "." table_options
 
-db_options ::= "options" "(" ")" "{" (reset | cachedFetch | fullTextCatalog | embeddingProfile)* "}"
-connection_options ::= "options" "(" ")" "{" (reset | driver)* "}"
-package_options ::= "options" "(" ")" "{" (reset | requires | type)* "}"
-table_options ::= "options" "(" ")" "{" (reset | sysFields | hierarchical | counter | relidx | df
-    | fullUpd | sysrecords | release | retention | broadcast | archive | enabled_when | numbering
+db_options ::= "options" "(" ")" "{" (cachedFetch | fullTextCatalog | embeddingProfile)* "}"
+connection_options ::= "options" "(" ")" "{" (driver)* "}"
+package_options ::= "options" "(" ")" "{" (requires | type)* "}"
+table_options ::= "options" "(" ")" "{" (sysFields | hierarchical | counter | relidx | numbering
     | fullText | embedding | attachments)* "}"
 
-reset ::= "reset" "(" "name" "=" VALUE ")"
 driver ::= "driver" "(" (driver_arg ("," driver_arg)*)? ")"
 driver_arg ::= ("connect_timeout" | "application_name" | "sslmode" | "sslrootcert" | "options"
     | "timeout" | "cached_statements" | "foreignKeys") "=" VALUE
@@ -32,22 +30,6 @@ counter ::= "counter" "(" (counter_arg ("," counter_arg)*)? ")"
 counter_arg ::= ("scope" | "field" | "enabled") "=" VALUE
 relidx ::= "relidx" "(" (relidx_arg ("," relidx_arg)*)? ")"
 relidx_arg ::= ("relation" | "field" | "enabled") "=" VALUE
-df ::= "df" "(" (df_arg ("," df_arg)*)? ")"
-df_arg ::= ("templates" | "source" | "enabled") "=" VALUE
-fullUpd ::= "fullUpd" "(" (fullUpd_arg ("," fullUpd_arg)*)? ")"
-fullUpd_arg ::= ("field" | "enabled") "=" VALUE
-sysrecords ::= "sysrecords" "(" (sysrecords_arg ("," sysrecords_arg)*)? ")"
-sysrecords_arg ::= ("records" | "masterfield" | "tag" | "enabled") "=" VALUE
-release ::= "release" "(" (release_arg ("," release_arg)*)? ")"
-release_arg ::= ("handlers" | "enabled") "=" VALUE
-retention ::= "retention" "(" (retention_arg ("," retention_arg)*)? ")"
-retention_arg ::= ("field" | "days" | "enabled") "=" VALUE
-broadcast ::= "broadcast" "(" (broadcast_arg ("," broadcast_arg)*)? ")"
-broadcast_arg ::= ("columns" | "enabled") "=" VALUE
-archive ::= "archive" "(" (archive_arg ("," archive_arg)*)? ")"
-archive_arg ::= ("enabled") "=" VALUE
-enabled_when ::= "enabled_when" "(" (enabled_when_arg ("," enabled_when_arg)*)? ")"
-enabled_when_arg ::= ("preference" | "enabled") "=" VALUE
 numbering ::= "numbering" "(" "field" "=" VALUE ("," numbering_arg)* ")"
 numbering_arg ::= ("format" | "code" | "code_field" | "date_field" | "order_field"
     | "starting_value" | "date_tolerant" | "recycle" | "assignIfDraft" | "releaseOnDraft"

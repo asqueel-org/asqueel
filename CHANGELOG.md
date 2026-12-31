@@ -6,6 +6,22 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-31
+
+### Query and model
+
+- Declare recursive paths with `recursiveRelation` and filter related rows before aggregation.
+- Use `rollup`, `cube` and `grouping_sets` when constructing a query or chaining calls. The bundled Rust compiler also handles window expressions, text slices, formatting and regular expressions according to backend capabilities.
+- Inspect a query with `describe("en")` and check for rows on the selected page with `exists()`. As before, `limit=0` means no limit.
+- Use `computedColumn` for application-side values. Declare dependencies with `depends_on` and supply the method on the application table. These values are computed after the database returns the rows.
+
+### Upgrading from 0.12.1
+
+- Replace `pyColumn` declarations with `computedColumn` and review their dependencies and callbacks.
+- Remove obsolete declarations of `reset`, `df`, `fullUpd`, `sysrecords`, `release`, `retention`, `broadcast`, `archive` and `enabled_when`. Regenerate serialized configurations containing `option_resets`.
+- Install `asqueel[migration]` for schema migrations. The extra includes the Rust engine and requires Asqueel Migration 0.7.4 or newer. Rust is the default migration engine.
+- Check stored expressions against the updated grammar. SQL comments and dollar-quoted text are preserved. Malformed projections and multiple statements are rejected.
+
 ## [0.12.1] — 2026-12-28
 
 - Update the bundled Rust compiler to share filtered PostgreSQL aggregates,

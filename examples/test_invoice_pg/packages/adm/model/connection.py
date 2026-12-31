@@ -5,7 +5,6 @@
 class Table:
     def config_db(self, pkg):
         tbl = pkg.table('connection', pkey='id', name_long='!!Connection', name_plural='!!Connections')
-        tbl.options().enabled_when(preference='adm.dev.connection_log_enabled')
         tbl.column('id', size='22', name_long='!!Connection id')
         tbl.column('userid', size='22', name_long='!!Userid').relation('user.id', foreign_key=False)
         tbl.column('username', size=':32', name_long='!!Username')

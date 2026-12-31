@@ -503,7 +503,7 @@ def _migration_target(db, foreignKeys):
             state['connection'] = db.adapter.connect(app_conninfo, **app_kwargs)
         connection = state['connection']
     # The engine is the configuration value, passed through; asqueel-migration selects it.
-    engine = db.config('migration_engine', default='python')
+    engine = db.config('migration_engine', default='rust')
     selection = {} if engine == 'python' else {'engine': engine}
     return database_for(implementation, params, application_schemas=schemas, connection=connection,
                         **selection), desired

@@ -14,7 +14,7 @@ def recipe(dsn, *, features=(), before=False, custom=False, initial=False):
     table = root.packages().package('app', sqlschema='app', sqlprefix=False).table('doc', pkey='id')
 
     def options():
-        table.options().fullUpd()
+        table.options().counter(field='position')
         if 'embedding' in features:
             table.options().embedding('body')
         if 'fullText' in features:
@@ -39,7 +39,7 @@ def recipe(dsn, *, features=(), before=False, custom=False, initial=False):
 def test_field_positions_survive_composition_and_rendering(before, custom):
     cfg = recipe('dbname=unused', features=('embedding', 'fullText'), before=before, custom=custom)
     original = cfg.source.to_json()
-    expected = ['__full_mod_ts', 'id', 'body', 'title', 'body_tsv', 'body_hash', 'body_emb', 'body_emb_hash']
+    expected = ['position', 'id', 'body', 'title', 'body_tsv', 'body_hash', 'body_emb', 'body_emb_hash']
     for _ in range(2):
         db = AsqueelDb(cfg)
         try:

@@ -823,7 +823,7 @@ def test_boolean_inputs_across_derived_reads(db):
     q = renamed.query(
         "$id,$nearby,$younger,($nearby OR $younger) AS either_flag,"
         "CASE WHEN $nearby THEN 10 ELSE 20 END AS weight", order_by="$id")
-    assert [c["dtype"] for c in q.columns][1:] == ["B", "B", "B", None]
+    assert [c["dtype"] for c in q.columns][1:] == ["B", "B", "B", "I"]
     assert q.fetch(region=1, row_factory=tuple) == [
         (1, True, True, True, 10), (2, False, True, True, 20),
         (3, True, False, True, 10), (4, None, False, None, 20)]
@@ -1226,16 +1226,17 @@ def test_aggregate_alias_compiles_without_connection(dialect):
     owner = AsqueelDb(model(dialect, server))
     try:
         table = owner.table("app.customer")
-        for expression in (
-            "@payments.aggregate(count() AS n, sum($amount) AS total)",
-            "@payments.aggregate(count() AS n, pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))",
-            "@payments.order_by('$id DESC').aggregate(sum($amount) AS total)",
+        for expression, names in (
+            ("@payments.aggregate(count() AS n, sum($amount) AS total)", ["n", "total"]),
+            ("@payments.aggregate(count() AS n, pivot=(EXTRACT(YEAR FROM $paid_on),[2022:2026]))",
+             [f"n_{year}" for year in range(2022, 2026)]),
+            ("@payments.aggregate(order_by='$id DESC', sum($amount) AS total)", ["total"]),
         ):
             canonical = table.query(expression)
-            alias = table.query(expression.replace(".aggregate(", ".aggregate("))
-            assert canonical.compiled.sql == alias.compiled.sql
-            assert canonical.compiled.params == alias.compiled.params
-            assert canonical.columns == alias.columns
+            assert canonical.compiled.sql
+            assert [col["name"] for col in canonical.columns] == names
+            with pytest.raises(UnsupportedFeatureError):
+                table.query(expression.replace(".aggregate(", ".aggr(")).compiled
         assert not owner._connections
     finally:
         owner.closeConnection()
@@ -1443,8 +1444,8 @@ def test_shared_collection_orders(db):
                "@products.@($units>:floor,order_by=$revenue DESC).product_id AS winner")
     has_json = db.adapter.dialect not in ("mysql", "mssql")
     if has_json:
-        columns += (",@products.order_by('$units DESC').aggregate(to_json($product_id) AS most),"
-                    "@products.order_by('$units ASC').aggregate(to_json($product_id) AS least)")
+        columns += (",@products.aggregate(order_by='$units DESC', to_json($product_id) AS most),"
+                    "@products.aggregate(order_by='$units ASC', to_json($product_id) AS least)")
     q = t.query(columns, where="$id=1")
     row, = q.fetch(floor=5, row_factory=tuple)
     assert row[:4] == (1, 2, True, 1)

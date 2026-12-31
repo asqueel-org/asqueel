@@ -19,7 +19,7 @@ def test_name_dtype_split_on_column_and_virtual_columns():
     t.formulaColumn('f::N', sql_formula='$n * 2')
     t.aliasColumn('a::N', relation_path='$n')
     t.column('data', 'X')
-    t.pyColumn('p::N', py_method='calc')
+    t.computedColumn('p::N', method='calc')
     t.bagItemColumn('b::N', bagcolumn='$data', itempath='a')
     table = AsqueelDb(b).model.table('sales.invoice')
     assert table.columns['n'].dtype == 'N'

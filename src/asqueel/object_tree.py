@@ -421,7 +421,7 @@ def _object_class(fragment):
     if fragment.physical_column:
         return DbColumnObj
     if fragment.tag in ('formulaColumn', 'aliasColumn', 'subQueryColumn', 'bagItemColumn',
-                        'pyColumn', 'compositeColumn'):
+                        'computedColumn', 'compositeColumn'):
         return DbVirtualColumnObj
     return DbModelObj
 
