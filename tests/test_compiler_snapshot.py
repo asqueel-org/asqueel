@@ -53,3 +53,17 @@ def test_partial_checkout_cannot_remove_files(pair):
     with pytest.raises(ValueError, match='Cargo.toml'):
         sync(native, source, write=True)
     assert sync(native) == 2
+
+
+def test_snapshot_contains_literal_rust_includes():
+    import re
+    from scripts.sync_compiler import inventory
+
+    pinned = inventory(NATIVE)
+    references = re.compile(r'(?:#\[path\s*=\s*|include_(?:str|bytes)!\(\s*)"([^"]+)"')
+    for name in pinned:
+        if name.endswith('.rs'):
+            path = NATIVE / name
+            for source in references.findall(path.read_text()):
+                relative = (path.parent / source).resolve().relative_to(NATIVE.resolve())
+                assert relative.as_posix() in pinned, (name, source)

@@ -75,6 +75,10 @@
   "src/declaration/composition.rs": "74bae36b88c438af26893774a8215b3f85c98b51306e5c03f20835bb2cab3ba1",
   "src/declaration/metadata.rs": "1cdde6b6efbfa0fed59237e4114ffd22c76c5f90df131be82803db366583a1a9",
   "src/declaration/migration.rs": "1d35bc152536a534ba425a2a3ca1c9b346b3324f352d27f61e6cb10555067fc8",
+  "src/declaration/migration/attachment_guard.sql": "25586ba26a1c431a256f44056a6a6576f348c26bed250e820689703ff9038537",
+  "src/declaration/migration/attachment_references.sql": "8982b77948790f087b0f18416d9b01556c7e5ef0389c23c44f422d4f18cb4d5c",
+  "src/declaration/migration/attachment_truncate.sql": "064a4750fb430a6b70aff6e38b975bda5bb181c3fc84d4129c7c403798b17c2b",
+  "src/declaration/migration/document_vector.sql": "736215acadc29d874cab3f17f35631f82607a3330f62246f87ea1707415b656f",
   "src/declaration/migration/keys.rs": "5b7336027ed8cb277ccda87cb7ef63cffc8d830b06a828e3aba52dc6f2931a5d",
   "src/declaration/migration/programs.rs": "5e6367e0f77b17637ae29cb086ba07093b04d804d39af5ed0c98ab148b27b110",
   "src/declaration/prepare.rs": "ff1cb58676b56b72a9ffbc2996e976fa7fa6fb9f07e28e9634ffd4b4e09012cc",
@@ -152,5 +156,7 @@
   "src/sqlite_regexp.rs": "bb3807a49c8ca3c83bf7da2c50d446ace83a9b35e655f06b2b535d621b631a20",
   "src/sqlite_session.rs": "d48cd7c5af3d41f0b9df8e420ca9c8ed2421259c24e226a2a6f047ec2226b57c",
   "src/sqlserver_regexp.rs": "bffa2e85da64a4977f4227ba3a30583e70aaeabc7bed2fd41668281f688d28f3",
-  "tests/parol_cases.tsv": "74cc0c32496e52dd98974b05b874b284d76fe520651f76944ab2cedca2fc7e22"
+  "tests/parol_cases.tsv": "74cc0c32496e52dd98974b05b874b284d76fe520651f76944ab2cedca2fc7e22",
+  "tests/support/generated_keys.rs": "8886c569572147949ecd904d1ab7aaeb3ccb5912d19546e208075b604cde43a2",
+  "tests/support/recursive_matrix.rs": "a5b7c540e205c3f49e06c4e6945417d343fa37163ab88285b4257c7bec244fb1"
 }

@@ -9,8 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'native'
 MANIFEST = 'compiler.sha256.json'
 PATTERNS = (
-    'Cargo.toml', 'LICENSE', 'build.rs', 'grammar/*', 'src/**/*.rs', 'src/casefold.txt',
-    'tests/parol_cases.tsv', 'bindings/Cargo.*', 'bindings/src/**/*.rs',
+    'Cargo.toml', 'LICENSE', 'build.rs', 'grammar/*', 'src/**/*.rs', 'src/**/*.sql', 'src/casefold.txt',
+    'tests/parol_cases.tsv', 'tests/support/recursive_matrix.rs', 'tests/support/generated_keys.rs',
+    'bindings/Cargo.*', 'bindings/src/**/*.rs',
     'bindings/optimizer/Cargo.*', 'bindings/optimizer/src/**/*.rs',
     'bindings/optimizer/tests/*.rs', 'bindings/optimizer/tests/*.sql',
     'inspect/Cargo.*', 'inspect/build.rs',
