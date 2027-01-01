@@ -1,9 +1,9 @@
 {
-  "Cargo.toml": "fe5bcbd2fe658375256d94bfe454ff9f4a93b0f0925a4d16fbf502cc15f08cd1",
+  "Cargo.toml": "34c7b5a81019414b87d1fffed7a921db124af1a17b9d82169e32f645be6d7b3a",
   "LICENSE": "eece9a9b0672800956d45918604972df164d79d9691ec5addc3ec06aeb4220dc",
-  "bindings/Cargo.lock": "56319684aea19e37c0355a00affcf4849c777257e1789d01cdcde3de2c5c18e9",
+  "bindings/Cargo.lock": "3123e5bb14ee3de9fd6b60a2378fb129745fa870c5a018f181095f2ea683dd22",
   "bindings/Cargo.toml": "4dc1c50242673c7ab775f3bccb0078a126c590c3a4f9d46a5c01d89912fa3818",
-  "bindings/optimizer/Cargo.lock": "3c7c2a6d1747c5e81cb0c5fae5470f84172c5a787e06eaaf81abf16ef6c4ebb6",
+  "bindings/optimizer/Cargo.lock": "f83abf99643b63f75340aa8bff214aa93e2526779143127d74557032539b5535",
   "bindings/optimizer/Cargo.toml": "e99d5206166524cfdb73e36264588a1a710af919d833a57121269f61b12379c1",
   "bindings/optimizer/src/aggregates.rs": "0610df6ee9d8f3ea47b14d3d0a5155d75209c641d63b3619709cf34675904412",
   "bindings/optimizer/src/lib.rs": "046d797005a0bbde8eb8543afb4c4c075948b64a541b042b4a98f9553834f262",
