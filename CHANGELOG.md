@@ -6,6 +6,12 @@ All notable changes to asqueel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.1] — 2027-01-01
+
+- Reuse eligible compiled read plans on the same model with fresh scalar bindings.
+  Counts and reads use separate keys. Every fetch still queries the database.
+- Reuse PostgreSQL optimizer rewrites for identical SQL without constant slots.
+
 ## [0.13.0] — 2026-12-31
 
 ### Query and model

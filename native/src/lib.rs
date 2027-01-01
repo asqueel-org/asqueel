@@ -195,6 +195,7 @@ impl CompiledQuery {
 /// Column references in queries always use their logical names.
 #[derive(Clone)]
 pub struct Table {
+    read_plans: raw::reuse::TablePlans,
     methods: Option<BTreeMap<String, BTreeMap<String, Value>>>,
     environment: QueryEnvironment,
     dialect: Dialect,
@@ -672,6 +673,7 @@ impl Table {
             environment: Default::default(),
             dialect: Dialect::Sqlite,
             raw_sql: false,
+            read_plans: Default::default(),
             methods: None,
             model: TableModel::new(
                 format!("{schema}.{physical_name}"),
@@ -690,6 +692,7 @@ impl Table {
     /// in both modes. Raw mode emits SQL without a downstream optimization pass.
     #[must_use]
     pub fn into_raw_sql(mut self) -> Self {
+        self.read_plans = Default::default();
         self.raw_sql = true;
         self
     }
@@ -754,6 +757,7 @@ impl Table {
             environment: Default::default(),
             dialect,
             raw_sql: false,
+            read_plans: Default::default(),
             methods: None,
             model,
             related,
