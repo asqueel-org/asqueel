@@ -6,6 +6,7 @@ from datetime import date, datetime as timestamp, time
 import ctypes
 import json
 import os
+import re
 import sys
 import threading
 import weakref
@@ -136,7 +137,14 @@ class RustRawCompiler(QueryCompiler):
             if not attrs.pop('@pending_columns', False):
                 return False
             columns = self.model.table(name).dynamic_columns
-            inputs['columns'][name] = [dict(col.attributes, name=key) for key, col in columns.items()]
+            declarations = []
+            for key, col in columns.items():
+                declarations.append(dict(col.attributes, name=col.name))
+                if key != col.name:
+                    # Rust resolves exact names. Keep the public lookup spelling
+                    # without emitting a second column in static projections.
+                    declarations.append(dict(col.attributes, name=key, static=False))
+            inputs['columns'][name] = declarations
             return True
         method = slot.partition('#')[0]
         if slot in attrs or not method.startswith(('sql_formula_', 'subquery_', 'env_')):
@@ -150,8 +158,16 @@ class RustRawCompiler(QueryCompiler):
             if value.get('sql_formula') is not True:
                 return False
             value['sql_formula'] = handler(value)
-            for key, item in (value.pop('var_kwargs', None) or {}).items():
+            bindings = value.pop('var_kwargs', None)
+            if bindings is not None and not isinstance(bindings, Mapping):
+                raise TypeError(f'{method}: var_kwargs must be a mapping')
+            for key, item in (bindings or {}).items():
+                if not isinstance(key, str):
+                    raise TypeError(f'{method}: invalid formula parameter name')
                 value.setdefault('var_' + key, item)
+            for key in value:
+                if key.startswith('var_') and not re.fullmatch(r'var_[A-Za-z_]\w*', key, re.ASCII):
+                    raise ValueError(f'{method}: invalid formula parameter name')
         else:
             value = handler()
             if method.startswith('subquery_'):
