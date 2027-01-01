@@ -245,7 +245,7 @@ class DbTableObj(DbModelObj):
     @property
     def dynamic_columns(self):
         """The ``formulaColumn_<x>()`` objects of ``virtual_columns``, by lowercase name."""
-        return {name: column for name, column in self.virtual_columns.items() if column.structnode is None}
+        return {name.lower(): column for name, column in self.virtual_columns.items() if column.structnode is None}
 
     @property
     def indexes(self):

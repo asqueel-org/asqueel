@@ -18,12 +18,12 @@ class Table:
 '''
 
 
-def database(tmp_path):
+def database(tmp_path, source=CUSTOMER):
     config = SqlDatabaseConfig()
     root = config.source.db('live', implementation='sqlite')
     root.connection('main', database=':memory:')
     pkg = root.packages().package(
-        'app', sqlschema='main', sqlprefix=False, path=write_layout(tmp_path / 'app', customer=CUSTOMER))
+        'app', sqlschema='main', sqlprefix=False, path=write_layout(tmp_path / 'app', customer=source))
     doc = pkg.table('doc', pkey='identity')
     doc.column('code')
     doc.column('year', dtype='L')
@@ -70,3 +70,17 @@ def test_membership_ignores_case_as_lookup_does():
     assert 'fullname' in table.columns and 'fullName' in table.columns
     assert 'sysfields' in table.options and 'sysFields' in table.options
     assert None not in table.columns
+
+
+def test_mixed_case_dynamic_formula_uses_lookup_key_after_environment_change(tmp_path):
+    db = database(tmp_path, CUSTOMER.replace("name='scaled'", "name='DynamicScale'"))
+    try:
+        table = db.model.table('app.customer')
+        for factor in (2, 5):
+            db.currentEnv = {'factor': factor}
+            assert table.dynamic_columns['dynamicscale'] is table.column('DynamicScale')
+            assert table.column('dynamicscale').name == 'DynamicScale'
+            plan = db.compiler.select('app.customer', columns='$dynamicscale')
+            assert f'* {factor}' in plan.sql
+    finally:
+        db.close()
