@@ -17,7 +17,11 @@ pub struct PostgresMetadata {
     pub text: Vec<String>,
 }
 
+pub(crate) mod reuse;
+use reuse::{Plans, Shape, Template};
+
 pub struct RawCompiler {
+    plans: Plans,
     source: std::sync::Arc<Bag>,
     application: Option<crate::ApplicationInputs>,
     tables: BTreeMap<String, Table>,
@@ -208,6 +212,7 @@ impl RawCompiler {
             Dialect::Mssql => "mssql",
         };
         Ok(Self {
+            plans: Plans::default(),
             source: source.into(),
             application: None,
             tables: BTreeMap::new(),
@@ -342,16 +347,41 @@ impl RawCompiler {
 
     /// Prepare a query for the native Rust driver.
     pub fn query(&mut self, request: Value) -> Result<CompiledQuery, Error> {
-        let (q, count) = self.resolve(request)?;
-        if count {
-            q.count()
-        } else {
-            q.compiled()
+        let shape = Shape::new(&request, true);
+        if let Some(Template::Native(p)) = shape.as_ref().and_then(|k| self.plans.get(k)) {
+            return p.prepare_arguments(crate::source_dialect(&self.source)?.0, None);
         }
+        let (q, count) = self.resolve(request)?;
+        let p = q.read_plan(count)?;
+        let saved = shape
+            .filter(|key| key.admits(&p))
+            .map(|k| (k, Template::Native(Box::new(p.clone()))));
+        let result = q.prepare_read(p, count)?.0;
+        if let Some((key, template)) = saved {
+            self.plans.put(key, template)
+        }
+        Ok(result)
+    }
+
+    /// Reused plans on this immutable model handle. Rows are never cached.
+    pub fn plan_hits(&self) -> u64 {
+        self.plans.hits
     }
 
     /// Return a named plan for adapter preparation in the embedding language.
     pub fn compile(&mut self, request: Value) -> Result<Value, Error> {
+        let mut shape = Shape::new(&request, false);
+        if let Some(Template::Wire(out)) = shape.as_ref().and_then(|k| self.plans.get(k)) {
+            return Ok(out);
+        }
+        let output = self.compile_inner(request, &mut shape)?;
+        if let Some(key) = shape.filter(|_| output.get("sql").is_some()) {
+            self.plans.put(key, Template::Wire(output.clone()));
+        }
+        Ok(output)
+    }
+
+    fn compile_inner(&mut self, request: Value, shape: &mut Option<Shape>) -> Result<Value, Error> {
         if let Some(args) = request.get("embedding_task") {
             if self.dialect != "postgres" || request.as_object().unwrap().len() != 1 {
                 return Err(Error::Query(
@@ -403,6 +433,7 @@ impl RawCompiler {
             let mut req = request.clone();
             req.as_object_mut().unwrap().remove("application_inputs");
             let mut isolated = Self {
+                plans: Plans::default(),
                 source: self.source.clone(),
                 tables: BTreeMap::new(),
                 dialect: self.dialect,
@@ -411,7 +442,7 @@ impl RawCompiler {
                         .map_err(|e| Error::InvalidModel(e.to_string()))?,
                 ),
             };
-            return match isolated.compile(req) {
+            return match isolated.compile_inner(req, shape) {
                 Err(Error::MissingModelInput {
                     table,
                     method,
@@ -445,6 +476,9 @@ impl RawCompiler {
             );
         }
         let p = query.read_plan(count)?;
+        if shape.as_ref().is_some_and(|k| !k.admits(&p)) {
+            *shape = None;
+        }
         let origins = query.cache_origins(&p.columns);
         let scopes = p
             .scoped

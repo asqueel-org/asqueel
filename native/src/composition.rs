@@ -352,7 +352,36 @@ impl<'t> SqlQuery<'t> {
         &self,
         count: bool,
     ) -> Result<(CompiledQuery, Option<crate::select::computed::Plan>), Error> {
-        let mut plan = self.read_plan(count)?;
+        // The raw bridge owns a model-wide cache. Direct Rust clients keep
+        // their plans on the table and always prepare fresh driver arguments.
+        let shape = if matches!(self.source, Source::Table)
+            && self.bindings.is_empty()
+            && self.table.methods.is_none()
+        {
+            crate::raw::reuse::Shape::table(&self.options, count, &self.table.environment)
+        } else {
+            None
+        };
+        let cache = &self.table.read_plans;
+        if let Some(p) = shape.as_ref().and_then(|key| cache.get(key)) {
+            return self.prepare_read(p, count);
+        }
+        let plan = self.read_plan(count)?;
+        let saved = shape
+            .filter(|key| key.admits(&plan))
+            .map(|k| (k, plan.clone()));
+        let result = self.prepare_read(plan, count)?;
+        if let Some((key, p)) = saved {
+            cache.put(key, p);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn prepare_read(
+        &self,
+        mut plan: SelectPlan,
+        count: bool,
+    ) -> Result<(CompiledQuery, Option<crate::select::computed::Plan>), Error> {
         let computed = plan.columns.first().and_then(|c| c.computed.clone());
         // #ENV is a compilation-time literal. A SELECT retains its original
         // literals even if partition changes require a fresh WHERE clause.
